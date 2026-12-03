@@ -108,4 +108,24 @@ const clean = scoreRisk({ state: 'active', online: true, dueIn: 20, balance: 0, 
 assert.equal(clean.risk, 0);
 assert.deepEqual(clean.flags, []);
 
+// The feed must classify as of the date it was asked about, not the wall clock.
+// Until stateOf() took `today`, every "Active" fixture above silently became
+// "expired" once real time passed its due date — this file passed in November
+// and failed from 1 December, and the same mismatch would have shown a
+// subscriber as expired while their dueIn was still positive.
+const futureFeed = buildCommandCenterFeed('2026-11-15');
+assert.equal(
+  by(paidOffline).state,
+  'active',
+  'a subscriber due after the as-of date is active, whatever today happens to be'
+);
+assert.ok(
+  futureFeed.subscribers.every((s) => !(s.state === 'expired' && (s.dueIn ?? 0) > 0)),
+  'no subscriber is expired while still inside their as-of due date'
+);
+const { isSubscriptionExpired } = await import('./notify.js');
+assert.equal(isSubscriptionExpired('2026-12-01', '2026-11-15'), false, 'not yet due on the as-of date');
+assert.equal(isSubscriptionExpired('2026-12-01', '2026-12-05'), true, 'past due on a later as-of date');
+assert.equal(isSubscriptionExpired(null, '2026-11-15'), false, 'no due date is never expired');
+
 console.log('commandCenter.test.ts: ok');

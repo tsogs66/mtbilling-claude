@@ -29,6 +29,10 @@ import {
   getFairUseThrottleSettings,
   updateFairUseThrottleSettings,
   getPublicPayOptions,
+  testPaymongoConnection,
+  PaymongoError,
+  paymongoOperatorMessage,
+  paymongoSubscriberMessage,
 } from './paymongo.js';
 import {
   startCaptivePaymongoCheckout,
@@ -631,8 +635,17 @@ app.post('/api/public/pay/:token/paymongo', async (req, res) => {
       (typeof body.cancelUrl === 'string' && body.cancelUrl.trim()) || `${base}/pay/${token}?canceled=1`;
     const result = await createPaymongoCheckout({ token, successUrl, cancelUrl });
     res.json(result);
-  } catch (e: any) {
-    res.status(400).json({ error: e?.message || 'Could not start PayMongo checkout' });
+  } catch (e: unknown) {
+    // Subscribers get a message they can act on; the operator detail (a
+    // rejected key, a blocked host, a method the account lacks) goes to Logs,
+    // because only staff can fix any of those.
+    const operator = paymongoOperatorMessage(e);
+    db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+      'error',
+      'paymongo',
+      `Checkout failed for token ${String(req.params.token).slice(0, 8)}…: ${operator}`
+    );
+    res.status(400).json({ error: paymongoSubscriberMessage(e) });
   }
 });
 
@@ -662,8 +675,20 @@ app.post('/api/public/captive/checkout', async (req, res) => {
     res.json({ ok: true, ...result });
   } catch (e: any) {
     const status = Number(e?.status) || 400;
+    // The captive page is shown to a subscriber who is cut off, so a gateway
+    // fault reads as the generic line and the real cause goes to Logs. The
+    // module's own errors ("could not identify subscriber") stay as they are —
+    // those tell the subscriber something they can act on.
+    const isGatewayFault = e instanceof PaymongoError;
+    if (isGatewayFault) {
+      db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+        'error',
+        'paymongo',
+        `Captive checkout failed: ${paymongoOperatorMessage(e)}`
+      );
+    }
     res.status(status).json({
-      error: e?.message || 'Could not start captive checkout',
+      error: isGatewayFault ? paymongoSubscriberMessage(e) : e?.message || 'Could not start captive checkout',
       code: e?.code || undefined,
     });
   }
@@ -2473,6 +2498,21 @@ app.put('/api/paymongo/settings', (req, res) => {
     res.json({ settings });
   } catch (e: any) {
     res.status(400).json({ error: e?.message || 'Could not save PayMongo settings' });
+  }
+});
+
+/** Staff: prove out key, reachability and payment methods in one call. */
+app.post('/api/paymongo/test', async (_req, res) => {
+  try {
+    const result = await testPaymongoConnection();
+    db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+      result.ok ? 'info' : 'warning',
+      'paymongo',
+      `Connection test (${result.stage}): ${result.message}`
+    );
+    res.json(result);
+  } catch (e: any) {
+    res.status(500).json({ ok: false, stage: 'network', message: e?.message || 'Test failed' });
   }
 });
 

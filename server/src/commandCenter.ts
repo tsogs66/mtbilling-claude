@@ -83,12 +83,21 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function stateOf(row: {
-  status: string | null;
-  subscription_due: string | null;
-  nonpayment_since: string | null;
-  expiration_profile: string | null;
-}): CcState {
+/**
+ * `asOf` is the date the feed is being built for. Without it this read the wall
+ * clock while the rest of the feed used the caller's date, so a subscriber's
+ * state and their dueIn could disagree — and the test fixtures silently went
+ * stale the moment real time passed their due dates.
+ */
+function stateOf(
+  row: {
+    status: string | null;
+    subscription_due: string | null;
+    nonpayment_since: string | null;
+    expiration_profile: string | null;
+  },
+  asOf?: string | null
+): CcState {
   const panel = String(row.status || '')
     .toLowerCase()
     .replace(/\s+/g, '-');
@@ -102,7 +111,7 @@ function stateOf(row: {
   };
   if (panel === 'expired') return 'expired';
   if (isNonPaymentAccount(shape)) return 'non-payment';
-  if (isExpiredAccount(shape)) return 'expired';
+  if (isExpiredAccount(shape, asOf)) return 'expired';
   if (panel === 'disabled') return 'disabled';
   return 'active';
 }
@@ -268,7 +277,7 @@ export function buildCommandCenterFeed(today = new Date().toISOString().slice(0,
   }
 
   const subscribers: CcSubscriber[] = users.map((u) => {
-    const state = stateOf(u);
+    const state = stateOf(u, today);
     const due = day(u.subscription_due) || null;
     const dueIn = due ? daysBetween(today, due) : null;
     const price = Number(u.price) || 0;

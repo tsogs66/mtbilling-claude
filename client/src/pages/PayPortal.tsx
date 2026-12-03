@@ -65,6 +65,8 @@ export default function PayPortal() {
   const [paymongoMethods, setPaymongoMethods] = useState<string[]>(['gcash', 'paymaya', 'qrph']);
   const [paymongoWebhookUrl, setPaymongoWebhookUrl] = useState('');
   const [paymongoBusy, setPaymongoBusy] = useState(false);
+  const [paymongoTestBusy, setPaymongoTestBusy] = useState(false);
+  const [paymongoTest, setPaymongoTest] = useState<{ ok: boolean; stage: string; message: string } | null>(null);
   const [manualGcash, setManualGcash] = useState(true);
   const [manualMaya, setManualMaya] = useState(true);
   const [manualCash, setManualCash] = useState(true);
@@ -177,6 +179,28 @@ export default function PayPortal() {
       show(e?.response?.data?.error || 'Could not save PayMongo settings');
     } finally {
       setPaymongoBusy(false);
+    }
+  };
+
+  /**
+   * One call that says which stage is broken — key, reachability, or a payment
+   * method the PayMongo account was never approved for. All three otherwise
+   * look identical on the subscriber's pay page.
+   */
+  const testPaymongo = async () => {
+    setPaymongoTestBusy(true);
+    setPaymongoTest(null);
+    try {
+      const r = await api.post('/paymongo/test');
+      setPaymongoTest(r.data || null);
+    } catch (e: any) {
+      setPaymongoTest({
+        ok: false,
+        stage: 'network',
+        message: e?.response?.data?.message || e?.response?.data?.error || 'Test failed',
+      });
+    } finally {
+      setPaymongoTestBusy(false);
     }
   };
 
@@ -714,10 +738,34 @@ export default function PayPortal() {
           >
             <Copy size={16} /> Copy
           </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={paymongoTestBusy || paymongoBusy}
+            onClick={() => void testPaymongo()}
+          >
+            {paymongoTestBusy ? 'Testing…' : 'Test connection'}
+          </button>
           <button type="button" className="btn-primary" disabled={paymongoBusy} onClick={savePaymongo}>
             <Save size={16} /> {paymongoBusy ? 'Saving…' : 'Save PayMongo'}
           </button>
         </div>
+
+        {paymongoTest && (
+          <p
+            className={`text-xs mt-2.5 rounded-lg px-2.5 py-2 border ${
+              paymongoTest.ok
+                ? 'text-emerald-800 bg-emerald-50 border-emerald-100'
+                : 'text-rose-800 bg-rose-50 border-rose-100'
+            }`}
+          >
+            {paymongoTest.message}
+          </p>
+        )}
+        <p className="text-[11px] text-slate-500 mt-1.5">
+          Test connection creates a ₱10 checkout against your saved key and ticked methods, the same call the
+          subscriber&apos;s <b>Pay online</b> button makes. Nothing is charged.
+        </p>
       </Card>
 
       <Card>

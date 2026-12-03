@@ -313,7 +313,7 @@ function daysUntil(due?: string | null): number | null {
 }
 
 /** Hours past the end of the due date (positive = overdue). Null if no/invalid due or still on/before due day. */
-export function hoursPastDue(due?: string | null): number | null {
+export function hoursPastDue(due?: string | null, asOfMs = Date.now()): number | null {
   if (!due) return null;
   const raw = String(due).trim();
   let dueDay = raw.slice(0, 10);
@@ -325,13 +325,24 @@ export function hoursPastDue(due?: string | null): number | null {
   // Account remains valid through the due date; overdue clock starts at next midnight UTC.
   const overdueFrom = new Date(`${dueDay}T00:00:00Z`).getTime() + 24 * 3600000;
   if (!Number.isFinite(overdueFrom)) return null;
-  const hours = (Date.now() - overdueFrom) / 3600000;
+  const hours = (asOfMs - overdueFrom) / 3600000;
   return hours > 0 ? hours : null;
 }
 
-/** True when the subscription due date has passed (account is expired / overdue). */
-export function isSubscriptionExpired(due?: string | null): boolean {
-  return hoursPastDue(due) != null;
+/**
+ * True when the subscription due date has passed (account is expired / overdue).
+ * `asOf` (YYYY-MM-DD) evaluates it on that date instead of today.
+ */
+export function isSubscriptionExpired(due?: string | null, asOf?: string | null): boolean {
+  return hoursPastDue(due, asOfMsFrom(asOf)) != null;
+}
+
+/** Midnight UTC of `asOf`, or now when it is not given. */
+function asOfMsFrom(asOf?: string | null): number {
+  const day = String(asOf || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return Date.now();
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(ms) ? ms : Date.now();
 }
 
 /**
@@ -345,15 +356,15 @@ export function isExpiredAccount(row: {
   subscription_due?: string | null;
   nonpaymentSince?: string | null;
   nonpayment_since?: string | null;
-}): boolean {
+}, asOf?: string | null): boolean {
   const panel = String(row.panelStatus ?? row.status ?? '')
     .toLowerCase()
     .replace(/\s+/g, '-');
   if (panel === 'expired' || panel === 'non-payment' || panel === 'nonpayment') return true;
   const due = row.subscriptionDue ?? row.subscription_due ?? null;
   const npSince = row.nonpaymentSince ?? row.nonpayment_since ?? null;
-  if (panel === 'disabled' && (npSince || isSubscriptionExpired(due))) return true;
-  return isSubscriptionExpired(due);
+  if (panel === 'disabled' && (npSince || isSubscriptionExpired(due, asOf))) return true;
+  return isSubscriptionExpired(due, asOf);
 }
 
 /**

@@ -134,6 +134,38 @@ export function assertManualChannelAllowed(channel: string) {
   }
 }
 
+/**
+ * Reject a key that cannot possibly work, naming what was pasted.
+ * PayMongo's own rejection (HTTP 401, "Received non-200 response: 404") gives
+ * the operator nothing to go on, so it is worth catching here instead.
+ */
+export function assertPaymongoKeyShape(key: string, want: 'secret' | 'public'): string {
+  const k = key.trim();
+  if (/\s/.test(k)) {
+    throw new Error(
+      `The ${want} key contains a space or line break. Copy it again from the PayMongo dashboard without wrapping.`
+    );
+  }
+  const isSecret = /^sk_(live|test)_/.test(k);
+  const isPublic = /^pk_(live|test)_/.test(k);
+  if (want === 'secret') {
+    if (isPublic) {
+      throw new Error('That is a PUBLIC key (pk_…). The secret key field needs sk_live_… or sk_test_….');
+    }
+    if (!isSecret) {
+      throw new Error('A PayMongo secret key starts with sk_live_ or sk_test_. Check what was pasted.');
+    }
+  } else {
+    if (isSecret) {
+      throw new Error('That is a SECRET key (sk_…). The public key field needs pk_live_… or pk_test_….');
+    }
+    if (!isPublic) {
+      throw new Error('A PayMongo public key starts with pk_live_ or pk_test_. Check what was pasted.');
+    }
+  }
+  return k;
+}
+
 export function updatePaymongoSettings(patch: Record<string, unknown>) {
   ensurePaymongoColumns();
   const cur = row();
@@ -144,13 +176,16 @@ export function updatePaymongoSettings(patch: Record<string, unknown>) {
     : patch.methods != null
       ? String(patch.methods)
       : cur.paymongo_methods || DEFAULT_METHODS.join(',');
+  // Catch a mis-pasted key at save time. Until this existed, a public key in
+  // the secret field (or a key with a stray newline) saved happily and then
+  // failed every checkout with PayMongo's opaque 401 for as long as it stayed.
   const secret =
     patch.secretKey != null && String(patch.secretKey).trim()
-      ? String(patch.secretKey).trim()
+      ? assertPaymongoKeyShape(String(patch.secretKey).trim(), 'secret')
       : cur.paymongo_secret_key;
   const pub =
     patch.publicKey != null && String(patch.publicKey).trim()
-      ? String(patch.publicKey).trim()
+      ? assertPaymongoKeyShape(String(patch.publicKey).trim(), 'public')
       : cur.paymongo_public_key;
   const wh =
     patch.webhookSecret != null && String(patch.webhookSecret).trim()
@@ -194,6 +229,145 @@ export function updatePaymongoSettings(patch: Record<string, unknown>) {
   return getPaymongoSettings();
 }
 
+/**
+ * A PayMongo call that failed, with two messages: one for whoever runs the
+ * ISP and one safe to show a subscriber.
+ *
+ * This split matters because PayMongo answers an invalid secret key with
+ * `{"code":"network_error","detail":"Received non-200 response: 404"}` under
+ * HTTP 401 — wording that sounds like an outage or a bad URL. Passing that
+ * through to the pay page told subscribers "PayMongo: Received non-200
+ * response: 404" while the real cause was a key the operator needed to
+ * re-paste, so nobody looked at the key.
+ */
+export class PaymongoError extends Error {
+  readonly kind: 'config' | 'auth' | 'network' | 'gateway';
+  /** Full detail: logs, staff screens and the Test connection button. */
+  readonly operator: string;
+  /** Safe to show a paying subscriber — never mentions keys or internals. */
+  readonly subscriber: string;
+  readonly status: number;
+
+  constructor(opts: {
+    kind: 'config' | 'auth' | 'network' | 'gateway';
+    operator: string;
+    subscriber?: string;
+    status?: number;
+  }) {
+    super(opts.operator);
+    this.name = 'PaymongoError';
+    this.kind = opts.kind;
+    this.operator = opts.operator;
+    this.subscriber =
+      opts.subscriber ||
+      'Online payment is temporarily unavailable. Please try again shortly, or pay with GCash, Maya or cash.';
+    this.status = opts.status ?? 0;
+  }
+}
+
+/** Operator-facing message for any error out of a PayMongo call. */
+export function paymongoOperatorMessage(e: unknown): string {
+  if (e instanceof PaymongoError) return e.operator;
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Subscriber-safe message for any error out of a PayMongo call. */
+export function paymongoSubscriberMessage(e: unknown): string {
+  if (e instanceof PaymongoError) return e.subscriber;
+  return 'Online payment is temporarily unavailable. Please try again shortly, or pay with GCash, Maya or cash.';
+}
+
+const PAYMONGO_TIMEOUT_MS = 20_000;
+
+/**
+ * One POST to the PayMongo API, with a bounded wait and errors that name the
+ * actual problem. Node's fetch has no default timeout, so a host that is
+ * firewalled with a DROP (rather than a refusal) used to leave the subscriber's
+ * "Pay online" button spinning until something upstream gave up.
+ */
+async function paymongoPost(path: string, body: unknown): Promise<any> {
+  const sk = secretKey();
+  if (!sk) {
+    throw new PaymongoError({
+      kind: 'config',
+      operator:
+        'PayMongo secret key is not configured. Add it under Payment Links → PayMongo (it starts with sk_live_ or sk_test_).',
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PAYMONGO_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`https://api.paymongo.com${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeader(sk) },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const timedOut = /abort/i.test(msg);
+    throw new PaymongoError({
+      kind: 'network',
+      operator: timedOut
+        ? `PayMongo did not respond within ${Math.round(PAYMONGO_TIMEOUT_MS / 1000)}s. Check that this server can reach api.paymongo.com on port 443 (DNS, firewall, upstream outage).`
+        : `Could not reach api.paymongo.com: ${msg}. Check this server's DNS and outbound HTTPS.`,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+
+  if (res.ok) return data;
+
+  const detail =
+    data?.errors?.[0]?.detail || data?.errors?.[0]?.title || text.slice(0, 200) || `HTTP ${res.status}`;
+
+  // PayMongo returns 401 both for a missing header and for a key it does not
+  // recognise; in the latter case `detail` is the misleading "Received non-200
+  // response: 404". Report the cause, not their wording.
+  if (res.status === 401) {
+    const looksLikePublicKey = /^pk_/i.test(sk);
+    throw new PaymongoError({
+      kind: 'auth',
+      status: 401,
+      operator: looksLikePublicKey
+        ? 'PayMongo rejected the credentials: the secret key field holds a PUBLIC key (pk_…). Paste the SECRET key (sk_live_… or sk_test_…) under Payment Links → PayMongo.'
+        : `PayMongo rejected the secret key (HTTP 401). Re-paste the secret key under Payment Links → PayMongo — a live panel needs sk_live_…, and the key must have no stray spaces or line breaks. PayMongo's own wording for this is "${detail}".`,
+    });
+  }
+
+  if (res.status === 402 || res.status === 403) {
+    throw new PaymongoError({
+      kind: 'gateway',
+      status: res.status,
+      operator: `PayMongo refused the request (HTTP ${res.status}): ${detail}. This usually means the account is not activated for one of the selected payment methods — check which of GCash / Maya / QR Ph your PayMongo dashboard has enabled, and untick the rest under Payment Links → PayMongo.`,
+    });
+  }
+
+  if (res.status === 400 || res.status === 422) {
+    throw new PaymongoError({
+      kind: 'gateway',
+      status: res.status,
+      operator: `PayMongo rejected the checkout details (HTTP ${res.status}): ${detail}`,
+    });
+  }
+
+  throw new PaymongoError({
+    kind: 'gateway',
+    status: res.status,
+    operator: `PayMongo error (HTTP ${res.status}): ${detail}`,
+  });
+}
+
 function secretKey(): string {
   const r = row();
   return String(r.paymongo_secret_key || '').trim();
@@ -215,13 +389,29 @@ export async function createPaymongoCheckoutSession(opts: {
 }) {
   ensurePaymongoColumns();
   const s = row();
-  if (Number(s.paymongo_enabled) !== 1) throw new Error('PayMongo is not enabled');
-  const sk = String(s.paymongo_secret_key || '').trim();
-  if (!sk) throw new Error('PayMongo secret key is not configured');
+  if (Number(s.paymongo_enabled) !== 1) {
+    throw new PaymongoError({
+      kind: 'config',
+      operator: 'PayMongo is switched off. Turn it on under Payment Links → PayMongo.',
+    });
+  }
 
   const amountCentavos = Math.round(Number(opts.amount) * 100);
   if (!Number.isFinite(amountCentavos) || amountCentavos < 1000) {
-    throw new Error('Amount must be at least ₱10.00 for PayMongo');
+    throw new PaymongoError({
+      kind: 'config',
+      operator: `PayMongo needs at least ₱10.00 per checkout; this one is ₱${(Number(opts.amount) || 0).toFixed(2)}. Check the subscriber's plan price and open balance.`,
+      subscriber: 'The amount due is too small to pay online. Please pay with GCash, Maya or cash.',
+    });
+  }
+
+  for (const [label, url] of [['success', opts.successUrl], ['cancel', opts.cancelUrl]] as const) {
+    if (!/^https?:\/\/[^/]+/i.test(String(url || ''))) {
+      throw new PaymongoError({
+        kind: 'config',
+        operator: `PayMongo needs an absolute ${label} URL but got "${url}". Set the panel's public address (Settings → Panel URL / public base URL) so the pay page can hand PayMongo a full https:// link.`,
+      });
+    }
   }
 
   const methods = String(s.paymongo_methods || DEFAULT_METHODS.join(','))
@@ -253,31 +443,17 @@ export async function createPaymongoCheckoutSession(opts: {
     },
   };
 
-  const r = await fetch('https://api.paymongo.com/v2/checkout_sessions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: authHeader(sk),
-    },
-    body: JSON.stringify(body),
-  });
-  const text = await r.text();
-  let data: any;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
-  }
-  if (!r.ok) {
-    const err =
-      data?.errors?.[0]?.detail || data?.errors?.[0]?.title || text.slice(0, 200) || `HTTP ${r.status}`;
-    throw new Error(`PayMongo: ${err}`);
-  }
+  const data = await paymongoPost('/v2/checkout_sessions', body);
 
   const session = data?.data;
   const checkoutId = session?.id;
   const checkoutUrl = session?.attributes?.checkout_url;
-  if (!checkoutUrl) throw new Error('PayMongo did not return a checkout URL');
+  if (!checkoutUrl) {
+    throw new PaymongoError({
+      kind: 'gateway',
+      operator: 'PayMongo accepted the request but returned no checkout URL, so there is no QR page to send the subscriber to.',
+    });
+  }
 
   return { checkoutId, checkoutUrl, referenceNumber: opts.referenceNumber };
 }
@@ -323,6 +499,96 @@ export async function createPaymongoCheckout(opts: {
   );
 
   return { checkoutId: checkout.checkoutId, checkoutUrl: checkout.checkoutUrl, token: opts.token };
+}
+
+/**
+ * Prove out the PayMongo integration from this server and say which stage
+ * fails. Without this the operator cannot tell a wrong key from a blocked
+ * host from a payment method their account was never approved for — all three
+ * surface on the pay page as the same unhelpful line.
+ */
+export async function testPaymongoConnection(): Promise<{
+  ok: boolean;
+  stage: 'disabled' | 'no-key' | 'key-shape' | 'network' | 'auth' | 'methods' | 'ready';
+  message: string;
+  detail?: string;
+  methods?: string[];
+}> {
+  ensurePaymongoColumns();
+  const s = row();
+  if (Number(s.paymongo_enabled) !== 1) {
+    return { ok: false, stage: 'disabled', message: 'PayMongo is switched off. Turn it on, then test again.' };
+  }
+  const sk = String(s.paymongo_secret_key || '').trim();
+  if (!sk) {
+    return {
+      ok: false,
+      stage: 'no-key',
+      message: 'No PayMongo secret key saved. Paste the sk_live_… key and save, then test again.',
+    };
+  }
+  if (!/^sk_(live|test)_/.test(sk)) {
+    return {
+      ok: false,
+      stage: 'key-shape',
+      message: /^pk_/i.test(sk)
+        ? 'The secret key field holds a PUBLIC key (pk_…). Paste the secret key (sk_live_…).'
+        : 'The saved secret key does not look like a PayMongo secret key (expected sk_live_… or sk_test_…).',
+    };
+  }
+
+  const methods = String(s.paymongo_methods || DEFAULT_METHODS.join(','))
+    .split(',')
+    .map((x: string) => x.trim().toLowerCase())
+    .filter(Boolean);
+
+  // A real checkout session, at the ₱10 minimum, against the configured
+  // methods: the only call that exercises the key AND the methods together,
+  // which is exactly what the subscriber's "Pay online" button does.
+  try {
+    const data = await paymongoPost('/v2/checkout_sessions', {
+      data: {
+        attributes: {
+          send_email_receipt: false,
+          description: 'MT-Billing connection test',
+          line_items: [{ name: 'Connection test', quantity: 1, amount: 1000, currency: 'PHP' }],
+          payment_method_types: methods.length ? methods : DEFAULT_METHODS,
+          success_url: 'https://example.com/mt-billing-test-success',
+          cancel_url: 'https://example.com/mt-billing-test-cancel',
+          reference_number: `mtbtest-${Date.now()}`,
+          metadata: { kind: 'connection_test' },
+        },
+      },
+    });
+    const url = data?.data?.attributes?.checkout_url;
+    if (!url) {
+      return {
+        ok: false,
+        stage: 'methods',
+        message: 'PayMongo accepted the key but returned no checkout URL, so no QR page would open.',
+        methods,
+      };
+    }
+    const live = sk.startsWith('sk_live_');
+    return {
+      ok: true,
+      stage: 'ready',
+      message: `PayMongo is reachable and the ${live ? 'live' : 'test'} key works. A checkout page was created with ${
+        methods.length ? methods.join(', ') : DEFAULT_METHODS.join(', ')
+      }${live ? '' : ' — note this is a TEST key, so real subscribers cannot pay with it'}.`,
+      methods,
+    };
+  } catch (e: unknown) {
+    const stage =
+      e instanceof PaymongoError
+        ? e.kind === 'auth'
+          ? 'auth'
+          : e.kind === 'network'
+            ? 'network'
+            : 'methods'
+        : 'network';
+    return { ok: false, stage, message: paymongoOperatorMessage(e) };
+  }
 }
 
 function timingSafeEqualStr(a: string, b: string) {
