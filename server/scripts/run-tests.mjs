@@ -30,6 +30,7 @@ const SUITES = {
     'src/portalWifi.test.ts',
     'src/ispDesk.test.ts',
     'src/apiPermissions.test.ts',
+    'src/paymongo.test.ts',
     'src/dbSync.test.ts',
   ],
   smoke: ['src/dbSyncTriggers.test.ts', 'src/ispDesk.smoke.ts'],
