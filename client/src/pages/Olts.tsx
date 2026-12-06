@@ -12,6 +12,8 @@ export function OltsPanel() {
   const [scanBusy, setScanBusy] = useState(false);
   const [onus, setOnus] = useState<{ olt: any; data: any | null; error: string } | null>(null);
   const [onusBusy, setOnusBusy] = useState(false);
+  const [onuQuery, setOnuQuery] = useState('');
+  const [onuFilter, setOnuFilter] = useState<'all' | 'offline' | 'weak' | 'unmatched'>('all');
 
   const load = () => {
     setBusy(true);
@@ -187,9 +189,36 @@ export function OltsPanel() {
           {!onusBusy && onus.data && (
             <div className="space-y-3">
               <p className="text-xs text-slate-500">
-                {onus.data.total} ONU(s) · {onus.data.withOptical} reporting optical ·
+                {onus.data.total} ONU(s) · {onus.data.matched} matched to subscribers
+                {onus.data.matchedByOffset > 0 && ` (${onus.data.matchedByOffset} by MAC offset)`} ·
+                {' '}{onus.data.withOptical} reporting optical ·
                 read {new Date(onus.data.fetchedAt).toLocaleTimeString()}
               </p>
+              <div className="flex flex-wrap gap-2 items-center">
+                <input
+                  className="input text-sm flex-1 min-w-[16rem]"
+                  placeholder="Search name, username, MAC, PON or ONU id…"
+                  value={onuQuery}
+                  onChange={(e) => setOnuQuery(e.target.value)}
+                />
+                {([
+                  ['all', 'All'],
+                  ['offline', 'Offline'],
+                  ['weak', 'Weak signal'],
+                  ['unmatched', 'Unmatched'],
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`px-2.5 py-1 rounded-full text-xs border ${
+                      onuFilter === id ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                    onClick={() => setOnuFilter(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               {onus.data.errors?.length > 0 && (
                 <ul className="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-1.5">
                   {onus.data.errors.map((e: string) => <li key={e}>{e}</li>)}
@@ -209,11 +238,45 @@ export function OltsPanel() {
                     </tr>
                   </thead>
                   <tbody>
-                    {onus.data.onus.map((o: any) => (
+                    {onus.data.onus
+                      .filter((o: any) => {
+                        if (onuFilter === 'offline' && o.online) return false;
+                        if (onuFilter === 'weak' && o.rxHealth !== 'warning' && o.rxHealth !== 'critical') return false;
+                        if (onuFilter === 'unmatched' && o.subscriber) return false;
+                        const q = onuQuery.trim().toLowerCase();
+                        if (!q) return true;
+                        // MAC search ignores separators, so "1409dc" and
+                        // "14:09:dc" both find the same ONU.
+                        const macPlain = String(o.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+                        const qPlain = q.replace(/[^0-9a-f]/g, '');
+                        return (
+                          (o.subscriber?.name || '').toLowerCase().includes(q) ||
+                          (o.subscriber?.username || '').toLowerCase().includes(q) ||
+                          (o.name || '').toLowerCase().includes(q) ||
+                          String(o.ponId || '').toLowerCase().includes(q) ||
+                          String(o.onuId) === q ||
+                          (qPlain.length >= 2 && macPlain.includes(qPlain))
+                        );
+                      })
+                      .map((o: any) => (
                       <tr key={`${o.ponId}-${o.onuId}`} className="border-t border-slate-100">
                         <td className="py-1 pr-3 font-mono">{o.ponId} · {o.onuId}</td>
-                        <td className="py-1 pr-3 truncate max-w-[12rem]">
-                          {o.subscriber ? o.subscriber.name : <span className="text-slate-400">unmatched</span>}
+                        <td className="py-1 pr-3 truncate max-w-[14rem]">
+                          {o.subscriber ? (
+                            <>
+                              {o.subscriber.name}
+                              {o.macOffset !== 0 && (
+                                <span
+                                  className="ml-1 text-[10px] text-amber-700"
+                                  title={`Matched ${o.macOffset > 0 ? o.macOffset : -o.macOffset} off the recorded MAC, via ${o.matchedVia}. CPEs use adjacent MACs per interface.`}
+                                >
+                                  ±{Math.abs(o.macOffset)}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-slate-400">unmatched</span>
+                          )}
                         </td>
                         <td className={`py-1 pr-3 ${o.online ? 'text-emerald-700' : 'text-rose-700'}`}>
                           {o.online ? 'online' : 'offline'}
@@ -400,6 +463,44 @@ function OltModal({ olt, onClose, onSaved }: any) {
             placeholder="https://olt.example.com"
           />
         </FormField>
+        <details className="text-sm">
+          <summary className="cursor-pointer text-slate-600 hover:text-slate-800">
+            OLT web authentication (optional)
+          </summary>
+          <p className="text-[11px] text-slate-500 mt-1.5 mb-2">
+            Leave blank if the OLT is open on your LAN. If it is published to the internet it should sit behind
+            Cloudflare Access — create a service token in Zero Trust, allow it on the OLT&apos;s Access application,
+            and put the token here so the panel can still read ONUs.
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="CF Access Client ID">
+              <input
+                className="input font-mono text-xs"
+                value={form.webCfClientId || ''}
+                onChange={(e) => set({ webCfClientId: e.target.value })}
+                placeholder="xxxx.access"
+              />
+            </FormField>
+            <FormField label="CF Access Client Secret">
+              <input
+                className="input font-mono text-xs"
+                type="password"
+                value={form.webCfClientSecret || ''}
+                onChange={(e) => set({ webCfClientSecret: e.target.value })}
+                autoComplete="new-password"
+              />
+            </FormField>
+            <FormField label="Basic auth user">
+              <input className="input text-xs" value={form.webBasicUser || ''} onChange={(e) => set({ webBasicUser: e.target.value })} autoComplete="off" />
+            </FormField>
+            <FormField label="Basic auth password">
+              <input className="input text-xs" type="password" value={form.webBasicPass || ''} onChange={(e) => set({ webBasicPass: e.target.value })} autoComplete="new-password" />
+            </FormField>
+          </div>
+          <FormField label="Session cookie" hint="Only for OLTs that authenticate with their own login session.">
+            <input className="input font-mono text-xs" value={form.webCookie || ''} onChange={(e) => set({ webCookie: e.target.value })} />
+          </FormField>
+        </details>
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Vendor">
             <input className="input" value={form.vendor || ''} onChange={(e) => set({ vendor: e.target.value })} placeholder="Huawei / ZTE / …" />

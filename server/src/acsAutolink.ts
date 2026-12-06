@@ -273,7 +273,7 @@ export async function runAcsAutolink(opts?: {
 }
 
 /** PPPoE caller-id MAC → username from live MikroTik active sessions. */
-async function buildCallerIdMapFromMikrotik(): Promise<Map<string, string>> {
+export async function buildCallerIdMapFromMikrotik(): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   const routers = db
     .prepare('SELECT * FROM routers WHERE host IS NOT NULL AND api_user IS NOT NULL')
