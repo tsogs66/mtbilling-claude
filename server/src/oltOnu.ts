@@ -47,17 +47,53 @@ export type OltOnuDetail = OltOnuSummary & {
   uptimeSec: number | null;
   ethPorts: number | null;
   potsPorts: number | null;
-  /** Panel subscriber this ONU belongs to, matched on MAC. */
+  /** Panel subscriber this ONU belongs to. */
   subscriber: { id: number; username: string; name: string } | null;
+  /** Which rule found the subscriber, so a wrong link is explainable. */
+  matchedVia: OnuMatchVia | null;
+  /**
+   * MAC distance between the ONU and the subscriber record that matched.
+   * CPEs are assigned a small block and hand different addresses to different
+   * interfaces, so the MAC an OLT sees is commonly one off the PPPoE caller-id
+   * MikroTik sees for the same box.
+   */
+  macOffset: number | null;
 };
+
+export type OnuMatchVia = 'cpe-mac' | 'onu-serial' | 'ppp-caller-id';
 
 export type OltWebConn = {
   /** Base URL of the OLT web UI, e.g. https://olt.example.com (no trailing slash). */
   baseUrl: string;
-  /** Sent as Cookie when the OLT requires a session. Optional: several ship wide open. */
+  /** Sent as Cookie when the OLT itself requires a session. */
   cookie?: string | null;
+  /**
+   * Cloudflare Access service token. When the OLT sits behind Access — the
+   * right answer for one reachable from the internet — Cloudflare rejects
+   * anything without these two headers before the OLT is ever touched, so the
+   * panel needs its own token rather than a human's browser session.
+   */
+  cfAccessClientId?: string | null;
+  cfAccessClientSecret?: string | null;
+  /** HTTP Basic, for OLTs or reverse proxies that use it. */
+  basicUser?: string | null;
+  basicPass?: string | null;
   timeoutMs?: number;
 };
+
+/** Auth headers for a connection, empty when the OLT is open. */
+export function oltAuthHeaders(conn: OltWebConn): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (conn.cookie) h.Cookie = conn.cookie;
+  if (conn.cfAccessClientId && conn.cfAccessClientSecret) {
+    h['CF-Access-Client-Id'] = conn.cfAccessClientId;
+    h['CF-Access-Client-Secret'] = conn.cfAccessClientSecret;
+  }
+  if (conn.basicUser) {
+    h.Authorization = `Basic ${Buffer.from(`${conn.basicUser}:${conn.basicPass || ''}`).toString('base64')}`;
+  }
+  return h;
+}
 
 export class OltWebError extends Error {
   readonly status: number;
@@ -91,7 +127,7 @@ export async function oltCgi(
     res = await fetch(url, {
       headers: {
         Accept: 'application/json, text/plain, */*',
-        ...(conn.cookie ? { Cookie: conn.cookie } : {}),
+        ...oltAuthHeaders(conn),
       },
       signal: controller.signal,
     });
@@ -107,6 +143,15 @@ export async function oltCgi(
   }
 
   const text = await res.text();
+  if (res.status === 401 || res.status === 403) {
+    const viaAccess = /cloudflare|cf-access|access denied/i.test(text.slice(0, 2000));
+    throw new OltWebError(
+      viaAccess
+        ? `Cloudflare Access refused the request (HTTP ${res.status}). Add a service token for this OLT: create one in Cloudflare Zero Trust, allow it on the OLT's Access application, then set the Client ID and Secret on the OLT here.`
+        : `The OLT refused the request (HTTP ${res.status}). It needs credentials — set a session cookie or Basic auth on the OLT here.`,
+      res.status
+    );
+  }
   if (!res.ok) throw new OltWebError(`OLT web API returned HTTP ${res.status} for ${module}.`, res.status);
 
   let body: any;
@@ -166,8 +211,20 @@ export function gradeRxPower(rx: number | null, range: number[] | null): OltOnuD
   return 'ok';
 }
 
+/**
+ * An OLT reports 0 for both powers when it has no optical reading — a dark or
+ * deregistered ONU. A genuine PON receive level of exactly 0.00 dBm is not
+ * physically plausible (it would saturate the receiver), so treating the pair
+ * as data graded an offline ONU "warning" instead of leaving it unknown, and
+ * inflated the count of ONUs reporting optics.
+ */
+function opticalOrNull(rx: number | null, tx: number | null): { rx: number | null; tx: number | null } {
+  if (rx === 0 && tx === 0) return { rx: null, tx: null };
+  return { rx, tx };
+}
+
 function mapDetail(row: any, summary: OltOnuSummary): OltOnuDetail {
-  const rxPower = num(row?.RxPower);
+  const { rx: rxPower, tx: txPower } = opticalOrNull(num(row?.RxPower), num(row?.TxPower));
   const rxPowerRange = Array.isArray(row?.RxpowerRange)
     ? (row.RxpowerRange as unknown[]).map(Number).filter((n) => Number.isFinite(n))
     : null;
@@ -178,7 +235,7 @@ function mapDetail(row: any, summary: OltOnuSummary): OltOnuDetail {
     vendorId: String(row?.VendorId ?? ''),
     onuType: String(row?.OnuType ?? ''),
     rxPower,
-    txPower: num(row?.TxPower),
+    txPower,
     rxPowerRange: rxPowerRange && rxPowerRange.length ? rxPowerRange : null,
     rxHealth: gradeRxPower(rxPower, rxPowerRange),
     distanceM: num(row?.Range),
@@ -189,6 +246,8 @@ function mapDetail(row: any, summary: OltOnuSummary): OltOnuDetail {
     ethPorts: num(row?.EthNum),
     potsPorts: num(row?.PotsNum),
     subscriber: null,
+    matchedVia: null,
+    macOffset: null,
   };
 }
 
@@ -216,8 +275,43 @@ export async function fetchOnuDetail(conn: OltWebConn, summary: OltOnuSummary): 
   return mapDetail(data, summary);
 }
 
-/** MAC → subscriber, for attaching ONU readings to the people they serve. */
-function subscribersByMac(): Map<string, { id: number; username: string; name: string }> {
+export type OnuSubscriberRef = { id: number; username: string; name: string };
+
+/** 48-bit integer for a MAC in any of the formats the panel stores. */
+export function macToInt(mac: string | null | undefined): number | null {
+  const hex = String(mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+  if (hex.length < 12) return null;
+  const v = Number.parseInt(hex.slice(-12), 16);
+  return Number.isFinite(v) ? v : null;
+}
+
+export function intToMac(v: number): string {
+  const hex = v.toString(16).toUpperCase().padStart(12, '0');
+  return (hex.match(/../g) || []).join(':');
+}
+
+/** Default search width either side of the ONU's MAC. */
+export const DEFAULT_MAC_TOLERANCE = 2;
+
+type MacIndexEntry = { sub: OnuSubscriberRef; via: OnuMatchVia };
+
+/**
+ * Every MAC the panel knows for a subscriber, keyed as a 48-bit integer so
+ * near-misses can be found by arithmetic rather than string compare.
+ *
+ * Three sources, in the order they are trusted:
+ *   cpe-mac        what TR-069 autolink recorded from the CPE itself
+ *   onu-serial     what the installer entered on the job order
+ *   ppp-caller-id  the MAC MikroTik sees on the live PPPoE session
+ */
+export function buildMacIndex(callerIds?: Map<string, string>): Map<number, MacIndexEntry> {
+  const index = new Map<number, MacIndexEntry>();
+  const put = (mac: string | null | undefined, sub: OnuSubscriberRef, via: OnuMatchVia) => {
+    const key = macToInt(mac);
+    // First writer wins, so cpe-mac is not displaced by a weaker source.
+    if (key != null && !index.has(key)) index.set(key, { sub, via });
+  };
+
   const rows = db
     .prepare(
       `SELECT id, username, customer_name, cpe_mac, onu_serial FROM pppoe_users
@@ -225,21 +319,61 @@ function subscribersByMac(): Map<string, { id: number; username: string; name: s
           OR (onu_serial IS NOT NULL AND trim(onu_serial) != '')`
     )
     .all() as { id: number; username: string; customer_name: string; cpe_mac: string | null; onu_serial: string | null }[];
-  const map = new Map<string, { id: number; username: string; name: string }>();
   for (const r of rows) {
-    const who = { id: r.id, username: r.username, name: r.customer_name || r.username };
-    for (const raw of [r.cpe_mac, r.onu_serial]) {
-      const key = String(raw || '').toUpperCase().replace(/[^0-9A-F]/g, '');
-      if (key.length >= 12) map.set(key.slice(-12), who);
+    const sub = { id: r.id, username: r.username, name: r.customer_name || r.username };
+    put(r.cpe_mac, sub, 'cpe-mac');
+    put(r.onu_serial, sub, 'onu-serial');
+  }
+
+  if (callerIds?.size) {
+    const byUsername = new Map(
+      (db.prepare('SELECT id, username, customer_name FROM pppoe_users').all() as {
+        id: number;
+        username: string;
+        customer_name: string;
+      }[]).map((u) => [String(u.username || '').toLowerCase(), u])
+    );
+    for (const [mac, username] of callerIds) {
+      const u = byUsername.get(String(username || '').toLowerCase());
+      if (u) put(mac, { id: u.id, username: u.username, name: u.customer_name || u.username }, 'ppp-caller-id');
     }
   }
-  return map;
+  return index;
+}
+
+/**
+ * Find the subscriber behind an ONU MAC, allowing a small numeric offset.
+ *
+ * A CPE is allocated a block of MACs and uses different ones per interface —
+ * the OLT registers the PON/WAN side while MikroTik's PPPoE caller-id is
+ * typically the adjacent address. Exact matches are always preferred; the
+ * nearest offset wins only when nothing matches exactly, and the distance is
+ * reported so a suspicious link is visible rather than silent.
+ */
+export function matchOnuMac(
+  onuMac: string,
+  index: Map<number, MacIndexEntry>,
+  tolerance = DEFAULT_MAC_TOLERANCE
+): { sub: OnuSubscriberRef; via: OnuMatchVia; offset: number } | null {
+  const base = macToInt(onuMac);
+  if (base == null) return null;
+  const width = Math.max(0, Math.min(16, tolerance));
+  for (let d = 0; d <= width; d++) {
+    for (const signed of d === 0 ? [0] : [d, -d]) {
+      const hit = index.get(base + signed);
+      if (hit) return { sub: hit.sub, via: hit.via, offset: signed };
+    }
+  }
+  return null;
 }
 
 export type OnuPollResult = {
   onus: OltOnuDetail[];
   total: number;
   withOptical: number;
+  matched: number;
+  /** How many were found only by an offset, i.e. the OLT and MikroTik MACs differ. */
+  matchedByOffset: number;
   errors: string[];
   fetchedAt: string;
 };
@@ -254,12 +388,19 @@ export type OnuPollResult = {
  */
 export async function pollOltOnus(
   conn: OltWebConn,
-  opts?: { concurrency?: number; limit?: number }
+  opts?: {
+    concurrency?: number;
+    limit?: number;
+    /** PPPoE caller-id MAC → username, to match ONUs against live sessions. */
+    callerIds?: Map<string, string>;
+    /** How far either side of the ONU MAC to look. 0 disables offset matching. */
+    macTolerance?: number;
+  }
 ): Promise<OnuPollResult> {
   const concurrency = Math.max(1, Math.min(8, opts?.concurrency ?? 4));
   const list = await fetchOnuList(conn);
   const slice = opts?.limit ? list.slice(0, opts.limit) : list;
-  const byMac = subscribersByMac();
+  const macIndex = buildMacIndex(opts?.callerIds);
   const onus: OltOnuDetail[] = [];
   const errors: string[] = [];
 
@@ -289,6 +430,8 @@ export async function pollOltOnus(
           ethPorts: null,
           potsPorts: null,
           subscriber: null,
+          matchedVia: null,
+          macOffset: null,
         });
       }
     }
@@ -296,8 +439,12 @@ export async function pollOltOnus(
   await Promise.all(Array.from({ length: Math.min(concurrency, slice.length) }, worker));
 
   for (const o of onus) {
-    const key = o.mac.replace(/[^0-9A-F]/g, '');
-    if (key.length >= 12) o.subscriber = byMac.get(key.slice(-12)) || null;
+    const hit = matchOnuMac(o.mac, macIndex, opts?.macTolerance);
+    if (hit) {
+      o.subscriber = hit.sub;
+      o.matchedVia = hit.via;
+      o.macOffset = hit.offset;
+    }
   }
   onus.sort((a, b) => a.ponId.localeCompare(b.ponId) || a.onuId - b.onuId);
 
@@ -305,6 +452,8 @@ export async function pollOltOnus(
     onus,
     total: list.length,
     withOptical: onus.filter((o) => o.rxPower != null).length,
+    matched: onus.filter((o) => o.subscriber).length,
+    matchedByOffset: onus.filter((o) => o.subscriber && o.macOffset !== 0).length,
     errors: errors.slice(0, 10),
     fetchedAt: new Date().toISOString(),
   };

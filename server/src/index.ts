@@ -4505,8 +4505,22 @@ app.post('/api/olts/discover', async (req, res) => {
  */
 app.get('/api/olts/:id/onus', async (req, res) => {
   const row = db
-    .prepare("SELECT host, web_base_url, web_cookie FROM naps WHERE id = ? AND kind = 'olt'")
-    .get(Number(req.params.id)) as { host?: string; web_base_url?: string; web_cookie?: string } | undefined;
+    .prepare(
+      `SELECT host, web_base_url, web_cookie, web_cf_client_id, web_cf_client_secret,
+              web_basic_user, web_basic_pass
+       FROM naps WHERE id = ? AND kind = 'olt'`
+    )
+    .get(Number(req.params.id)) as
+    | {
+        host?: string;
+        web_base_url?: string;
+        web_cookie?: string;
+        web_cf_client_id?: string;
+        web_cf_client_secret?: string;
+        web_basic_user?: string;
+        web_basic_pass?: string;
+      }
+    | undefined;
   if (!row) return res.status(404).json({ error: 'OLT not found' });
   // Fall back to the management host when no separate web address is set.
   const baseUrl = String(row.web_base_url || row.host || '').trim();
@@ -4515,7 +4529,33 @@ app.get('/api/olts/:id/onus', async (req, res) => {
   }
   try {
     const limit = req.query.limit != null ? Math.max(1, Number(req.query.limit)) : undefined;
-    const result = await pollOltOnus({ baseUrl, cookie: row.web_cookie || null }, { limit });
+    // Live PPPoE caller-ids let an ONU be matched to whoever is dialled in on
+    // it, which is how most subscribers get a name against their optical
+    // reading — few have a cpe_mac recorded.
+    let callerIds: Map<string, string> | undefined;
+    if (req.query.callerIds !== '0') {
+      try {
+        const { buildCallerIdMapFromMikrotik } = await import('./acsAutolink.js');
+        callerIds = await buildCallerIdMapFromMikrotik();
+      } catch {
+        /* a slow or unreachable router must not cost the whole ONU read */
+      }
+    }
+    const result = await pollOltOnus(
+      {
+        baseUrl,
+        cookie: row.web_cookie || null,
+        cfAccessClientId: row.web_cf_client_id || null,
+        cfAccessClientSecret: row.web_cf_client_secret || null,
+        basicUser: row.web_basic_user || null,
+        basicPass: row.web_basic_pass || null,
+      },
+      {
+        limit,
+        callerIds,
+        macTolerance: req.query.macTolerance != null ? Number(req.query.macTolerance) : undefined,
+      }
+    );
     res.json(result);
   } catch (e: any) {
     res.status(502).json({ error: e?.message || 'Could not read ONUs from the OLT' });
@@ -4534,6 +4574,13 @@ app.post('/api/olts', async (req, res) => {
   // Several OLTs expose ONU data only through their web UI, which may live
   // on a different hostname than the SNMP/management address.
   const webBaseUrl = b.webBaseUrl != null ? String(b.webBaseUrl).trim() || null : null;
+  const webAuth = {
+    cf_id: b.webCfClientId != null ? String(b.webCfClientId).trim() || null : null,
+    cf_secret: b.webCfClientSecret != null ? String(b.webCfClientSecret).trim() || null : null,
+    basic_user: b.webBasicUser != null ? String(b.webBasicUser).trim() || null : null,
+    basic_pass: b.webBasicPass != null ? String(b.webBasicPass) || null : null,
+    cookie: b.webCookie != null ? String(b.webCookie).trim() || null : null,
+  };
   const ports = Number(b.ports) || 8;
   const mapDefault = getMapDefaultCenter();
   const lat = b.lat != null ? Number(b.lat) : mapDefault.lat;
@@ -4543,9 +4590,9 @@ app.post('/api/olts', async (req, res) => {
   const status = probe.online ? 'online' : 'offline';
   const info = db
     .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community, web_base_url,
+      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community, web_base_url, web_cf_client_id, web_cf_client_secret, web_basic_user, web_basic_pass, web_cookie,
         vendor, model, sys_name, firmware, last_probe_at, probe_error)
-       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       name,
@@ -4559,6 +4606,11 @@ app.post('/api/olts', async (req, res) => {
       snmpPort,
       snmpCommunity,
       webBaseUrl,
+      webAuth.cf_id,
+      webAuth.cf_secret,
+      webAuth.basic_user,
+      webAuth.basic_pass,
+      webAuth.cookie,
       probe.vendor || (b.vendor ? String(b.vendor) : null),
       probe.model || (b.model ? String(b.model) : null),
       probe.sysName,
@@ -4590,7 +4642,8 @@ app.put('/api/olts/:id', async (req, res) => {
 
   db.prepare(
     `UPDATE naps SET name=?, lat=?, lng=?, ports=?, code=?, status=?, address=?, host=?, snmp_port=?, snmp_community=?,
-      web_base_url=?, vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
+      web_base_url=?, web_cf_client_id=?, web_cf_client_secret=?, web_basic_user=?, web_basic_pass=?, web_cookie=?,
+      vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
   ).run(
     b.name != null ? String(b.name).trim() : ex.name,
     b.lat != null ? Number(b.lat) : ex.lat,
@@ -4603,6 +4656,11 @@ app.put('/api/olts/:id', async (req, res) => {
     snmpPort,
     snmpCommunity,
     b.webBaseUrl !== undefined ? String(b.webBaseUrl || '').trim() || null : ex.web_base_url || null,
+    b.webCfClientId !== undefined ? String(b.webCfClientId || '').trim() || null : ex.web_cf_client_id || null,
+    b.webCfClientSecret !== undefined ? String(b.webCfClientSecret || '').trim() || null : ex.web_cf_client_secret || null,
+    b.webBasicUser !== undefined ? String(b.webBasicUser || '').trim() || null : ex.web_basic_user || null,
+    b.webBasicPass !== undefined ? String(b.webBasicPass || '') || null : ex.web_basic_pass || null,
+    b.webCookie !== undefined ? String(b.webCookie || '').trim() || null : ex.web_cookie || null,
     probe?.vendor || (b.vendor !== undefined ? b.vendor || null : ex.vendor),
     probe?.model || (b.model !== undefined ? b.model || null : ex.model),
     probe?.sysName || ex.sys_name,

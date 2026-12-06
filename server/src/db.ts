@@ -636,6 +636,11 @@ export function migrate() {
     // no SNMP at all but expose everything through their own CGI.
     ['web_base_url', 'TEXT'],
     ['web_cookie', 'TEXT'],
+    // Cloudflare Access service token, for an OLT published through Access.
+    ['web_cf_client_id', 'TEXT'],
+    ['web_cf_client_secret', 'TEXT'],
+    ['web_basic_user', 'TEXT'],
+    ['web_basic_pass', 'TEXT'],
     ['vendor', 'TEXT'],
     ['model', 'TEXT'],
     ['sys_name', 'TEXT'],

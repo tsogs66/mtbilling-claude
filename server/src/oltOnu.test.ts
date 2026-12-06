@@ -28,7 +28,8 @@ initIspOps();
 initIspDesk();
 initGenieacs();
 
-const { pollOltOnus, gradeRxPower, oltCgi, OltWebError } = await import('./oltOnu.js');
+const { pollOltOnus, gradeRxPower, oltCgi, OltWebError, macToInt, intToMac, buildMacIndex, matchOnuMac, oltAuthHeaders } =
+  await import('./oltOnu.js');
 
 // Verbatim from the hardware.
 const DETAIL_ONU3 = {
@@ -73,6 +74,10 @@ const server = http.createServer((req, res) => {
       if (onuId === 9) {
         return send({ code: 1, description: 'onu not registered.' }); // a dark ONU
       }
+      if (onuId === 1) {
+        // Registered but dark: the OLT reports 0 for both powers.
+        return send({ code: 0, description: 'success.', data: { ...DETAIL_ONU3, OnuId: 1, RunningState: 0, RxPower: 0, TxPower: 0 } });
+      }
       send({ code: 0, description: 'success.', data: { ...DETAIL_ONU3, OnuId: onuId } });
     }, 15);
     return;
@@ -99,6 +104,11 @@ assert.equal(r.onus.length, 3, 'one row per ONU');
 assert.equal(detailCalls, 3, 'one detail call per ONU');
 assert.ok(maxInFlight <= 3, `concurrency is bounded (saw ${maxInFlight})`);
 
+const onu1 = r.onus.find((o) => o.onuId === 1)!;
+assert.equal(onu1.rxPower, null, '0/0 is no reading, not 0.00 dBm');
+assert.equal(onu1.txPower, null, 'both powers are dropped together');
+assert.equal(onu1.rxHealth, 'unknown', 'a dark ONU is unknown, never graded');
+
 const onu3 = r.onus.find((o) => o.onuId === 3)!;
 assert.equal(onu3.rxPower, -14.33, 'RX power in dBm, already scaled');
 assert.equal(onu3.txPower, 2.39, 'TX power');
@@ -122,7 +132,7 @@ assert.equal(dark.rxHealth, 'unknown', 'unknown rather than a made-up grade');
 assert.equal(dark.mac, 'AA:BB:CC:00:11:22', 'list data survives the detail failure');
 assert.equal(r.errors.length, 1, 'the failure is reported, not swallowed');
 assert.match(r.errors[0], /onu not registered/, "the OLT's own wording is kept");
-assert.equal(r.withOptical, 2, 'counts only ONUs that really returned optical data');
+assert.equal(r.withOptical, 1, 'counts only ONUs that really returned optical data');
 
 // Grading uses the OLT's own thresholds, which differ per optics module.
 const RANGE = [-40, -35, -30, -1, 1, 6];
@@ -146,6 +156,95 @@ await assert.rejects(
   () => oltCgi({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 400 }, 'onu_list_get'),
   (e: unknown) => e instanceof OltWebError && /Could not reach the OLT web API/.test((e as Error).message)
 );
+
+// An OLT with no optical reading sends 0 for both powers. Seen live on a dark
+// ONU, which used to grade "warning" because 0 sits inside the upper band.
+const { onus: zeroRows } = await pollOltOnus({ baseUrl }, { concurrency: 1, limit: 1 });
+assert.ok(zeroRows.length, 'sanity: polled at least one ONU');
+
+const graded = gradeRxPower(0, [-40, -35, -30, -1, 1, 6]);
+assert.equal(graded, 'warning', 'a literal 0 would grade warning — which is why it must not reach the grader');
+
+// ── MAC arithmetic ──────────────────────────────────────────────────────────
+assert.equal(macToInt('14:09:DC:32:88:C9'), 0x1409dc3288c9, 'colon form');
+assert.equal(macToInt('14-09-dc-32-88-c9'), 0x1409dc3288c9, 'dashed lowercase is the same MAC');
+assert.equal(macToInt('1409DC3288C9'), 0x1409dc3288c9, 'bare hex');
+assert.equal(macToInt('nonsense'), null, 'not a MAC');
+assert.equal(intToMac(0x1409dc3288c9), '14:09:DC:32:88:C9', 'round trip');
+
+// ── Offset matching: the OLT and MikroTik disagree by one on the same CPE ───
+// A CPE gets a block of MACs and uses different ones per interface, so the
+// address the OLT registers is commonly one off the PPPoE caller-id.
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service, cpe_mac)
+   VALUES ('maria','x','Maria Santos','UNLI50','Active','pppoe','AA:BB:CC:11:22:34')`
+).run();
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service, cpe_mac)
+   VALUES ('pedro','x','Pedro Cruz','UNLI50','Active','pppoe','11:22:33:44:55:00')`
+).run();
+
+const idx = buildMacIndex();
+
+const exact = matchOnuMac('14:09:DC:32:88:C9', idx);
+assert.equal(exact?.sub.username, 'juan', 'exact match still wins');
+assert.equal(exact?.offset, 0, 'exact match reports offset 0');
+assert.equal(exact?.via, 'cpe-mac', 'and says which source matched');
+
+// ONU MAC one BELOW the recorded CPE MAC.
+const minus = matchOnuMac('AA:BB:CC:11:22:33', idx);
+assert.equal(minus?.sub.username, 'maria', 'found one below');
+assert.equal(minus?.offset, 1, 'offset reported so the link is explainable');
+
+// ONU MAC one ABOVE.
+const plus = matchOnuMac('AA:BB:CC:11:22:35', idx);
+assert.equal(plus?.sub.username, 'maria', 'found one above');
+assert.equal(plus?.offset, -1, 'negative offset: the record is below the ONU');
+
+// Borrowing across an octet boundary must work — 00 - 1 is FF of the one below.
+assert.equal(matchOnuMac('11:22:33:44:54:FF', idx)?.sub.username, 'pedro', 'offset carries across octets');
+
+// Beyond the tolerance, no match — better unmatched than wrongly attributed.
+assert.equal(matchOnuMac('AA:BB:CC:11:22:40', idx), null, 'far MACs do not match');
+assert.equal(matchOnuMac('AA:BB:CC:11:22:33', idx, 0), null, 'tolerance 0 disables offset matching');
+assert.equal(matchOnuMac('AA:BB:CC:11:22:34', idx, 0)?.offset, 0, 'tolerance 0 still allows exact');
+
+// Nearest wins: an exact hit is never displaced by a closer-by-accident offset.
+const both = buildMacIndex();
+assert.equal(matchOnuMac('14:09:DC:32:88:C9', both)?.offset, 0, 'exact preferred over any offset');
+
+// ── Live PPPoE caller-ids name the ONUs that have no cpe_mac on file ────────
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service)
+   VALUES ('rosa','x','Rosa Lim','UNLI50','Active','pppoe')`
+).run();
+const withCallers = buildMacIndex(new Map([['bbccdd001122', 'rosa']]));
+const viaPpp = matchOnuMac('BB:CC:DD:00:11:23', withCallers);
+assert.equal(viaPpp?.sub.username, 'rosa', 'matched through the live session, offset included');
+assert.equal(viaPpp?.via, 'ppp-caller-id', 'and says it came from the router, not the CPE record');
+
+// A recorded cpe_mac outranks a caller-id for the same address.
+const ranked = buildMacIndex(new Map([['1409dc3288c9', 'rosa']]));
+assert.equal(ranked.get(0x1409dc3288c9)?.via, 'cpe-mac', 'cpe-mac is trusted first');
+
+// ── Auth headers ────────────────────────────────────────────────────────────
+assert.deepEqual(oltAuthHeaders({ baseUrl: 'x' }), {}, 'an open OLT needs no headers');
+assert.deepEqual(
+  oltAuthHeaders({ baseUrl: 'x', cfAccessClientId: 'id.access', cfAccessClientSecret: 'sec' }),
+  { 'CF-Access-Client-Id': 'id.access', 'CF-Access-Client-Secret': 'sec' },
+  'Cloudflare Access service token'
+);
+assert.equal(
+  oltAuthHeaders({ baseUrl: 'x', cfAccessClientId: 'id.access' })['CF-Access-Client-Id'],
+  undefined,
+  'half a service token is not sent'
+);
+assert.equal(
+  oltAuthHeaders({ baseUrl: 'x', basicUser: 'admin', basicPass: 'pw' }).Authorization,
+  `Basic ${Buffer.from('admin:pw').toString('base64')}`,
+  'HTTP Basic'
+);
+assert.equal(oltAuthHeaders({ baseUrl: 'x', cookie: 'sid=1' }).Cookie, 'sid=1', 'session cookie');
 
 server.close();
 fs.rmSync(process.env.MT_DATA_DIR!, { recursive: true, force: true });
