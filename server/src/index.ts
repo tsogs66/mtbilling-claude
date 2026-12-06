@@ -79,7 +79,7 @@ import {
   fetchHotspotActive,
   fetchHotspotUsers,
 } from './mikrotik.js';
-import { probeOlt } from './olt.js';
+import { probeOlt, discoverOltOnuMib } from './olt.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
 import {
@@ -4459,6 +4459,42 @@ app.post('/api/olts/test', async (req, res) => {
     snmpCommunity: b.snmpCommunity ? String(b.snmpCommunity) : 'public',
   });
   res.json(probe);
+});
+
+/**
+ * Read-only SNMP scan reporting what per-ONU data this OLT exposes.
+ *
+ * Whitebox EPON OLTs keep their ONU tables under a vendor enterprise OID and
+ * rarely publish a MIB, so the poller cannot be written until we know what a
+ * given box actually returns. This answers that from the panel, rather than
+ * needing snmpwalk on the host.
+ */
+app.post('/api/olts/discover', async (req, res) => {
+  const b = req.body || {};
+  let host = String(b.host || '').trim();
+  let snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
+  let snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity) : 'public';
+  if (!host && b.id != null) {
+    const row = db
+      .prepare("SELECT host, snmp_port, snmp_community FROM naps WHERE id = ? AND kind = 'olt'")
+      .get(Number(b.id)) as { host?: string; snmp_port?: number; snmp_community?: string } | undefined;
+    if (!row) return res.status(404).json({ error: 'OLT not found' });
+    host = String(row.host || '').trim();
+    snmpPort = Number(row.snmp_port) || 161;
+    snmpCommunity = row.snmp_community || 'public';
+  }
+  if (!host) return res.status(400).json({ error: 'host / IP is required' });
+  try {
+    const result = await discoverOltOnuMib({ host, snmpPort, snmpCommunity });
+    db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+      result.reachable ? 'info' : 'warning',
+      'olt',
+      `ONU MIB scan of ${host}: ${result.totalVarbinds} varbind(s), ${result.columns.length} column(s). ${result.error || result.hint}`
+    );
+    res.json(result);
+  } catch (e: any) {
+    res.status(502).json({ error: e?.message || 'OLT scan failed' });
+  }
 });
 
 app.post('/api/olts', async (req, res) => {
