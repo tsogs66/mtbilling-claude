@@ -632,6 +632,10 @@ export function migrate() {
     ['host', 'TEXT'],
     ['snmp_port', 'INTEGER DEFAULT 161'],
     ['snmp_community', "TEXT DEFAULT 'public'"],
+    // OLT web UI, for per-ONU optical data. Several whitebox OLTs ship with
+    // no SNMP at all but expose everything through their own CGI.
+    ['web_base_url', 'TEXT'],
+    ['web_cookie', 'TEXT'],
     ['vendor', 'TEXT'],
     ['model', 'TEXT'],
     ['sys_name', 'TEXT'],

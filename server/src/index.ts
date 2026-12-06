@@ -80,6 +80,7 @@ import {
   fetchHotspotUsers,
 } from './mikrotik.js';
 import { probeOlt, discoverOltOnuMib } from './olt.js';
+import { pollOltOnus } from './oltOnu.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
 import {
@@ -4392,6 +4393,7 @@ const OLT_SELECT = `SELECT id, name, kind, lat, lng, ports, parent_id AS parentI
   code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
   tx_dbm AS txDbm, pon_port AS ponPort,
   host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
+  web_base_url AS webBaseUrl,
   vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
   FROM naps WHERE kind = 'olt'`;
 
@@ -4497,6 +4499,29 @@ app.post('/api/olts/discover', async (req, res) => {
   }
 });
 
+/**
+ * Live per-ONU status from the OLT's own web API: optical power, distance,
+ * running state, matched to subscribers by MAC. Read-only.
+ */
+app.get('/api/olts/:id/onus', async (req, res) => {
+  const row = db
+    .prepare("SELECT host, web_base_url, web_cookie FROM naps WHERE id = ? AND kind = 'olt'")
+    .get(Number(req.params.id)) as { host?: string; web_base_url?: string; web_cookie?: string } | undefined;
+  if (!row) return res.status(404).json({ error: 'OLT not found' });
+  // Fall back to the management host when no separate web address is set.
+  const baseUrl = String(row.web_base_url || row.host || '').trim();
+  if (!baseUrl) {
+    return res.status(400).json({ error: 'Set the OLT web address (or host) before reading ONUs.' });
+  }
+  try {
+    const limit = req.query.limit != null ? Math.max(1, Number(req.query.limit)) : undefined;
+    const result = await pollOltOnus({ baseUrl, cookie: row.web_cookie || null }, { limit });
+    res.json(result);
+  } catch (e: any) {
+    res.status(502).json({ error: e?.message || 'Could not read ONUs from the OLT' });
+  }
+});
+
 app.post('/api/olts', async (req, res) => {
   const b = req.body || {};
   const name = String(b.name || '').trim();
@@ -4506,6 +4531,9 @@ app.post('/api/olts', async (req, res) => {
 
   const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
   const snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity).trim() : 'public';
+  // Several OLTs expose ONU data only through their web UI, which may live
+  // on a different hostname than the SNMP/management address.
+  const webBaseUrl = b.webBaseUrl != null ? String(b.webBaseUrl).trim() || null : null;
   const ports = Number(b.ports) || 8;
   const mapDefault = getMapDefaultCenter();
   const lat = b.lat != null ? Number(b.lat) : mapDefault.lat;
@@ -4515,9 +4543,9 @@ app.post('/api/olts', async (req, res) => {
   const status = probe.online ? 'online' : 'offline';
   const info = db
     .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community,
+      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community, web_base_url,
         vendor, model, sys_name, firmware, last_probe_at, probe_error)
-       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       name,
@@ -4530,6 +4558,7 @@ app.post('/api/olts', async (req, res) => {
       host,
       snmpPort,
       snmpCommunity,
+      webBaseUrl,
       probe.vendor || (b.vendor ? String(b.vendor) : null),
       probe.model || (b.model ? String(b.model) : null),
       probe.sysName,
@@ -4561,7 +4590,7 @@ app.put('/api/olts/:id', async (req, res) => {
 
   db.prepare(
     `UPDATE naps SET name=?, lat=?, lng=?, ports=?, code=?, status=?, address=?, host=?, snmp_port=?, snmp_community=?,
-      vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
+      web_base_url=?, vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
   ).run(
     b.name != null ? String(b.name).trim() : ex.name,
     b.lat != null ? Number(b.lat) : ex.lat,
@@ -4573,6 +4602,7 @@ app.put('/api/olts/:id', async (req, res) => {
     host || null,
     snmpPort,
     snmpCommunity,
+    b.webBaseUrl !== undefined ? String(b.webBaseUrl || '').trim() || null : ex.web_base_url || null,
     probe?.vendor || (b.vendor !== undefined ? b.vendor || null : ex.vendor),
     probe?.model || (b.model !== undefined ? b.model || null : ex.model),
     probe?.sysName || ex.sys_name,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch } from 'lucide-react';
+import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity } from 'lucide-react';
 import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField } from '../components/ui';
 import { api } from '../api';
 
@@ -10,6 +10,8 @@ export function OltsPanel() {
   const [busy, setBusy] = useState(false);
   const [scan, setScan] = useState<{ olt: any; result: any | null; error: string } | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
+  const [onus, setOnus] = useState<{ olt: any; data: any | null; error: string } | null>(null);
+  const [onusBusy, setOnusBusy] = useState(false);
 
   const load = () => {
     setBusy(true);
@@ -55,6 +57,20 @@ export function OltsPanel() {
       });
     } finally {
       setScanBusy(false);
+    }
+  };
+
+  /** Live per-ONU optical + status straight from the OLT's own web API. */
+  const loadOnus = async (olt: any) => {
+    setOnus({ olt, data: null, error: '' });
+    setOnusBusy(true);
+    try {
+      const r = await api.get(`/olts/${olt.id}/onus`, { timeout: 180000 });
+      setOnus({ olt, data: r.data, error: '' });
+    } catch (e: any) {
+      setOnus({ olt, data: null, error: e?.response?.data?.error || e?.message || 'Could not read ONUs' });
+    } finally {
+      setOnusBusy(false);
     }
   };
 
@@ -131,6 +147,15 @@ export function OltsPanel() {
                 </button>
                 <button
                   type="button"
+                  className="inline-flex items-center gap-1 text-sm hover:text-emerald-600"
+                  title="Live ONU status and optical power from the OLT's web API"
+                  disabled={onusBusy}
+                  onClick={() => void loadOnus(o)}
+                >
+                  <Activity size={14} /> ONUs
+                </button>
+                <button
+                  type="button"
                   className="inline-flex items-center gap-1 text-sm hover:text-sky-600"
                   title="Read-only SNMP scan: reports what per-ONU data this OLT exposes"
                   disabled={!o.host || scanBusy}
@@ -147,13 +172,99 @@ export function OltsPanel() {
         </div>
       )}
 
+      {onus && (
+        <Modal title={`ONUs on ${onus.olt.name}`} onClose={() => setOnus(null)} wide>
+          {onusBusy && (
+            <p className="text-sm text-slate-500">
+              Reading every ONU from the OLT — one request per ONU, so a full shelf takes a moment.
+            </p>
+          )}
+          {!onusBusy && onus.error && (
+            <p className="text-sm text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-2.5 py-2">
+              {onus.error}
+            </p>
+          )}
+          {!onusBusy && onus.data && (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-500">
+                {onus.data.total} ONU(s) · {onus.data.withOptical} reporting optical ·
+                read {new Date(onus.data.fetchedAt).toLocaleTimeString()}
+              </p>
+              {onus.data.errors?.length > 0 && (
+                <ul className="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-1.5">
+                  {onus.data.errors.map((e: string) => <li key={e}>{e}</li>)}
+                </ul>
+              )}
+              <div className="overflow-x-auto max-h-[60vh]">
+                <table className="w-full text-xs">
+                  <thead className="text-slate-500 text-left sticky top-0 bg-white">
+                    <tr>
+                      <th className="py-1 pr-3">PON / ONU</th>
+                      <th className="py-1 pr-3">Subscriber</th>
+                      <th className="py-1 pr-3">State</th>
+                      <th className="py-1 pr-3">Rx dBm</th>
+                      <th className="py-1 pr-3">Tx dBm</th>
+                      <th className="py-1 pr-3">Dist.</th>
+                      <th className="py-1">MAC</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {onus.data.onus.map((o: any) => (
+                      <tr key={`${o.ponId}-${o.onuId}`} className="border-t border-slate-100">
+                        <td className="py-1 pr-3 font-mono">{o.ponId} · {o.onuId}</td>
+                        <td className="py-1 pr-3 truncate max-w-[12rem]">
+                          {o.subscriber ? o.subscriber.name : <span className="text-slate-400">unmatched</span>}
+                        </td>
+                        <td className={`py-1 pr-3 ${o.online ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {o.online ? 'online' : 'offline'}
+                        </td>
+                        <td
+                          className={`py-1 pr-3 font-mono font-medium ${
+                            o.rxHealth === 'critical'
+                              ? 'text-rose-700'
+                              : o.rxHealth === 'warning'
+                                ? 'text-amber-700'
+                                : o.rxHealth === 'ok'
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-400'
+                          }`}
+                          title={o.rxPowerRange ? `OLT thresholds: ${o.rxPowerRange.join(', ')}` : undefined}
+                        >
+                          {o.rxPower ?? '—'}
+                        </td>
+                        <td className="py-1 pr-3 font-mono">{o.txPower ?? '—'}</td>
+                        <td className="py-1 pr-3">{o.distanceM != null ? `${o.distanceM} m` : '—'}</td>
+                        <td className="py-1 font-mono text-slate-500">{o.mac || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Rx is graded against the thresholds the OLT itself reports, which vary by optics module. Subscribers
+                are matched on CPE MAC.
+              </p>
+            </div>
+          )}
+        </Modal>
+      )}
+
       {scan && (
         <Modal title={`ONU data on ${scan.olt.name}`} onClose={() => setScan(null)} wide>
           {scanBusy && <p className="text-sm text-slate-500">Walking the OLT over SNMP… this can take up to a minute.</p>}
           {!scanBusy && scan.error && <p className="text-sm text-rose-600">{scan.error}</p>}
           {!scanBusy && scan.result && (
             <div className="space-y-3 text-sm">
-              <p className="text-slate-600">{scan.result.hint}</p>
+              {/* The server's `error` names the host, port and community it
+                  tried — the one thing needed to tell "SNMP is off" from
+                  "this OLT row points at the wrong IP". Showing only the
+                  generic hint hid that. */}
+              {scan.result.error && (
+                <p className="text-sm text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-2.5 py-2">
+                  {scan.result.error}
+                </p>
+              )}
+              {scan.result.hint && <p className="text-slate-600">{scan.result.hint}</p>}
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
                 <dt className="text-slate-500">System</dt>
                 <dd className="font-mono break-all">{scan.result.sysDescr || '—'}</dd>
@@ -161,6 +272,10 @@ export function OltsPanel() {
                 <dd className="font-mono">{scan.result.vendorArc || '—'}</dd>
                 <dt className="text-slate-500">Varbinds read</dt>
                 <dd>{scan.result.totalVarbinds}</dd>
+                <dt className="text-slate-500">Probed</dt>
+                <dd className="font-mono">
+                  {scan.olt.host || '—'}:{scan.olt.snmpPort || 161} · community &quot;{scan.olt.snmpCommunity || 'public'}&quot;
+                </dd>
               </dl>
               {scan.result.columns?.length > 0 && (
                 <div className="overflow-x-auto">
@@ -274,6 +389,17 @@ function OltModal({ olt, onClose, onSaved }: any) {
             <input className="input font-mono" value={form.snmpCommunity || 'public'} onChange={(e) => set({ snmpCommunity: e.target.value })} />
           </FormField>
         </div>
+        <FormField
+          label="OLT web address (optional)"
+          hint="Where the OLT's own web UI lives, e.g. https://olt.example.com. Used to read per-ONU optical power when the OLT has no SNMP. Defaults to the host above."
+        >
+          <input
+            className="input font-mono text-sm"
+            value={form.webBaseUrl || ''}
+            onChange={(e) => set({ webBaseUrl: e.target.value })}
+            placeholder="https://olt.example.com"
+          />
+        </FormField>
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Vendor">
             <input className="input" value={form.vendor || ''} onChange={(e) => set({ vendor: e.target.value })} placeholder="Huawei / ZTE / …" />
