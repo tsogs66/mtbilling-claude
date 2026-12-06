@@ -14,6 +14,11 @@ assert.deepEqual(
 );
 assert.deepEqual(need('/api/acs/devices/x/reboot', 'POST'), ['network'], 'acs reboot via /api prefix');
 
+// OLT management and the SNMP scan are network work, like TR-069.
+assert.deepEqual(need('/olts'), ['network'], 'olt list');
+assert.deepEqual(need('/olts/discover', 'POST'), ['network'], 'onu mib scan');
+assert.deepEqual(need('/olts/3', 'PUT'), ['network'], 'olt edit');
+
 // Cleartext PPPoE secrets are a settings-level export, not a billing read.
 assert.deepEqual(need('/isp/radius-users'), ['settings'], 'radius export');
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw } from 'lucide-react';
+import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch } from 'lucide-react';
 import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField } from '../components/ui';
 import { api } from '../api';
 
@@ -8,6 +8,8 @@ export function OltsPanel() {
   const [olts, setOlts] = useState<any[]>([]);
   const [edit, setEdit] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [scan, setScan] = useState<{ olt: any; result: any | null; error: string } | null>(null);
+  const [scanBusy, setScanBusy] = useState(false);
 
   const load = () => {
     setBusy(true);
@@ -31,6 +33,28 @@ export function OltsPanel() {
       load();
     } catch (e: any) {
       alert(e?.response?.data?.error || 'Could not delete OLT');
+    }
+  };
+
+  /**
+   * Read-only SNMP scan reporting which OID columns this OLT exposes per ONU.
+   * Whitebox EPON boxes keep ONU tables under a vendor arc and rarely publish
+   * a MIB, so this is how we find out where the optical readings live.
+   */
+  const runScan = async (olt: any) => {
+    setScan({ olt, result: null, error: '' });
+    setScanBusy(true);
+    try {
+      const r = await api.post('/olts/discover', { id: olt.id }, { timeout: 90000 });
+      setScan({ olt, result: r.data, error: '' });
+    } catch (e: any) {
+      setScan({
+        olt,
+        result: null,
+        error: e?.response?.data?.error || e?.message || 'Scan failed',
+      });
+    } finally {
+      setScanBusy(false);
     }
   };
 
@@ -105,6 +129,15 @@ export function OltsPanel() {
                 <button type="button" className="inline-flex items-center gap-1 text-sm hover:text-sky-600" onClick={() => setEdit(o)}>
                   <Pencil size={14} /> Edit
                 </button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 text-sm hover:text-sky-600"
+                  title="Read-only SNMP scan: reports what per-ONU data this OLT exposes"
+                  disabled={!o.host || scanBusy}
+                  onClick={() => void runScan(o)}
+                >
+                  <ScanSearch size={14} /> Scan ONU data
+                </button>
                 <button type="button" className="inline-flex items-center gap-1 text-sm hover:text-rose-600" onClick={() => del(o.id)}>
                   <Trash2 size={14} /> Delete
                 </button>
@@ -112,6 +145,56 @@ export function OltsPanel() {
             </Card>
           ))}
         </div>
+      )}
+
+      {scan && (
+        <Modal title={`ONU data on ${scan.olt.name}`} onClose={() => setScan(null)} wide>
+          {scanBusy && <p className="text-sm text-slate-500">Walking the OLT over SNMP… this can take up to a minute.</p>}
+          {!scanBusy && scan.error && <p className="text-sm text-rose-600">{scan.error}</p>}
+          {!scanBusy && scan.result && (
+            <div className="space-y-3 text-sm">
+              <p className="text-slate-600">{scan.result.hint}</p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                <dt className="text-slate-500">System</dt>
+                <dd className="font-mono break-all">{scan.result.sysDescr || '—'}</dd>
+                <dt className="text-slate-500">Vendor arc</dt>
+                <dd className="font-mono">{scan.result.vendorArc || '—'}</dd>
+                <dt className="text-slate-500">Varbinds read</dt>
+                <dd>{scan.result.totalVarbinds}</dd>
+              </dl>
+              {scan.result.columns?.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="text-slate-500 text-left">
+                      <tr>
+                        <th className="py-1 pr-3">OID column</th>
+                        <th className="py-1 pr-3">Rows</th>
+                        <th className="py-1 pr-3">Looks like</th>
+                        <th className="py-1">Samples</th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono">
+                      {scan.result.columns.map((c: any) => (
+                        <tr key={c.prefix} className="border-t border-slate-100">
+                          <td className="py-1 pr-3">{c.prefix}</td>
+                          <td className="py-1 pr-3">{c.rows}</td>
+                          <td className={`py-1 pr-3 font-sans ${c.looksLike === 'optical-power' ? 'text-emerald-700 font-medium' : 'text-slate-500'}`}>
+                            {c.looksLike || '—'}
+                          </td>
+                          <td className="py-1 truncate max-w-[16rem]">{(c.samples || []).join(', ')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500">
+                Nothing was changed on the OLT — this only reads. Send this table over and the per-ONU poller can be
+                wired to the right columns.
+              </p>
+            </div>
+          )}
+        </Modal>
       )}
 
       {edit && (

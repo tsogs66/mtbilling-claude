@@ -39,6 +39,9 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // TR-069 / GenieACS: same gate the sidebar uses for /cpe-tr069. Without this
   // any authenticated role could repoint the ACS or push parameters to any CPE.
   { re: /^\/acs(\/|$)/, perms: ['network'] },
+  // OLTs live on the Network page; the SNMP scan reaches plant equipment, so
+  // it takes the same gate rather than being open to any authenticated role.
+  { re: /^\/olts(\/|$)/, perms: ['network'] },
   { re: /^\/ipoe(\/|$)/, perms: ['ipoe'] },
   { re: /^\/hotspot(\/|$)/, perms: ['hotspot'] },
   { re: /^\/usage(\/|$)/, perms: ['pppoe'] },
