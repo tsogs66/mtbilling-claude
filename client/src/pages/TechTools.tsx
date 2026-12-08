@@ -238,9 +238,13 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
 
   const min = Number(minDbm);
   const max = Number(maxDbm);
-  const inRange = !!result && Number.isFinite(min) && Number.isFinite(max) && result.receivedDbm >= min && result.receivedDbm <= max;
-  const marginal =
-    !!result && !inRange && Number.isFinite(min) && Number.isFinite(max) && result.receivedDbm >= min - 2 && result.receivedDbm <= max + 2;
+  // A chain with an uncostable hop has no received figure at all, so it is
+  // neither in nor out of budget — saying "out of budget" there would blame
+  // the plant for what is really a missing loss reference.
+  const rx = result?.receivedDbm ?? null;
+  const known = rx != null && Number.isFinite(min) && Number.isFinite(max);
+  const inRange = known && rx >= min && rx <= max;
+  const marginal = known && !inRange && rx >= min - 2 && rx <= max + 2;
 
   return (
     <Card title="Topology Lookup" icon={Route}>
@@ -284,7 +288,9 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
                 <tr className="border-t border-slate-100">
                   <td className="px-4 py-2 text-slate-500">{result.oltName || 'OLT'} (Tx)</td>
                   <td className="px-4 py-2 text-right text-slate-400">—</td>
-                  <td className="px-4 py-2 text-right font-medium text-slate-700">{result.originDbm.toFixed(2)} dBm</td>
+                  <td className="px-4 py-2 text-right font-medium text-slate-700">
+                    {result.originDbm != null ? `${result.originDbm.toFixed(2)} dBm` : '—'}
+                  </td>
                 </tr>
                 {result.stages.map((s, i) => (
                   <tr key={`${s.napId}-${i}`} className="border-t border-slate-100">
@@ -294,8 +300,19 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
                         ? `(${s.splitterType} ${s.splitterRatio}${isAsymmetricType(s.splitterType) ? ` · ${s.leg}` : ''})`
                         : '(no splitter set)'}
                     </td>
-                    <td className="px-4 py-2 text-right text-slate-500">{s.lossDb != null ? `−${s.lossDb.toFixed(1)} dB` : 'no ref'}</td>
-                    <td className="px-4 py-2 text-right font-medium text-slate-700">{s.after.toFixed(2)} dBm</td>
+                    <td className="px-4 py-2 text-right text-slate-500">
+                      {s.lossDb != null ? (
+                        <>
+                          −{s.lossDb.toFixed(1)} dB
+                          {s.source === 'ratio-fallback' && <span className="ml-1 text-amber-600" title={s.note || ''}>*</span>}
+                        </>
+                      ) : (
+                        <span className="text-rose-600" title={s.missing || ''}>no reference</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 text-right font-medium text-slate-700">
+                      {s.after != null ? `${s.after.toFixed(2)} dBm` : '—'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -303,23 +320,51 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
           </div>
           <div
             className={`rounded-xl border p-4 flex items-center justify-between ${
-              inRange ? 'border-emerald-200 bg-emerald-50' : marginal ? 'border-amber-200 bg-amber-50' : 'border-rose-200 bg-rose-50'
+              rx == null
+                ? 'border-slate-200 bg-slate-50'
+                : inRange
+                  ? 'border-emerald-200 bg-emerald-50'
+                  : marginal
+                    ? 'border-amber-200 bg-amber-50'
+                    : 'border-rose-200 bg-rose-50'
             }`}
           >
             <div>
               <div className="text-xs uppercase tracking-wide font-semibold text-slate-500">
                 Estimated received power at {nap?.name}
               </div>
-              <div className="text-2xl font-bold text-slate-900">{result.receivedDbm.toFixed(2)} dBm</div>
+              <div className="text-2xl font-bold text-slate-900">
+                {rx != null ? `${rx.toFixed(2)} dBm` : 'Not known'}
+              </div>
             </div>
             <div
               className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${
-                inRange ? 'bg-emerald-100 text-emerald-700' : marginal ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'
+                rx == null
+                  ? 'bg-slate-200 text-slate-600'
+                  : inRange
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : marginal
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-rose-100 text-rose-700'
               }`}
             >
-              {inRange ? 'Within budget' : marginal ? 'Marginal — check' : 'Out of budget'}
+              {rx == null ? 'Incomplete chain' : inRange ? 'Within budget' : marginal ? 'Marginal — check' : 'Out of budget'}
             </div>
           </div>
+          {result.missing.length > 0 && (
+            <ul className="mt-3 text-xs text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2 space-y-1">
+              {result.missing.map((m, i) => (
+                <li key={i}>{m}</li>
+              ))}
+            </ul>
+          )}
+          {result.notes.length > 0 && (
+            <ul className="mt-2 text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 space-y-1">
+              {result.notes.map((m, i) => (
+                <li key={i}>{m}</li>
+              ))}
+            </ul>
+          )}
         </>
       )}
     </Card>

@@ -13,7 +13,7 @@ export function OltsPanel() {
   const [onus, setOnus] = useState<{ olt: any; data: any | null; error: string } | null>(null);
   const [onusBusy, setOnusBusy] = useState(false);
   const [onuQuery, setOnuQuery] = useState('');
-  const [onuFilter, setOnuFilter] = useState<'all' | 'offline' | 'weak' | 'unmatched'>('all');
+  const [onuFilter, setOnuFilter] = useState<'all' | 'offline' | 'weak' | 'unmatched' | 'ambiguous'>('all');
 
   const load = () => {
     setBusy(true);
@@ -190,7 +190,10 @@ export function OltsPanel() {
             <div className="space-y-3">
               <p className="text-xs text-slate-500">
                 {onus.data.total} ONU(s) · {onus.data.matched} matched to subscribers
-                {onus.data.matchedByOffset > 0 && ` (${onus.data.matchedByOffset} by MAC offset)`} ·
+                {onus.data.matchedByOffset > 0 && ` (${onus.data.matchedByOffset} by MAC offset`}
+                {onus.data.matchedByOffset > 0 && onus.data.matchedByBlock > 0 && `, ${onus.data.matchedByBlock} on last digit`}
+                {onus.data.matchedByOffset > 0 && ')'}
+                {onus.data.ambiguous > 0 && ` · ${onus.data.ambiguous} on a shared MAC block`} ·
                 {' '}{onus.data.withOptical} reporting optical ·
                 read {new Date(onus.data.fetchedAt).toLocaleTimeString()}
               </p>
@@ -206,6 +209,7 @@ export function OltsPanel() {
                   ['offline', 'Offline'],
                   ['weak', 'Weak signal'],
                   ['unmatched', 'Unmatched'],
+                  ['ambiguous', 'Shared MAC block'],
                 ] as const).map(([id, label]) => (
                   <button
                     key={id}
@@ -243,6 +247,7 @@ export function OltsPanel() {
                         if (onuFilter === 'offline' && o.online) return false;
                         if (onuFilter === 'weak' && o.rxHealth !== 'warning' && o.rxHealth !== 'critical') return false;
                         if (onuFilter === 'unmatched' && o.subscriber) return false;
+                        if (onuFilter === 'ambiguous' && !(o.macBlockCandidates > 1 && !o.subscriber)) return false;
                         const q = onuQuery.trim().toLowerCase();
                         if (!q) return true;
                         // MAC search ignores separators, so "1409dc" and
@@ -268,12 +273,24 @@ export function OltsPanel() {
                               {o.macOffset !== 0 && (
                                 <span
                                   className="ml-1 text-[10px] text-amber-700"
-                                  title={`Matched ${o.macOffset > 0 ? o.macOffset : -o.macOffset} off the recorded MAC, via ${o.matchedVia}. CPEs use adjacent MACs per interface.`}
+                                  title={
+                                    o.matchRule === 'same-block'
+                                      ? `Same MAC block, last digit only: recorded ${o.macOffset > 0 ? 'above' : 'below'} the ONU by ${Math.abs(o.macOffset)}, via ${o.matchedVia}. Some vendors register the PON side as base+9 while the PPPoE session shows base+0.`
+                                      : `Matched ${Math.abs(o.macOffset)} off the recorded MAC, via ${o.matchedVia}. CPEs use adjacent MACs per interface.`
+                                  }
                                 >
-                                  ±{Math.abs(o.macOffset)}
+                                  {o.matchRule === 'same-block' ? '⊂' : '±'}
+                                  {Math.abs(o.macOffset)}
                                 </span>
                               )}
                             </>
+                          ) : o.macBlockCandidates > 1 ? (
+                            <span
+                              className="text-amber-700"
+                              title={`${o.macBlockCandidates} subscribers have a MAC in this ONU's block, so no link is guessed. Correct one of their recorded MACs to resolve it.`}
+                            >
+                              {o.macBlockCandidates} in MAC block
+                            </span>
                           ) : (
                             <span className="text-slate-400">unmatched</span>
                           )}

@@ -28,7 +28,7 @@ initIspOps();
 initIspDesk();
 initGenieacs();
 
-const { pollOltOnus, gradeRxPower, oltCgi, OltWebError, macToInt, intToMac, buildMacIndex, matchOnuMac, oltAuthHeaders } =
+const { pollOltOnus, gradeRxPower, oltCgi, OltWebError, macToInt, intToMac, buildMacIndex, matchOnuMac, resolveOnuMac, macBlockKey, oltAuthHeaders } =
   await import('./oltOnu.js');
 
 // Verbatim from the hardware.
@@ -212,6 +212,73 @@ assert.equal(matchOnuMac('AA:BB:CC:11:22:34', idx, 0)?.offset, 0, 'tolerance 0 s
 // Nearest wins: an exact hit is never displaced by a closer-by-accident offset.
 const both = buildMacIndex();
 assert.equal(matchOnuMac('14:09:DC:32:88:C9', both)?.offset, 0, 'exact preferred over any offset');
+
+// ── Same MAC block: the final hex digit is an interface index ───────────────
+// Some ONU vendors register the PON side as base + 9 while the PPPoE session
+// shows base + 0, so the two differ by more than the offset tolerance but
+// share every digit above the last. Taken from live plant: the OLT reports
+// 80:F1:A4:0E:CC:D9 where the router's caller-id ends CC:D0.
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service, cpe_mac)
+   VALUES ('nora','x','Nora Reyes','UNLI50','Active','pppoe','80:F1:A4:0E:CC:D0')`
+).run();
+const blockIdx = buildMacIndex();
+const nine = resolveOnuMac('80:F1:A4:0E:CC:D9', blockIdx);
+assert.equal(nine.sub?.username, 'nora', 'last digit 9 vs 0 still finds the subscriber');
+assert.equal(nine.rule, 'same-block', 'and reports that it matched on the block, not a near offset');
+assert.equal(nine.offset, -9, 'offset says the record sits 9 below the ONU');
+assert.equal(nine.blockCandidates, 1, 'one subscriber owns the block');
+
+// The same arithmetic the other way round.
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service, cpe_mac)
+   VALUES ('ben','x','Ben Tan','UNLI50','Active','pppoe','3C:FB:5C:2E:C8:7F')`
+).run();
+const up = resolveOnuMac('3C:FB:5C:2E:C8:70', buildMacIndex());
+assert.equal(up.sub?.username, 'ben', 'matched a record above, inside the block');
+assert.equal(up.offset, 15, 'full width of a block is reachable');
+
+// A block boundary is a hard stop: these are two different ONUs in live plant.
+assert.equal(
+  resolveOnuMac('3C:FB:5C:2E:C7:E9', buildMacIndex()).sub,
+  null,
+  'C7:E9 does not reach a record at C8:7F — different block'
+);
+
+// Ambiguity: sibling CPEs from one batch share a block, so nothing is guessed.
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service, cpe_mac)
+   VALUES ('ana','x','Ana Lopez','UNLI50','Active','pppoe','12:34:56:78:9A:B0')`
+).run();
+db.prepare(
+  `INSERT INTO pppoe_users (username, password, customer_name, profile, status, service, cpe_mac)
+   VALUES ('cris','x','Cris Yu','UNLI50','Active','pppoe','12:34:56:78:9A:BE')`
+).run();
+const shared = resolveOnuMac('12:34:56:78:9A:B7', buildMacIndex());
+assert.equal(shared.sub, null, 'two subscribers in one block means no link');
+assert.equal(shared.blockCandidates, 2, 'and the count is reported so it can be resolved by hand');
+
+// A near offset still wins inside a contested block — it is the stronger signal.
+const contested = resolveOnuMac('12:34:56:78:9A:BF', buildMacIndex());
+assert.equal(contested.sub?.username, 'cris', 'BE is one below BF, so the near rule settles it');
+assert.equal(contested.rule, 'near', 'reported as a near match, not a block match');
+
+// Exact beats the block rule.
+const exactInBlock = resolveOnuMac('12:34:56:78:9A:B0', buildMacIndex());
+assert.equal(exactInBlock.rule, 'exact', 'an exact hit is never downgraded to a block match');
+
+// Tolerance 0 means exact only — block matching included.
+assert.equal(
+  resolveOnuMac('80:F1:A4:0E:CC:D9', buildMacIndex(), 0).sub,
+  null,
+  'tolerance 0 disables block matching too'
+);
+
+// An empty block reports no candidates, which is not the same as an ambiguous one.
+assert.equal(resolveOnuMac('FE:DC:BA:98:76:50', buildMacIndex()).blockCandidates, 0, 'empty block, no candidates');
+
+assert.equal(macBlockKey(0x80f1a40eccd9), macBlockKey(0x80f1a40eccd0), 'a block ignores the final digit');
+assert.notEqual(macBlockKey(0x80f1a40eccd9), macBlockKey(0x80f1a40ecce0), 'and stops at the boundary');
 
 // ── Live PPPoE caller-ids name the ONUs that have no cpe_mac on file ────────
 db.prepare(

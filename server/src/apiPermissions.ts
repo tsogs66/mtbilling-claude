@@ -42,6 +42,11 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // OLTs live on the Network page; the SNMP scan reaches plant equipment, so
   // it takes the same gate rather than being open to any authenticated role.
   { re: /^\/olts(\/|$)/, perms: ['network'] },
+  // A NAP's subscriber list is subscriber data, so it is gated like /pppoe —
+  // but a field tech with network/tech-tools access is exactly who needs it.
+  { re: /^\/naps\/\d+\/subscribers(\/|$)/, perms: ['pppoe', 'network', 'tech-tools'] },
+  // Port occupancy names the subscriber holding a line, so it is gated the same.
+  { re: /^\/topology\/ports(\/|$)/, perms: ['pppoe', 'network', 'tech-tools'] },
   { re: /^\/ipoe(\/|$)/, perms: ['ipoe'] },
   { re: /^\/hotspot(\/|$)/, perms: ['hotspot'] },
   { re: /^\/usage(\/|$)/, perms: ['pppoe'] },

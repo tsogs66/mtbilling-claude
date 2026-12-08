@@ -58,9 +58,28 @@ export type OltOnuDetail = OltOnuSummary & {
    * MikroTik sees for the same box.
    */
   macOffset: number | null;
+  /** Which arithmetic reached the subscriber, so a loose link is explainable. */
+  matchRule: OnuMatchRule | null;
+  /**
+   * How many distinct subscribers sit in this ONU's MAC block. Above one the
+   * subscriber is left blank deliberately: sibling CPEs from the same batch
+   * share a block, so picking one would be a coin toss.
+   */
+  macBlockCandidates: number;
 };
 
 export type OnuMatchVia = 'cpe-mac' | 'onu-serial' | 'ppp-caller-id';
+
+/**
+ * How a subscriber's recorded MAC was reached from the one the OLT registered.
+ *
+ *   exact       the two addresses are identical
+ *   near        a small signed offset, e.g. the CPE's WAN side is base + 1
+ *   same-block  identical but for the final hex digit, which some vendors use
+ *               as an interface index — the OLT registers base + 9 while the
+ *               PPPoE session shows base + 0
+ */
+export type OnuMatchRule = 'exact' | 'near' | 'same-block';
 
 export type OltWebConn = {
   /** Base URL of the OLT web UI, e.g. https://olt.example.com (no trailing slash). */
@@ -248,6 +267,8 @@ function mapDetail(row: any, summary: OltOnuSummary): OltOnuDetail {
     subscriber: null,
     matchedVia: null,
     macOffset: null,
+    matchRule: null,
+    macBlockCandidates: 0,
   };
 }
 
@@ -294,6 +315,38 @@ export function intToMac(v: number): string {
 export const DEFAULT_MAC_TOLERANCE = 2;
 
 type MacIndexEntry = { sub: OnuSubscriberRef; via: OnuMatchVia };
+type MacBlockEntry = MacIndexEntry & { mac: number };
+
+/**
+ * A MAC block is the address with its final hex digit dropped — the 16
+ * consecutive addresses a CPE is typically allocated and hands out per
+ * interface.
+ */
+export function macBlockKey(mac: number): number {
+  return Math.floor(mac / 16);
+}
+
+const VIA_RANK: Record<OnuMatchVia, number> = { 'cpe-mac': 0, 'onu-serial': 1, 'ppp-caller-id': 2 };
+
+/**
+ * Block view of a MAC index, built once per index and cached against it.
+ * Callers build an index, then resolve every ONU against it, so an index is
+ * never mutated after its first lookup.
+ */
+const blockCache = new WeakMap<Map<number, MacIndexEntry>, Map<number, MacBlockEntry[]>>();
+function blockIndexFor(index: Map<number, MacIndexEntry>): Map<number, MacBlockEntry[]> {
+  const cached = blockCache.get(index);
+  if (cached) return cached;
+  const blocks = new Map<number, MacBlockEntry[]>();
+  for (const [mac, entry] of index) {
+    const key = macBlockKey(mac);
+    const list = blocks.get(key);
+    if (list) list.push({ ...entry, mac });
+    else blocks.set(key, [{ ...entry, mac }]);
+  }
+  blockCache.set(index, blocks);
+  return blocks;
+}
 
 /**
  * Every MAC the panel knows for a subscriber, keyed as a 48-bit integer so
@@ -350,21 +403,59 @@ export function buildMacIndex(callerIds?: Map<string, string>): Map<number, MacI
  * nearest offset wins only when nothing matches exactly, and the distance is
  * reported so a suspicious link is visible rather than silent.
  */
+export type OnuMacResolution = {
+  sub: OnuSubscriberRef | null;
+  via: OnuMatchVia | null;
+  /** Recorded MAC minus the ONU's, so a badge can show which way it differs. */
+  offset: number | null;
+  rule: OnuMatchRule | null;
+  /** Distinct subscribers in the ONU's MAC block; above one nothing is guessed. */
+  blockCandidates: number;
+};
+
+export function resolveOnuMac(
+  onuMac: string,
+  index: Map<number, MacIndexEntry>,
+  tolerance = DEFAULT_MAC_TOLERANCE
+): OnuMacResolution {
+  const miss: OnuMacResolution = { sub: null, via: null, offset: null, rule: null, blockCandidates: 0 };
+  const base = macToInt(onuMac);
+  if (base == null) return miss;
+
+  const exact = index.get(base);
+  if (exact) return { sub: exact.sub, via: exact.via, offset: 0, rule: 'exact', blockCandidates: 1 };
+
+  // Tolerance 0 means exact only, block matching included.
+  const width = Math.max(0, Math.min(16, tolerance));
+  if (width === 0) return miss;
+
+  for (let d = 1; d <= width; d++) {
+    for (const signed of [d, -d]) {
+      const hit = index.get(base + signed);
+      if (hit) return { sub: hit.sub, via: hit.via, offset: signed, rule: 'near', blockCandidates: 1 };
+    }
+  }
+
+  // Last resort: the same block, i.e. everything but the final hex digit.
+  // Only usable when one subscriber owns the block — two means sibling devices
+  // from the same batch, and a link would be a guess.
+  const siblings = blockIndexFor(index).get(macBlockKey(base)) || [];
+  const owners = new Set(siblings.map((s) => s.sub.id));
+  if (owners.size !== 1) return { ...miss, blockCandidates: owners.size };
+  const best = siblings
+    .slice()
+    .sort((a, b) => VIA_RANK[a.via] - VIA_RANK[b.via] || Math.abs(a.mac - base) - Math.abs(b.mac - base))[0];
+  return { sub: best.sub, via: best.via, offset: best.mac - base, rule: 'same-block', blockCandidates: 1 };
+}
+
+/** Back-compatible view of {@link resolveOnuMac}: the match, or null. */
 export function matchOnuMac(
   onuMac: string,
   index: Map<number, MacIndexEntry>,
   tolerance = DEFAULT_MAC_TOLERANCE
-): { sub: OnuSubscriberRef; via: OnuMatchVia; offset: number } | null {
-  const base = macToInt(onuMac);
-  if (base == null) return null;
-  const width = Math.max(0, Math.min(16, tolerance));
-  for (let d = 0; d <= width; d++) {
-    for (const signed of d === 0 ? [0] : [d, -d]) {
-      const hit = index.get(base + signed);
-      if (hit) return { sub: hit.sub, via: hit.via, offset: signed };
-    }
-  }
-  return null;
+): { sub: OnuSubscriberRef; via: OnuMatchVia; offset: number; rule: OnuMatchRule } | null {
+  const r = resolveOnuMac(onuMac, index, tolerance);
+  return r.sub ? { sub: r.sub, via: r.via!, offset: r.offset!, rule: r.rule! } : null;
 }
 
 export type OnuPollResult = {
@@ -374,6 +465,10 @@ export type OnuPollResult = {
   matched: number;
   /** How many were found only by an offset, i.e. the OLT and MikroTik MACs differ. */
   matchedByOffset: number;
+  /** Found only by sharing a MAC block, i.e. the final hex digit differs. */
+  matchedByBlock: number;
+  /** Left unmatched because several subscribers share the ONU's MAC block. */
+  ambiguous: number;
   errors: string[];
   fetchedAt: string;
 };
@@ -432,6 +527,8 @@ export async function pollOltOnus(
           subscriber: null,
           matchedVia: null,
           macOffset: null,
+          matchRule: null,
+          macBlockCandidates: 0,
         });
       }
     }
@@ -439,11 +536,13 @@ export async function pollOltOnus(
   await Promise.all(Array.from({ length: Math.min(concurrency, slice.length) }, worker));
 
   for (const o of onus) {
-    const hit = matchOnuMac(o.mac, macIndex, opts?.macTolerance);
-    if (hit) {
+    const hit = resolveOnuMac(o.mac, macIndex, opts?.macTolerance);
+    o.macBlockCandidates = hit.blockCandidates;
+    if (hit.sub) {
       o.subscriber = hit.sub;
       o.matchedVia = hit.via;
       o.macOffset = hit.offset;
+      o.matchRule = hit.rule;
     }
   }
   onus.sort((a, b) => a.ponId.localeCompare(b.ponId) || a.onuId - b.onuId);
@@ -454,6 +553,8 @@ export async function pollOltOnus(
     withOptical: onus.filter((o) => o.rxPower != null).length,
     matched: onus.filter((o) => o.subscriber).length,
     matchedByOffset: onus.filter((o) => o.subscriber && o.macOffset !== 0).length,
+    matchedByBlock: onus.filter((o) => o.matchRule === 'same-block').length,
+    ambiguous: onus.filter((o) => !o.subscriber && o.macBlockCandidates > 1).length,
     errors: errors.slice(0, 10),
     fetchedAt: new Date().toISOString(),
   };

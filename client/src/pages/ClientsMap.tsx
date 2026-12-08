@@ -8,7 +8,7 @@ import { api } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 import { FALLBACK_MAP_LAT, FALLBACK_MAP_LNG, normalizeMapCenter } from '../lib/mapDefaults';
 import { fetchCurrentWeather, weatherCategory, type WeatherNow, type WeatherCategory } from '../lib/weather';
-import { computeNapChainDbm, resolveSplitterInputDbm, isAsymmetricType, ratioLegLabel, type ChainNapLike, type SplitterRefLike, type SplitterLike } from '../lib/opticalBudget';
+import { computeNapChainDbm, resolveSplitterInputDbm, lookupSplitterLoss, isAsymmetricType, ratioLegLabel, type ChainNapLike, type SplitterRefLike, type SplitterLike } from '../lib/opticalBudget';
 
 interface ServerNode {
   id: number; name: string; host?: string; status: string;
@@ -20,6 +20,8 @@ interface Nap {
   parentId: number | null; code?: string | null; status?: string; address?: string | null;
   splitterRatio?: string | null; splitterType?: 'FBT' | 'PLC' | 'FBTC' | null; fbtcLeg?: 'through' | 'tap' | null; txDbm?: number | null;
   originSplitterId?: number | null;
+  /** Which output line of its upstream unit this box occupies. */
+  originPort?: number | null;
   ponPort?: number | null;
   host?: string | null; vendor?: string | null; model?: string | null; sysName?: string | null;
   firmware?: string | null; lastProbeAt?: string | null; probeError?: string | null;
@@ -27,6 +29,15 @@ interface Nap {
 interface Splitter {
   id: number; name: string; type: 'FBT' | 'PLC' | 'FBTC'; ratio: string; ports?: number | null;
   originKind: 'olt' | 'nap' | 'splitter'; originId: number | null; fbtcLeg?: 'through' | 'tap' | null;
+  /**
+   * Where it is drawn. 'derived' puts it on the path between its origin and
+   * the boxes it feeds (which shifts as those change), 'parent' pins it to
+   * its origin, 'manual' uses lat/lng.
+   */
+  placement?: 'derived' | 'parent' | 'manual' | null;
+  lat?: number | null; lng?: number | null;
+  /** Which output line of its origin this splitter occupies. */
+  originPort?: number | null;
 }
 interface Connector { id: number; kind: string; fromId: number; toId: number; points: [number, number][] }
 interface Client {
@@ -899,6 +910,11 @@ export default function ClientsMap() {
       ];
     };
 
+    // A splitter pinned to its own coordinates needs no derivation at all.
+    for (const s of splitters) {
+      if (s.placement === 'manual' && hasCoord(s.lat) && hasCoord(s.lng)) pos.set(s.id, [s.lat, s.lng]);
+    }
+
     // Multiple passes so splitter→splitter chains resolve parent-first.
     for (let pass = 0; pass <= splitters.length; pass++) {
       let changed = false;
@@ -907,6 +923,15 @@ export default function ClientsMap() {
         const parent = parentPosOf(s);
         // Parent is another splitter not positioned yet — try again next pass.
         if (s.originKind === 'splitter' && !parent) continue;
+        // Pinned to its origin: sit exactly on it, nudged a hair so the two
+        // markers stay separately clickable.
+        if (s.placement === 'parent') {
+          if (parent) {
+            pos.set(s.id, [parent[0] + 0.00012, parent[1] + 0.00012]);
+            changed = true;
+          }
+          continue;
+        }
         const kids = centroid(napChildren.get(s.id) || []);
         let p: [number, number] | null = null;
         if (parent && kids) p = [(parent[0] + kids[0]) / 2, (parent[1] + kids[1]) / 2];
@@ -921,6 +946,15 @@ export default function ClientsMap() {
     }
     return pos;
   }, [naps, splitters, napsById]);
+
+  /** NAP whose subscriber list is open, if any. */
+  const [napSubsFor, setNapSubsFor] = useState<Nap | null>(null);
+
+  /** Standalone splitters fed from the NAP box currently being edited. */
+  const napSplitters = useMemo(
+    () => (editNap?.id ? splitters.filter((s) => s.originKind === 'nap' && s.originId === editNap.id) : []),
+    [editNap, splitters]
+  );
 
   const [weather, setWeather] = useState<Record<string, WeatherNow | null>>({});
   const weatherTargets = useMemo(
@@ -1478,6 +1512,14 @@ export default function ClientsMap() {
                             <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${full ? 'bg-rose-100 text-rose-700' : nearly ? 'bg-amber-100 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>
                               {free} free
                             </span>
+                            <button
+                              type="button"
+                              className="text-xs text-slate-600 hover:underline"
+                              title="Who is connected to this box"
+                              onClick={() => setNapSubsFor(n)}
+                            >
+                              Subscribers
+                            </button>
                             <button type="button" className="text-xs text-sky-600" onClick={() => openEditNap(n)}>Edit</button>
                             <button type="button" className="text-xs text-rose-600" onClick={() => deleteNap(n.id)}>Delete</button>
                           </div>
@@ -2015,13 +2057,30 @@ export default function ClientsMap() {
                         )}
                       </>
                     ) : null}
-                    {n.kind === 'nap' && chain ? <><br />Est. received: {chain.receivedDbm.toFixed(2)} dBm</> : null}
+                    {n.kind === 'nap' && chain ? (
+                      <>
+                        <br />Est. received:{' '}
+                        {chain.receivedDbm != null ? `${chain.receivedDbm.toFixed(2)} dBm` : 'not known — loss reference missing'}
+                      </>
+                    ) : null}
                     {n.ports != null ? (
                       <>
                         <br />Ports: {n.availablePorts ?? Math.max(0, n.ports - (n.usedPorts ?? 0))} free / {n.ports}
                       </>
                     ) : null}
                     {n.vendor || n.model ? <><br />{[n.vendor, n.model].filter(Boolean).join(' · ')}</> : null}
+                    {n.kind === 'nap' ? (
+                      <>
+                        <br />
+                        <button
+                          type="button"
+                          className="text-sky-600 underline mt-1"
+                          onClick={() => setNapSubsFor(n)}
+                        >
+                          See connected subscribers
+                        </button>
+                      </>
+                    ) : null}
                   </Popup>
                 </Marker>
               );
@@ -2042,6 +2101,7 @@ export default function ClientsMap() {
                     <b>{s.name}</b><br />
                     Splitter · {s.type} {s.ratio}
                     <br />Origin: {s.originKind} {originName}
+                    <br />Placed: {s.placement === 'manual' ? 'at a set location' : s.placement === 'parent' ? 'with its origin' : 'on the path it feeds'}
                   </Popup>
                 </Marker>,
               ];
@@ -2116,6 +2176,8 @@ export default function ClientsMap() {
         </Modal>
       )}
 
+      {napSubsFor && <NapSubscribersModal nap={napSubsFor} onClose={() => setNapSubsFor(null)} />}
+
       {editSplitter && (
         <SplitterModal
           splitter={editSplitter}
@@ -2124,6 +2186,7 @@ export default function ClientsMap() {
           napChainById={napChainById}
           olts={olts}
           napNodes={napNodes}
+          splitterPositions={splitterPositions}
           onClose={() => setEditSplitter(null)}
           onSaved={() => {
             setEditSplitter(null);
@@ -2232,29 +2295,17 @@ export default function ClientsMap() {
                     )}
                   </FormField>
                 )}
-                {((napUpstream === 'nap' && editNap.parentId && isAsymmetricType(napsById[editNap.parentId]?.splitterType)) ||
-                  (napUpstream === 'splitter' && editNap.originSplitterId && isAsymmetricType(splittersById.get(editNap.originSplitterId)?.type))) && (() => {
-                  const originRatio =
-                    napUpstream === 'splitter'
-                      ? (editNap.originSplitterId && splittersById.get(editNap.originSplitterId)?.ratio) || null
-                      : napsById[editNap.parentId!]?.splitterRatio || null;
-                  const originName =
-                    napUpstream === 'splitter'
-                      ? (editNap.originSplitterId && splittersById.get(editNap.originSplitterId)?.name) || 'the splitter'
-                      : napsById[editNap.parentId!]?.name || 'the parent NAP';
-                  return (
-                    <FormField label="Upstream Connection" hint={`Which port of ${originName} (ratio ${originRatio || '—'}) this box is plugged into.`}>
-                      <select
-                        className="input"
-                        value={editNap.fbtcLeg || 'through'}
-                        onChange={(e) => setEditNap({ ...editNap, fbtcLeg: e.target.value === 'tap' ? 'tap' : 'through' })}
-                      >
-                        <option value="through">{ratioLegLabel(originRatio, 'through')} — typical for cascading another box</option>
-                        <option value="tap">{ratioLegLabel(originRatio, 'tap')} — this box is plugged into a client port instead</option>
-                      </select>
-                    </FormField>
-                  );
-                })()}
+                {(napUpstream === 'nap' && editNap.parentId) || (napUpstream === 'splitter' && editNap.originSplitterId) ? (
+                  <UpstreamPortPicker
+                    label="Upstream port"
+                    originKind={napUpstream === 'splitter' ? 'splitter' : 'nap'}
+                    originId={(napUpstream === 'splitter' ? editNap.originSplitterId : editNap.parentId) as number}
+                    exclude={editNap.id ? `nap:${editNap.id}` : undefined}
+                    leg={editNap.fbtcLeg || 'through'}
+                    port={editNap.originPort ?? null}
+                    onPick={({ leg, port }) => setEditNap({ ...editNap, fbtcLeg: leg, originPort: port })}
+                  />
+                ) : null}
                 <div className="grid grid-cols-2 gap-3">
                   <FormField label="PON Port">
                     <input className="input" type="number" value={editNap.ponPort ?? ''} onChange={(e) => setEditNap({ ...editNap, ponPort: e.target.value === '' ? null : Number(e.target.value) })} />
@@ -2356,13 +2407,64 @@ export default function ClientsMap() {
                   <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 flex items-center justify-between">
                     <span>
                       Est. received power {napPreview.oltName ? `from ${napPreview.oltName}` : ''}
-                      {napPreview.stages.some((s) => s.lossDb == null) && (
-                        <span className="text-amber-600"> — some hops missing a reference match</span>
+                      {napPreview.missing.length > 0 && (
+                        <span className="block text-rose-600 mt-0.5">{napPreview.missing.join(' ')}</span>
+                      )}
+                      {napPreview.notes.length > 0 && (
+                        <span className="block text-amber-600 mt-0.5">{napPreview.notes.join(' ')}</span>
                       )}
                     </span>
-                    <span className="font-semibold text-slate-800">{napPreview.receivedDbm.toFixed(2)} dBm</span>
+                    <span className="font-semibold text-slate-800 shrink-0 ml-2">
+                      {napPreview.receivedDbm != null ? `${napPreview.receivedDbm.toFixed(2)} dBm` : 'not known'}
+                    </span>
                   </div>
                 )}
+                {/*
+                  A NAP box often houses a second splitter fed from one of its
+                  own ports — a PLC for the drops behind a tap coupler, say.
+                  Creating it from here wires it to this box and pins it to the
+                  box's own position, instead of making the splitter elsewhere
+                  and then coming back to connect it.
+                */}
+                <div className="rounded-xl border border-dashed border-slate-300 px-3 py-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600">
+                      <span className="font-medium text-slate-700">Splitter inside this box</span>
+                      <span className="block text-slate-400">
+                        {napSplitters.length > 0
+                          ? napSplitters
+                              .map((sp) => `${sp.name} (${sp.type} ${sp.ratio})`)
+                              .join(', ')
+                          : 'None yet.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-xs text-brand-600 hover:underline shrink-0 disabled:text-slate-400 disabled:no-underline"
+                      disabled={!editNap.id}
+                      title={editNap.id ? 'Create a splitter fed from this box' : 'Save the box first, then add a splitter in it'}
+                      onClick={() => {
+                        const parent = editNap.id as number;
+                        setEditNap(null);
+                        setEditSplitter({
+                          name: `${editNap.code || editNap.name || 'NAP'} — splitter`,
+                          type: 'PLC',
+                          ratio: '1:8',
+                          ports: 8,
+                          originKind: 'nap',
+                          originId: parent,
+                          fbtcLeg: 'through',
+                          placement: 'parent',
+                        });
+                      }}
+                    >
+                      Add splitter in this box
+                    </button>
+                  </div>
+                  {!editNap.id && (
+                    <p className="text-xs text-slate-400 mt-1">Save this box first — a splitter has to be wired to an existing box.</p>
+                  )}
+                </div>
                 <FormField label="Status">
                   <select className="input" value={editNap.status || 'active'} onChange={(e) => setEditNap({ ...editNap, status: e.target.value })}>
                     <option value="active">active</option>
@@ -2626,6 +2728,7 @@ function SplitterModal({
   napChainById,
   olts,
   napNodes,
+  splitterPositions,
   onClose,
   onSaved,
 }: {
@@ -2633,6 +2736,8 @@ function SplitterModal({
   splitters: Splitter[];
   splitterRows: SplitterRefLike[];
   napChainById: Map<number, ChainNapLike>;
+  /** Where each splitter is currently drawn, to seed manual coordinates from. */
+  splitterPositions: Map<number, [number, number]>;
   olts: Nap[];
   napNodes: Nap[];
   onClose: () => void;
@@ -2665,12 +2770,17 @@ function SplitterModal({
       fbtcLeg: form.fbtcLeg,
     });
     const inputDbm = resolveSplitterInputDbm(previewId, merged, napChainById, splitterRows);
-    const ref = splitterRows.find(
-      (r) => r.type === form.type && r.ratio === form.ratio && (form.type !== 'FBTC' || Number(r.ports) === Number(form.ports))
-    );
-    const throughDbm = ref && inputDbm != null ? inputDbm - ref.throughLossDb : null;
-    const tapDbm = ref?.tapLossDb != null && inputDbm != null ? inputDbm - ref.tapLossDb : null;
-    return { inputDbm, throughDbm, tapDbm, hasRef: !!ref };
+    // Same lookup the chain math uses, so the preview agrees with the map and
+    // explains a miss instead of just flagging one.
+    const through = lookupSplitterLoss(form.type, form.ratio, form.ports, 'through', splitterRows);
+    const tap = lookupSplitterLoss(form.type, form.ratio, form.ports, 'tap', splitterRows);
+    return {
+      inputDbm,
+      throughDbm: through.lossDb != null && inputDbm != null ? inputDbm - through.lossDb : null,
+      tapDbm: tap.lossDb != null && inputDbm != null ? inputDbm - tap.lossDb : null,
+      missing: through.missing || tap.missing,
+      note: through.note || tap.note,
+    };
   }, [form, splitter.id, splittersById, napChainById, splitterRows]);
 
   const save = async () => {
@@ -2776,16 +2886,71 @@ function SplitterModal({
             </select>
           </FormField>
         )}
-        {originIsAsymmetric && (
-          <FormField label="Origin Connection" hint={`Which port of the origin (ratio ${(originNap?.splitterRatio || originSplitter?.ratio) || '—'}) this splitter is plugged into.`}>
-            <select className="input" value={form.fbtcLeg || 'through'} onChange={(e) => set({ fbtcLeg: e.target.value === 'tap' ? 'tap' : 'through' })}>
-              <option value="through">{ratioLegLabel(originNap?.splitterRatio || originSplitter?.ratio, 'through')}</option>
-              <option value="tap">{ratioLegLabel(originNap?.splitterRatio || originSplitter?.ratio, 'tap')}</option>
-            </select>
-          </FormField>
+        {form.originKind !== 'olt' && form.originId ? (
+          <UpstreamPortPicker
+            label="Origin port"
+            originKind={form.originKind === 'splitter' ? 'splitter' : 'nap'}
+            originId={form.originId}
+            exclude={splitter.id ? `splitter:${splitter.id}` : undefined}
+            leg={form.fbtcLeg || 'through'}
+            port={form.originPort ?? null}
+            onPick={({ leg, port }) => set({ fbtcLeg: leg, originPort: port })}
+          />
+        ) : null}
+        <FormField
+          label="Map placement"
+          hint="Where the splitter is drawn. A derived point moves when its origin or the boxes it feeds move."
+        >
+          <select
+            className="input"
+            value={form.placement || 'derived'}
+            onChange={(e) => {
+              const placement = e.target.value as 'derived' | 'parent' | 'manual';
+              // Seed manual coords from wherever it is drawn now, so switching
+              // to manual doesn't drop the marker at 0,0.
+              if (placement === 'manual' && !(typeof form.lat === 'number' && typeof form.lng === 'number')) {
+                const here = splitter.id ? splitterPositions.get(splitter.id) : null;
+                const from = here || (originNap && typeof originNap.lat === 'number' ? [originNap.lat, originNap.lng] : null);
+                set({ placement, lat: from ? from[0] : null, lng: from ? from[1] : null });
+                return;
+              }
+              set({ placement });
+            }}
+          >
+            <option value="derived">On the path to the boxes it feeds (default)</option>
+            <option value="parent">Same place as its origin</option>
+            <option value="manual">A specific location</option>
+          </select>
+        </FormField>
+        {form.placement === 'manual' && (
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="Latitude" required>
+              <input
+                className="input"
+                type="number"
+                step="0.000001"
+                value={form.lat ?? ''}
+                onChange={(e) => set({ lat: e.target.value === '' ? null : Number(e.target.value) })}
+              />
+            </FormField>
+            <FormField label="Longitude" required>
+              <input
+                className="input"
+                type="number"
+                step="0.000001"
+                value={form.lng ?? ''}
+                onChange={(e) => set({ lng: e.target.value === '' ? null : Number(e.target.value) })}
+              />
+            </FormField>
+          </div>
+        )}
+        {form.placement === 'manual' && (form.lat == null || form.lng == null) && (
+          <p className="text-xs text-amber-600">
+            Set both coordinates, or the splitter falls back to a derived point.
+          </p>
         )}
         {preview && (
-          <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             {isAsymmetric ? (
               <>
                 <span className="text-slate-500">
@@ -2800,12 +2965,236 @@ function SplitterModal({
                 Output: <span className="font-semibold text-slate-800">{preview.throughDbm != null ? `${preview.throughDbm.toFixed(2)} dBm` : '—'}</span>
               </span>
             )}
-            {!preview.hasRef && (
-              <span className="text-amber-600">no reference match for this type/ratio</span>
-            )}
+            {preview.missing && <span className="text-rose-600">{preview.missing}</span>}
+            {preview.note && <span className="text-amber-600">{preview.note}</span>}
           </div>
         )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Who is connected to one NAP box.
+ *
+ * The map already knew how many ports a box had used; this answers which
+ * accounts those are, which is what a tech at the pole actually needs. Sorted
+ * by splitter port so the list reads in the order the drop cables are in.
+ */
+function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }) {
+  const [data, setData] = useState<any | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [q, setQ] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    setBusy(true);
+    setError('');
+    api
+      .get(`/naps/${nap.id}/subscribers`)
+      .then((r) => {
+        if (live) setData(r.data);
+      })
+      .catch((e: any) => {
+        if (live) setError(e?.response?.data?.error || 'Could not load the subscribers on this box.');
+      })
+      .finally(() => {
+        if (live) setBusy(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [nap.id]);
+
+  const term = q.trim().toLowerCase();
+  const termPlain = term.replace(/[^0-9a-f]/g, '');
+  const rows = ((data?.subscribers || []) as any[]).filter((u) => {
+    if (!term) return true;
+    const mac = String(u.cpeMac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+    return (
+      String(u.customer || '').toLowerCase().includes(term) ||
+      String(u.username || '').toLowerCase().includes(term) ||
+      String(u.plan || '').toLowerCase().includes(term) ||
+      String(u.plcPort ?? '') === term ||
+      (termPlain.length >= 2 && mac.includes(termPlain))
+    );
+  });
+
+  return (
+    <Modal title={`Subscribers on ${nap.code ? `${nap.code} · ` : ''}${nap.name}`} onClose={onClose} maxWidth="lg">
+      <div className="space-y-3">
+        {busy && <p className="text-sm text-slate-400">Loading…</p>}
+        {error && (
+          <p className="text-sm text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-2.5 py-2">{error}</p>
+        )}
+        {!busy && data && (
+          <>
+            <p className="text-xs text-slate-500">
+              {data.total} connected · {data.online} online · {data.freePorts} of {data.nap.ports ?? '—'} ports free
+            </p>
+            {data.total > 0 && (
+              <input
+                className="input text-sm"
+                placeholder="Search name, username, plan, port or MAC…"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
+            )}
+            {data.total === 0 ? (
+              <p className="text-sm text-slate-400">No subscribers are assigned to this box yet.</p>
+            ) : (
+              <div className="max-h-[22rem] overflow-auto rounded-xl border border-slate-200">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="text-left px-2 py-1.5 font-medium">Port</th>
+                      <th className="text-left px-2 py-1.5 font-medium">Subscriber</th>
+                      <th className="text-left px-2 py-1.5 font-medium">Plan</th>
+                      <th className="text-left px-2 py-1.5 font-medium">State</th>
+                      <th className="text-left px-2 py-1.5 font-medium">CPE MAC</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((u) => (
+                      <tr key={u.id} className="border-t border-slate-100">
+                        <td className="px-2 py-1.5 font-mono text-slate-500">{u.plcPort || '—'}</td>
+                        <td className="px-2 py-1.5">
+                          <span className="text-slate-800">{u.customer || u.username}</span>
+                          <span className="text-slate-400"> · {u.username}</span>
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-500">{u.plan || '—'}</td>
+                        <td className={`px-2 py-1.5 ${u.online ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {u.online ? 'online' : 'offline'}
+                          {u.status && u.status !== 'Active' ? ` · ${u.status}` : ''}
+                        </td>
+                        <td className="px-2 py-1.5 font-mono text-slate-500">{u.cpeMac || '—'}</td>
+                      </tr>
+                    ))}
+                    {rows.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-2 py-3 text-center text-slate-400">
+                          Nothing matches that search.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+type PortLine = {
+  leg: 'through' | 'tap' | 'port';
+  port: number | null;
+  label: string;
+  occupant: { kind: string; id: number; name: string } | null;
+};
+
+/**
+ * Pick which physical output line of an upstream unit this thing is wired
+ * into, offering only the free ones.
+ *
+ * A splitter line carries exactly one unit, so an occupied line is shown
+ * disabled with the name of whatever holds it. The same list covers a PLC's
+ * numbered ports and a tap coupler's through leg plus tap ports, so the leg
+ * and the port index are chosen together rather than as two fields that can
+ * disagree.
+ */
+function UpstreamPortPicker({
+  originKind,
+  originId,
+  exclude,
+  leg,
+  port,
+  onPick,
+  label = 'Upstream port',
+}: {
+  originKind: 'nap' | 'splitter';
+  originId: number;
+  /** The row being edited, so its own line is not shown as taken. */
+  exclude?: string;
+  leg?: 'through' | 'tap' | null;
+  port?: number | null;
+  onPick: (next: { leg: 'through' | 'tap'; port: number | null }) => void;
+  label?: string;
+}) {
+  const [data, setData] = useState<any | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    setError('');
+    setData(null);
+    api
+      .get(`/topology/ports/${originKind}/${originId}${exclude ? `?exclude=${encodeURIComponent(exclude)}` : ''}`)
+      .then((r) => live && setData(r.data))
+      .catch((e: any) => live && setError(e?.response?.data?.error || 'Could not read the upstream ports.'));
+    return () => {
+      live = false;
+    };
+  }, [originKind, originId, exclude]);
+
+  const lines: PortLine[] = data?.lines || [];
+  // 'through' has no port index, so the key carries both parts.
+  const keyOf = (l: { leg: string; port: number | null }) => `${l.leg}:${l.port ?? ''}`;
+  const current = keyOf({ leg: leg || 'through', port: port ?? null });
+  const matched = lines.some((l) => keyOf(l) === current);
+
+  return (
+    <FormField
+      label={label}
+      hint={
+        data
+          ? `${data.freeCount} of ${data.totalCount} lines free on ${data.name} (${data.type || '—'} ${data.ratio || '—'}).`
+          : 'One line carries one unit.'
+      }
+    >
+      {error && <p className="text-xs text-rose-700">{error}</p>}
+      {!error && data && lines.length === 0 && (
+        <p className="text-xs text-amber-700">
+          {data.name} has no defined output lines yet — set its splitter type, ratio and (for FBTC) cassette size first.
+        </p>
+      )}
+      {lines.length > 0 && (
+        <select
+          className="input"
+          value={matched ? current : ''}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (!v) return onPick({ leg: 'through', port: null });
+            const [l, p] = v.split(':');
+            onPick({ leg: l === 'tap' ? 'tap' : 'through', port: p ? Number(p) : null });
+          }}
+        >
+          <option value="">— Not assigned to a port —</option>
+          {lines.map((l) => {
+            const k = keyOf(l);
+            return (
+              <option key={k} value={k} disabled={!!l.occupant && k !== current}>
+                {l.label}
+                {l.occupant ? ` — taken by ${l.occupant.name}` : ' — free'}
+              </option>
+            );
+          })}
+        </select>
+      )}
+      {data?.unassigned?.length > 0 && (
+        <p className="text-xs text-slate-500 mt-1">
+          No port recorded for: {data.unassigned.map((u: any) => u.name).join(', ')}.
+        </p>
+      )}
+      {data?.strays?.length > 0 && (
+        <p className="text-xs text-amber-700 mt-1">
+          Wired beyond this unit&apos;s current ports:{' '}
+          {data.strays.map((s: any) => `${s.occupant.name} (port ${s.port})`).join(', ')} — reduce them or raise the split.
+        </p>
+      )}
+    </FormField>
   );
 }

@@ -97,19 +97,100 @@ function buildLossMaps(splitterRows: SplitterRefLike[]) {
   return { throughMap, tapMap };
 }
 
-/** The dBm at one output leg of a splitter, given the power arriving at its input. Null if no reference match. */
+/** How a loss figure was obtained, so the UI can flag anything that isn't a direct hit. */
+export type LossSource = 'exact' | 'ratio-fallback';
+
+export interface LossLookup {
+  lossDb: number | null;
+  source: LossSource | null;
+  /** Set when lossDb is null: why, in words a tech can act on. */
+  missing: string | null;
+  /** Set when source is 'ratio-fallback': what was used instead, and why. */
+  note: string | null;
+}
+
+const UNKNOWN = (missing: string): LossLookup => ({ lossDb: null, source: null, missing, note: null });
+
+function describeSplitter(type?: string | null, ratio?: string | null, ports?: number | null): string {
+  const base = `${type || 'untyped'} ${ratio || '(no ratio)'}`;
+  return type === 'FBTC' ? `${base}, ${ports ?? 'unset'}-port cassette` : base;
+}
+
+/**
+ * Loss for one leg of a splitter.
+ *
+ * A miss returns null with a reason — never 0. Treating an unresolved
+ * reference as no loss made the whole chain read back the OLT's own Tx power
+ * and sit there unchanged however the splitter was edited, which looks like
+ * a frozen reading rather than a configuration gap.
+ *
+ * One fallback is allowed. A device recorded with an N-way ratio ("1:8") is
+ * an N-way splitter whatever the type field says — FBT and FBTC are specified
+ * by a tap percentage ("90:10"), so a 1:N ratio on either is a mistyped
+ * record, not a different device. Older builds seeded FBT with PLC-style
+ * ratios and the reference rows for those were later removed, which orphaned
+ * every box configured back then. Rather than leave those unresolvable, the
+ * PLC row for the same ratio is used and the result is marked so the UI can
+ * say the type needs correcting.
+ */
+export function lookupSplitterLoss(
+  type: string | null | undefined,
+  ratio: string | null | undefined,
+  ports: number | null | undefined,
+  leg: 'through' | 'tap',
+  splitterRows: SplitterRefLike[]
+): LossLookup {
+  if (!type) return UNKNOWN('No splitter type set on this box.');
+  if (!ratio || !ratio.trim()) return UNKNOWN(`No split ratio set on this ${type} box.`);
+
+  const { throughMap, tapMap } = buildLossMaps(splitterRows);
+  const key = refKey(type, ratio, ports);
+  const wantTap = isAsymmetricType(type) && leg === 'tap';
+
+  if (key) {
+    const loss = wantTap ? tapMap.get(key) : throughMap.get(key);
+    if (loss != null) return { lossDb: loss, source: 'exact', missing: null, note: null };
+  }
+
+  // Mistyped record: an N-way ratio on an asymmetric type.
+  if (isAsymmetricType(type) && /^1:\d+$/.test(ratio.trim())) {
+    const plc = throughMap.get(refKey('PLC', ratio.trim(), null));
+    if (plc != null) {
+      return {
+        lossDb: plc,
+        source: 'ratio-fallback',
+        missing: null,
+        note: `Typed ${type} but "${ratio}" is an N-way ratio, so it was costed as PLC ${ratio}. ${type} splitters are specified by tap percentage (e.g. 90:10) — correct this box's type.`,
+      };
+    }
+  }
+
+  if (type === 'FBTC' && !ports) {
+    return UNKNOWN(`This FBTC box has no cassette size set, and tap loss depends on it. Set 8, 16 or 32 ports.`);
+  }
+  const sizes = [
+    ...new Set(splitterRows.filter((r) => r.type === 'FBTC' && r.ports != null).map((r) => r.ports)),
+  ].sort((a, b) => Number(a) - Number(b));
+  if (type === 'FBTC' && sizes.length && !sizes.includes(ports ?? null)) {
+    return UNKNOWN(
+      `No loss reference for ${describeSplitter(type, ratio, ports)}. Known cassette sizes: ${sizes.join(', ')}. Add the row in Tech Tools or pick a known size.`
+    );
+  }
+  return UNKNOWN(
+    `No loss reference for ${describeSplitter(type, ratio, ports)}${wantTap ? ' (tap leg)' : ''}. Add it in Tech Tools → splitter loss reference.`
+  );
+}
+
+/** The dBm at one output leg of a splitter, given the power arriving at its input. */
 function splitterLegOutput(
   s: SplitterLike,
   inputDbm: number,
   leg: 'through' | 'tap' | null | undefined,
   splitterRows: SplitterRefLike[]
-): number | null {
-  const { throughMap, tapMap } = buildLossMaps(splitterRows);
-  const key = refKey(s.type, s.ratio, s.ports);
-  if (!key) return null;
-  const wantTap = isAsymmetricType(s.type) && leg === 'tap';
-  const loss = wantTap ? tapMap.get(key) : throughMap.get(key);
-  return loss != null ? inputDbm - loss : null;
+): LossLookup & { outDbm: number | null } {
+  const wantTap = isAsymmetricType(s.type) && leg === 'tap' ? 'tap' : 'through';
+  const hit = lookupSplitterLoss(s.type, s.ratio, s.ports, wantTap, splitterRows);
+  return { ...hit, outDbm: hit.lossDb != null ? inputDbm - hit.lossDb : null };
 }
 
 /** Power arriving at a splitter's own input, resolved recursively through its origin (OLT / NAP / another splitter). */
@@ -137,7 +218,7 @@ export function resolveSplitterInputDbm(
     const parent = splittersById.get(s.originId);
     const parentInput = resolveSplitterInputDbm(s.originId, splittersById, napsById, splitterRows, visited);
     if (!parent || parentInput == null) return null;
-    return splitterLegOutput(parent, parentInput, s.fbtcLeg, splitterRows);
+    return splitterLegOutput(parent, parentInput, s.fbtcLeg, splitterRows).outDbm;
   }
   return null;
 }
@@ -150,15 +231,32 @@ export interface ChainStage {
   /** Which leg's loss was applied — only meaningful for FBT/FBTC (asymmetric tap couplers). */
   leg: 'through' | 'tap';
   lossDb: number | null;
-  after: number;
+  /** Null when lossDb is null: why this hop could not be costed. */
+  missing: string | null;
+  /** Set when the loss came from a fallback rather than a direct reference hit. */
+  note: string | null;
+  source: LossSource | null;
+  /** Running power after this hop, or null once the chain has an uncostable hop. */
+  after: number | null;
 }
 
 export interface ChainResult {
   oltId: number | null;
   oltName: string | null;
-  originDbm: number;
+  /** Power entering the first hop. Null when a standalone-splitter origin cannot be costed. */
+  originDbm: number | null;
   stages: ChainStage[];
-  receivedDbm: number;
+  /**
+   * Power at a subscriber port of the terminal NAP, or null when any hop in
+   * the chain could not be costed. Null means "not known" — it must not be
+   * rendered as a number, because an uncosted chain would otherwise read back
+   * the OLT's own Tx power and look like a live measurement.
+   */
+  receivedDbm: number | null;
+  /** Everything blocking a complete figure, for the UI to show verbatim. */
+  missing: string[];
+  /** Fallbacks and mistyped records that were costed anyway. */
+  notes: string[];
 }
 
 export const DEFAULT_ORIGIN_DBM = 5;
@@ -182,12 +280,14 @@ export function computeNapChainDbm(
   splitterRows: SplitterRefLike[],
   splittersById?: Map<number, SplitterLike>
 ): ChainResult | null {
-  const { throughMap, tapMap } = buildLossMaps(splitterRows);
   const chain: ChainNapLike[] = [];
   const cur: ChainNapLike | undefined = napsById.get(napId);
   if (!cur) return null;
 
-  let originDbm = DEFAULT_ORIGIN_DBM;
+  const missing: string[] = [];
+  const notes: string[] = [];
+
+  let originDbm: number | null = DEFAULT_ORIGIN_DBM;
   let oltId: number | null = null;
   let oltName: string | null = null;
   let root: ChainNapLike | undefined = cur;
@@ -197,8 +297,19 @@ export function computeNapChainDbm(
       const splitter = splittersById.get(root.originSplitterId);
       if (splitter) {
         const inputDbm = resolveSplitterInputDbm(splitter.id, splittersById, napsById, splitterRows);
-        originDbm = inputDbm != null ? (splitterLegOutput(splitter, inputDbm, root.fbtcLeg, splitterRows) ?? DEFAULT_ORIGIN_DBM) : DEFAULT_ORIGIN_DBM;
         oltName = `${splitter.name} (splitter)`;
+        if (inputDbm == null) {
+          originDbm = null;
+          missing.push(`Power reaching splitter "${splitter.name}" is unknown — check its own origin chain.`);
+        } else {
+          const out = splitterLegOutput(splitter, inputDbm, root.fbtcLeg, splitterRows);
+          originDbm = out.outDbm;
+          if (out.missing) missing.push(`Splitter "${splitter.name}": ${out.missing}`);
+          if (out.note) notes.push(`Splitter "${splitter.name}": ${out.note}`);
+        }
+      } else {
+        originDbm = null;
+        missing.push('This box draws from a splitter that no longer exists.');
       }
       root = undefined;
       break;
@@ -209,33 +320,39 @@ export function computeNapChainDbm(
     oltId = root.id;
     oltName = root.name;
     originDbm = root.txDbm != null ? Number(root.txDbm) : DEFAULT_ORIGIN_DBM;
+    if (root.txDbm == null) {
+      // Every figure below rests on this, so say so rather than let an
+      // assumed launch power read like a measured one.
+      notes.push(`${root.name} has no Tx power set, so ${DEFAULT_ORIGIN_DBM} dBm was assumed for it.`);
+    }
   }
 
-  let running = originDbm;
+  let running: number | null = originDbm;
   const stages: ChainStage[] = chain.map((n, i) => {
     const isTerminal = i === chain.length - 1;
     const child = isTerminal ? null : chain[i + 1];
+    // The terminal box answers "what does a subscriber on it receive", which
+    // is always its tap leg when it is an asymmetric coupler.
     const wantsTap = isTerminal ? true : (child?.fbtcLeg ?? 'through') === 'tap';
-    const key = refKey(n.splitterType, n.splitterRatio, n.ports);
-    const useTap = isAsymmetricType(n.splitterType) && wantsTap && key !== '' && tapMap.has(key);
-    const lossDb = key
-      ? useTap
-        ? (tapMap.get(key) as number)
-        : throughMap.has(key)
-          ? (throughMap.get(key) as number)
-          : null
-      : null;
-    if (lossDb != null) running -= lossDb;
+    const leg: 'through' | 'tap' = isAsymmetricType(n.splitterType) && wantsTap ? 'tap' : 'through';
+    const hit = lookupSplitterLoss(n.splitterType, n.splitterRatio, n.ports, leg, splitterRows);
+    if (hit.missing) missing.push(`${n.name}: ${hit.missing}`);
+    if (hit.note) notes.push(`${n.name}: ${hit.note}`);
+    // One unknown hop makes everything downstream unknown too.
+    running = hit.lossDb != null && running != null ? running - hit.lossDb : null;
     return {
       napId: n.id,
       name: n.name,
       splitterType: n.splitterType,
       splitterRatio: n.splitterRatio,
-      leg: useTap ? 'tap' : 'through',
-      lossDb,
+      leg,
+      lossDb: hit.lossDb,
+      missing: hit.missing,
+      note: hit.note,
+      source: hit.source,
       after: running,
     };
   });
 
-  return { oltId, oltName, originDbm, stages, receivedDbm: running };
+  return { oltId, oltName, originDbm, stages, receivedDbm: running, missing, notes };
 }

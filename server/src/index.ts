@@ -190,6 +190,7 @@ import { initTwingate, twingateRouter } from './twingate.js';
 import { initGenieacs, startAcsAutolinkScheduler, acsAfterSubscriberUpsert } from './genieacs.js';
 import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
+import { assertPortFree, unitPortMap } from './topologyPorts.js';
 import { initIspDesk, ispDeskRouter, publicIspRouter, startIspDunningScheduler } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
@@ -1875,6 +1876,16 @@ async function createPppoeUserRecord(b: Record<string, any>): Promise<{ ok: true
   if (nap_id) {
     const capErr = assertNapHasCapacity(Number(nap_id));
     if (capErr) return { ok: false, status: 400, error: capErr };
+    // A drop port carries one subscriber. Capacity alone let two accounts sit
+    // on the same port of the same box.
+    const portErr = assertPortFree({
+      originKind: 'nap',
+      originId: Number(nap_id),
+      leg: 'tap',
+      port: plc_port,
+      claimant: { kind: 'subscriber', id: null },
+    });
+    if (portErr) return { ok: false, status: 400, error: portErr };
   }
 
   const routerId = Number(b.router_id || b.routerId || 0);
@@ -2036,6 +2047,17 @@ app.put('/api/pppoe/users/:id', async (req, res) => {
   if (nextNapId != null && Number(nextNapId) !== Number(existing.nap_id)) {
     const capErr = assertNapHasCapacity(Number(nextNapId), id);
     if (capErr) return res.status(400).json({ error: capErr });
+  }
+  if (nextNapId != null) {
+    const nextPlcPort = b.plc_port ?? existing.plc_port;
+    const portErr = assertPortFree({
+      originKind: 'nap',
+      originId: Number(nextNapId),
+      leg: 'tap',
+      port: nextPlcPort,
+      claimant: { kind: 'subscriber', id },
+    });
+    if (portErr) return res.status(400).json({ error: portErr });
   }
 
   db.prepare(
@@ -4258,7 +4280,7 @@ app.get('/api/map', async (req, res) => {
   const naps = db.prepare(
     `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
             code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-            fbtc_leg AS fbtcLeg, origin_splitter_id AS originSplitterId,
+            fbtc_leg AS fbtcLeg, origin_splitter_id AS originSplitterId, origin_port AS originPort,
             tx_dbm AS txDbm, pon_port AS ponPort,
             host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
             vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
@@ -4711,10 +4733,24 @@ app.get('/api/naps', (req, res) => {
 app.post('/api/naps', (req, res) => {
   const b = req.body || {};
   if (!b.name?.trim()) return res.status(400).json({ error: 'name is required' });
+  // One output line of a splitter carries one unit, so refuse a port another
+  // box, splitter or subscriber already holds.
+  const napOriginKind = b.originSplitterId ? 'splitter' : 'nap';
+  const napOriginId = b.originSplitterId ? Number(b.originSplitterId) : b.parentId ? Number(b.parentId) : null;
+  if (napOriginId) {
+    const clash = assertPortFree({
+      originKind: napOriginKind,
+      originId: napOriginId,
+      leg: b.fbtcLeg,
+      port: b.originPort,
+      claimant: { kind: 'nap', id: null },
+    });
+    if (clash) return res.status(400).json({ error: clash });
+  }
   const info = db
     .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, splitter_ratio, splitter_type, fbtc_leg, origin_splitter_id, tx_dbm, pon_port, host, snmp_port, snmp_community)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, splitter_ratio, splitter_type, fbtc_leg, origin_splitter_id, origin_port, tx_dbm, pon_port, host, snmp_port, snmp_community)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       String(b.name).trim(),
@@ -4730,6 +4766,7 @@ app.post('/api/naps', (req, res) => {
       b.splitterType ? String(b.splitterType).trim() : null,
       b.fbtcLeg === 'tap' ? 'tap' : 'through',
       b.originSplitterId != null && b.originSplitterId !== '' ? Number(b.originSplitterId) : null,
+      b.originPort != null && b.originPort !== '' ? Number(b.originPort) : null,
       b.txDbm != null && b.txDbm !== '' ? Number(b.txDbm) : null,
       b.ponPort != null && b.ponPort !== '' ? Number(b.ponPort) : null,
       b.host ? String(b.host).trim() : null,
@@ -4741,7 +4778,7 @@ app.post('/api/naps', (req, res) => {
       .prepare(
         `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId, code, status, address,
                 splitter_ratio AS splitterRatio, splitter_type AS splitterType, fbtc_leg AS fbtcLeg,
-                origin_splitter_id AS originSplitterId,
+                origin_splitter_id AS originSplitterId, origin_port AS originPort,
                 tx_dbm AS txDbm, pon_port AS ponPort, host, snmp_port AS snmpPort,
                 snmp_community AS snmpCommunity, vendor, model, sys_name AS sysName, firmware,
                 last_probe_at AS lastProbeAt, probe_error AS probeError FROM naps WHERE id = ?`
@@ -4769,8 +4806,21 @@ app.put('/api/naps/:id', (req, res) => {
         ? Number(b.parentId)
         : null
       : ex.parent_id;
+  const nextLeg = b.fbtcLeg !== undefined ? (b.fbtcLeg === 'tap' ? 'tap' : 'through') : ex.fbtc_leg ?? 'through';
+  const nextPort = b.originPort !== undefined ? (b.originPort != null && b.originPort !== '' ? Number(b.originPort) : null) : ex.origin_port;
+  const upOriginId = originSplitterId ?? parentId;
+  if (upOriginId) {
+    const clash = assertPortFree({
+      originKind: originSplitterId ? 'splitter' : 'nap',
+      originId: Number(upOriginId),
+      leg: nextLeg,
+      port: nextPort,
+      claimant: { kind: 'nap', id },
+    });
+    if (clash) return res.status(400).json({ error: clash });
+  }
   db.prepare(
-    `UPDATE naps SET name=?, kind=?, lat=?, lng=?, ports=?, parent_id=?, code=?, status=?, address=?, splitter_ratio=?, splitter_type=?, fbtc_leg=?, origin_splitter_id=?, tx_dbm=?, pon_port=?,
+    `UPDATE naps SET name=?, kind=?, lat=?, lng=?, ports=?, parent_id=?, code=?, status=?, address=?, splitter_ratio=?, splitter_type=?, fbtc_leg=?, origin_splitter_id=?, origin_port=?, tx_dbm=?, pon_port=?,
       host=?, snmp_port=?, snmp_community=? WHERE id=?`
   ).run(
     b.name ?? ex.name,
@@ -4792,8 +4842,9 @@ app.put('/api/naps/:id', (req, res) => {
         ? String(b.splitterType).trim()
         : null
       : ex.splitter_type,
-    b.fbtcLeg !== undefined ? (b.fbtcLeg === 'tap' ? 'tap' : 'through') : ex.fbtc_leg ?? 'through',
+    nextLeg,
     originSplitterId,
+    nextPort,
     b.txDbm !== undefined
       ? b.txDbm != null && b.txDbm !== ''
         ? Number(b.txDbm)
@@ -4814,13 +4865,70 @@ app.put('/api/naps/:id', (req, res) => {
       .prepare(
         `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId, code, status, address,
                 splitter_ratio AS splitterRatio, splitter_type AS splitterType, fbtc_leg AS fbtcLeg,
-                origin_splitter_id AS originSplitterId,
+                origin_splitter_id AS originSplitterId, origin_port AS originPort,
                 tx_dbm AS txDbm, pon_port AS ponPort, host, snmp_port AS snmpPort,
                 snmp_community AS snmpCommunity, vendor, model, sys_name AS sysName, firmware,
                 last_probe_at AS lastProbeAt, probe_error AS probeError FROM naps WHERE id = ?`
       )
       .get(id)
   );
+});
+
+/**
+ * The output lines of one splitting unit and what is wired to each, so an
+ * editor can offer only the free ones instead of letting two things be put
+ * on the same line and finding out on save.
+ *
+ * `exclude` is the row being edited (e.g. "nap:4"), which must not count as
+ * occupying its own current port.
+ */
+app.get('/api/topology/ports/:kind/:id', (req, res) => {
+  const kind = req.params.kind === 'splitter' ? 'splitter' : 'nap';
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
+  let exclude: { kind: 'nap' | 'splitter' | 'subscriber'; id: number } | undefined;
+  const raw = String(req.query.exclude || '');
+  const m = /^(nap|splitter|subscriber):(\d+)$/.exec(raw);
+  if (m) exclude = { kind: m[1] as 'nap' | 'splitter' | 'subscriber', id: Number(m[2]) };
+  const map = unitPortMap(kind, id, exclude);
+  if (!map) return res.status(404).json({ error: 'not found' });
+  res.json({
+    ...map,
+    freeCount: map.lines.filter((l) => !l.occupant).length,
+    totalCount: map.lines.length,
+  });
+});
+
+/**
+ * Who is connected to one NAP box.
+ *
+ * The link already existed (pppoe_users.nap_id, set when a subscriber is
+ * provisioned) and was used to block deleting an occupied box, but there was
+ * no way to read it back — so a tech standing at a NAP could see "6/8 ports
+ * used" and not which six accounts those were.
+ */
+app.get('/api/naps/:id/subscribers', (req, res) => {
+  const id = Number(req.params.id);
+  const nap = db.prepare('SELECT id, name, code, kind, ports FROM naps WHERE id = ?').get(id) as any;
+  if (!nap) return res.status(404).json({ error: 'not found' });
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.username, u.customer_name AS customer, u.status, u.online, u.service,
+              u.profile AS plan, u.plc_port AS plcPort, u.address, u.contact, u.cpe_mac AS cpeMac,
+              u.onu_serial AS onuSerial, u.subscription_due AS due, u.lat, u.lng
+       FROM pppoe_users u
+       WHERE u.nap_id = ?
+       ORDER BY CAST(COALESCE(NULLIF(u.plc_port, ''), '999') AS INTEGER), u.customer_name, u.username`
+    )
+    .all(id) as any[];
+  res.json({
+    nap: { id: nap.id, name: nap.name, code: nap.code, ports: nap.ports },
+    total: rows.length,
+    online: rows.filter((r) => r.online).length,
+    usedPorts: rows.length,
+    freePorts: Math.max(0, (nap.ports || 0) - rows.length),
+    subscribers: rows,
+  });
 });
 
 app.delete('/api/naps/:id', (req, res) => {
@@ -4839,7 +4947,18 @@ app.delete('/api/naps/:id', (req, res) => {
 
 // ---- Standalone splitters (Topology setup — origin can be an OLT, a NAP, or another splitter) ----
 const SPLITTER_SELECT = `SELECT id, name, type, ratio, ports, origin_kind AS originKind, origin_id AS originId,
-  fbtc_leg AS fbtcLeg, created_at AS createdAt FROM splitters`;
+  fbtc_leg AS fbtcLeg, placement, lat, lng, origin_port AS originPort, created_at AS createdAt FROM splitters`;
+
+const SPLITTER_PLACEMENTS = ['derived', 'parent', 'manual'];
+/** Coordinates are only kept for a manually placed splitter; the other modes derive them. */
+function splitterPlacementFields(b: any, ex?: any) {
+  const placement = SPLITTER_PLACEMENTS.includes(b?.placement) ? b.placement : ex?.placement || 'derived';
+  const coord = (v: any, fallback: number | null) =>
+    v !== undefined ? (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null) : fallback;
+  const lat = placement === 'manual' ? coord(b?.lat, ex?.lat ?? null) : null;
+  const lng = placement === 'manual' ? coord(b?.lng, ex?.lng ?? null) : null;
+  return { placement, lat, lng };
+}
 
 app.get('/api/splitters', (_req, res) => {
   res.json(db.prepare(`${SPLITTER_SELECT} ORDER BY id`).all());
@@ -4854,10 +4973,22 @@ app.post('/api/splitters', (req, res) => {
   if (!['FBT', 'PLC', 'FBTC'].includes(type)) return res.status(400).json({ error: 'type must be FBT, PLC, or FBTC' });
   if (!ratio) return res.status(400).json({ error: 'ratio is required' });
   const originKind = ['olt', 'nap', 'splitter'].includes(b.originKind) ? b.originKind : 'olt';
+  const place = splitterPlacementFields(b);
+  const newOriginId = b.originId != null && b.originId !== '' ? Number(b.originId) : null;
+  if (newOriginId && originKind !== 'olt') {
+    const clash = assertPortFree({
+      originKind: originKind as 'nap' | 'splitter',
+      originId: newOriginId,
+      leg: b.fbtcLeg,
+      port: b.originPort,
+      claimant: { kind: 'splitter', id: null },
+    });
+    if (clash) return res.status(400).json({ error: clash });
+  }
   const info = db
     .prepare(
-      `INSERT INTO splitters (name, type, ratio, ports, origin_kind, origin_id, fbtc_leg)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO splitters (name, type, ratio, ports, origin_kind, origin_id, fbtc_leg, placement, lat, lng, origin_port)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       name,
@@ -4866,7 +4997,11 @@ app.post('/api/splitters', (req, res) => {
       b.ports != null && b.ports !== '' ? Number(b.ports) : null,
       originKind,
       b.originId != null && b.originId !== '' ? Number(b.originId) : null,
-      b.fbtcLeg === 'tap' ? 'tap' : 'through'
+      b.fbtcLeg === 'tap' ? 'tap' : 'through',
+      place.placement,
+      place.lat,
+      place.lng,
+      b.originPort != null && b.originPort !== '' ? Number(b.originPort) : null
     );
   res.status(201).json(db.prepare(`${SPLITTER_SELECT} WHERE id = ?`).get(info.lastInsertRowid));
 });
@@ -4890,8 +5025,23 @@ app.put('/api/splitters/:id', (req, res) => {
   }
   const type = b.type !== undefined ? String(b.type).trim() : ex.type;
   if (!['FBT', 'PLC', 'FBTC'].includes(type)) return res.status(400).json({ error: 'type must be FBT, PLC, or FBTC' });
+  const place = splitterPlacementFields(b, ex);
+  const nextOriginKind = ['olt', 'nap', 'splitter'].includes(b.originKind) ? b.originKind : ex.origin_kind;
+  const nextOriginId = b.originId !== undefined ? (b.originId != null && b.originId !== '' ? Number(b.originId) : null) : ex.origin_id;
+  const nextSplLeg = b.fbtcLeg !== undefined ? (b.fbtcLeg === 'tap' ? 'tap' : 'through') : ex.fbtc_leg ?? 'through';
+  const nextSplPort = b.originPort !== undefined ? (b.originPort != null && b.originPort !== '' ? Number(b.originPort) : null) : ex.origin_port;
+  if (nextOriginId && nextOriginKind !== 'olt') {
+    const clash = assertPortFree({
+      originKind: nextOriginKind as 'nap' | 'splitter',
+      originId: Number(nextOriginId),
+      leg: nextSplLeg,
+      port: nextSplPort,
+      claimant: { kind: 'splitter', id },
+    });
+    if (clash) return res.status(400).json({ error: clash });
+  }
   db.prepare(
-    `UPDATE splitters SET name=?, type=?, ratio=?, ports=?, origin_kind=?, origin_id=?, fbtc_leg=? WHERE id=?`
+    `UPDATE splitters SET name=?, type=?, ratio=?, ports=?, origin_kind=?, origin_id=?, fbtc_leg=?, placement=?, lat=?, lng=?, origin_port=? WHERE id=?`
   ).run(
     b.name !== undefined ? String(b.name).trim() : ex.name,
     type,
@@ -4899,7 +5049,11 @@ app.put('/api/splitters/:id', (req, res) => {
     b.ports !== undefined ? (b.ports != null && b.ports !== '' ? Number(b.ports) : null) : ex.ports,
     ['olt', 'nap', 'splitter'].includes(b.originKind) ? b.originKind : ex.origin_kind,
     b.originId !== undefined ? (b.originId != null && b.originId !== '' ? Number(b.originId) : null) : ex.origin_id,
-    b.fbtcLeg !== undefined ? (b.fbtcLeg === 'tap' ? 'tap' : 'through') : ex.fbtc_leg ?? 'through',
+    nextSplLeg,
+    place.placement,
+    place.lat,
+    place.lng,
+    nextSplPort,
     id
   );
   res.json(db.prepare(`${SPLITTER_SELECT} WHERE id = ?`).get(id));
