@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Cloud, Copy, ExternalLink, Globe2, Loader2, RefreshCw, Save, ShieldAlert } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, LoadingPage, Progress, StatusBadge } from '../components/ui';
+import { Card, Flash, FormField, LoadingPage, Progress, StatusBadge, TabBar } from '../components/ui';
+import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 import { copyTextOrPrompt } from '../lib/clipboard';
 
@@ -20,7 +21,14 @@ type AccessCompare = {
  * Apply heals nginx so the tunnel hostname serves full panel login (not pay-only).
  * Cloudflare Access / Bot Fight on the hostname still blocks POST /api/login at the edge.
  */
+const CF_TABS = [
+  { key: 'status', label: 'Status & health', icon: Cloud },
+  { key: 'portal', label: 'Pay portal', icon: Globe2 },
+  { key: 'tunnel', label: 'Tunnel setup', icon: Cloud },
+] as const;
+
 export default function CloudflareAccess() {
+  const [view, setView] = usePageTab('cloudflareAccess', CF_TABS.map((t) => t.key), 'status');
   const [app, setApp] = useState<any>(null);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
@@ -263,6 +271,14 @@ export default function CloudflareAccess() {
     <Layout title="Cloudflare Tunnel">
       <Flash message={banner} onDismiss={() => setBanner('')} />
 
+      {/*
+        Status, the public pay portal and the tunnel token itself were one
+        long column; each is a separate job, so each gets a tab.
+      */}
+      <TabBar tabs={[...CF_TABS]} active={view} onChange={setView} className="mb-4" />
+
+      {view === 'status' && (
+      <>
       <Card
         className={`mb-5 ${
           compare?.match === false
@@ -369,6 +385,10 @@ export default function CloudflareAccess() {
         </p>
       </Card>
 
+      </>
+      )}
+
+      {view === 'portal' && (
       <Card className="mb-5">
         <div className="flex items-start gap-3 mb-3">
           <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
@@ -488,6 +508,9 @@ export default function CloudflareAccess() {
         </div>
       </Card>
 
+      )}
+
+      {view === 'tunnel' && (
       <Card>
         <div className="flex items-start gap-3 mb-4">
           <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
@@ -659,6 +682,7 @@ export default function CloudflareAccess() {
           </div>
         </div>
       </Card>
+      )}
     </Layout>
   );
 }

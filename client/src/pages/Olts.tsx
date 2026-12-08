@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity } from 'lucide-react';
-import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField } from '../components/ui';
+import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, TabBar } from '../components/ui';
+import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 
 /** An OLT can only be read for ONUs if it has a web address or a management host. */
@@ -16,8 +17,14 @@ function fmtUptime(sec?: number | null): string {
   return `${m}m`;
 }
 
+const OLT_TABS = [
+  { key: 'inventory', label: 'OLT inventory', icon: Radio },
+  { key: 'onus', label: 'ONUs / subscribers', icon: Activity },
+] as const;
+
 /** OLT inventory panel — Network tab: add by IP, probe online/offline + system details. */
 export function OltsPanel() {
+  const [view, setView] = usePageTab('networkOlt', OLT_TABS.map((t) => t.key), 'inventory');
   const [olts, setOlts] = useState<any[]>([]);
   const [edit, setEdit] = useState<any>(null);
   const [busy, setBusy] = useState(false);
@@ -107,12 +114,13 @@ export function OltsPanel() {
     if (onuOltId == null || !readableOlts.some((o) => o.id === onuOltId)) setOnuOltId(readableOlts[0].id);
   }, [olts]);
 
-  // Read the table when the chosen OLT changes. The server serves a cached
-  // read inside its window, so landing on this page repeatedly costs the OLT
-  // nothing.
+  // Read the table when the chosen OLT changes, and only while its tab is
+  // actually showing — no point spending six seconds on the OLT for a table
+  // nobody is looking at. The server serves a cached read inside its window,
+  // so switching back and forth costs the OLT nothing.
   useEffect(() => {
-    if (onuOlt) void loadOnus(onuOlt);
-  }, [onuOlt?.id]);
+    if (view === 'onus' && onuOlt) void loadOnus(onuOlt);
+  }, [onuOlt?.id, view]);
 
   const onuTerm = onuQuery.trim().toLowerCase();
   const onuTermPlain = onuTerm.replace(/[^0-9a-f]/g, '');
@@ -162,9 +170,19 @@ export function OltsPanel() {
         </button>
       </div>
 
+      {/*
+        The ONU table is long on its own, so it lives on its own sub-tab
+        rather than under a column of OLT cards.
+      */}
+      {olts.length > 0 && (
+        <div className="mb-4">
+          <TabBar tabs={[...OLT_TABS]} active={view} onChange={setView} />
+        </div>
+      )}
+
       {olts.length === 0 ? (
         <EmptyState message='No OLTs configured. Click "Add OLT" and enter the management IP.' icon={Radio} />
-      ) : (
+      ) : view === 'inventory' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {olts.map((o) => (
             <Card
@@ -210,9 +228,12 @@ export function OltsPanel() {
                 <button
                   type="button"
                   className="inline-flex items-center gap-1 text-sm hover:text-emerald-600"
-                  title="Show this OLT's ONUs in the table below"
+                  title="Show this OLT's ONUs"
                   disabled={!oltHasAddress(o)}
-                  onClick={() => setOnuOltId(o.id)}
+                  onClick={() => {
+                    setOnuOltId(o.id);
+                    setView('onus');
+                  }}
                 >
                   <Activity size={14} /> ONUs
                 </button>
@@ -232,7 +253,7 @@ export function OltsPanel() {
             </Card>
           ))}
         </div>
-      )}
+      ) : null}
 
       {/*
         Live ONU table, shown on the page rather than behind a button.
@@ -240,7 +261,10 @@ export function OltsPanel() {
         requests against live plant — so the server caches it for a minute and
         shares a read already in flight; Refresh forces a fresh one.
       */}
-      {onuOlt && (
+      {view === 'onus' && !onuOlt && olts.length > 0 && (
+        <EmptyState message="No OLT has a web address or host set yet, so there are no ONUs to read." icon={Radio} />
+      )}
+      {view === 'onus' && onuOlt && (
         <Card
           title={`ONUs on ${onuOlt.name}`}
           icon={Activity}

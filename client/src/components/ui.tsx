@@ -267,14 +267,15 @@ export function LoadingPage({ label = 'Loading…' }: { label?: string }) {
 
 /* ─── Tabs ─── */
 
-export function TabPills({
+/** Generic in the key type, so a page can use a union and keep it end to end. */
+export function TabPills<K extends string>({
   tabs,
   active,
   onChange,
 }: {
-  tabs: { key: string; label: string }[];
-  active: string;
-  onChange: (key: string) => void;
+  tabs: readonly { key: K; label: string }[];
+  active: K;
+  onChange: (key: K) => void;
 }) {
   return (
     <div className="inline-flex flex-wrap gap-1 p-1 bg-slate-100 rounded-xl max-w-full">
@@ -295,15 +296,15 @@ export function TabPills({
   );
 }
 
-export function TabBar({
+export function TabBar<K extends string>({
   tabs,
   active,
   onChange,
   className = '',
 }: {
-  tabs: { key: string; label: string; icon?: LucideIcon }[];
-  active: string;
-  onChange: (key: string) => void;
+  tabs: readonly { key: K; label: string; icon?: LucideIcon }[];
+  active: K;
+  onChange: (key: K) => void;
   className?: string;
 }) {
   return (

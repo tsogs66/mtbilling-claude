@@ -10,6 +10,7 @@ import {
   StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, ModalFooter, FormField,
 } from '../components/ui';
 import { api } from '../api';
+import { usePageTab } from '../lib/usePageTab';
 import { useTheme, THEME_IDS, type ThemeId } from '../context/ThemeContext';
 
 const TABS = [
@@ -26,7 +27,8 @@ const TABS = [
 ] as const;
 
 export default function SystemSettings() {
-  const [tab, setTab] = useState('panel');
+  // Persisted, so coming back to Settings lands where you left off.
+  const [tab, setTab] = usePageTab('systemSettings', TABS.map((t) => t.key), 'panel');
   const [app, setApp] = useState<any>(null);
   const [banner, setBanner] = useState('');
 

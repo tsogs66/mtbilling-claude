@@ -13,6 +13,8 @@ import {
   Send,
 } from 'lucide-react';
 import Layout from '../components/Layout';
+import { TabBar } from '../components/ui';
+import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 
 type OutageLevel = 'no_problems' | 'possible_problems' | 'problems' | 'unknown';
@@ -113,7 +115,17 @@ function ReportSpark({ history }: { history: OutageService['history'] }) {
   );
 }
 
+const OUTAGE_TABS = [
+  { key: 'response', label: 'Outage response', icon: RadioTower },
+  { key: 'status', label: 'Service status', icon: Activity },
+] as const;
+
 export default function OutageMonitor() {
+  // The notify step, inbound reports and "most reported" are one workflow and
+  // stay together — hiding who is reporting while you pick NAP boxes to notify
+  // would be worse than the scroll. It is the monitored-service catalogue that
+  // made the page long, so that is what moves to its own tab.
+  const [view, setView] = usePageTab('outageMonitor', OUTAGE_TABS.map((t) => t.key), 'response');
   const [searchParams] = useSearchParams();
   const highlightReportId = Number(searchParams.get('report') || 0) || null;
   const [services, setServices] = useState<OutageService[]>([]);
@@ -313,6 +325,10 @@ export default function OutageMonitor() {
           )}
         </p>
 
+        <TabBar tabs={[...OUTAGE_TABS]} active={view} onChange={setView} />
+
+        {view === 'response' && (
+        <>
         <section className="card p-4 sm:p-5">
           <div className="flex items-center gap-2 mb-1">
             <RadioTower size={16} className="text-orange-500" />
@@ -522,7 +538,11 @@ export default function OutageMonitor() {
             </div>
           </section>
         )}
+        </>
+        )}
 
+        {view === 'status' && (
+        <>
         <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
           <div className="relative flex-1">
             <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
@@ -598,6 +618,8 @@ export default function OutageMonitor() {
             <div className="text-center py-16 text-slate-500">No services match this filter.</div>
           )}
         </div>
+        </>
+        )}
       </div>
 
       {selected && (

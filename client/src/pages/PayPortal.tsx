@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Copy, Link2, Plus, Trash2, RefreshCw, Globe2, Save, Network, Check, X, ImageIcon, Send, Mail, MessageSquare, Wallet, CreditCard, BarChart3 } from 'lucide-react';
+import { Copy, Link2, Plus, Trash2, RefreshCw, Globe2, Save, Network, Check, X, ImageIcon, Send, Mail, MessageSquare, Wallet, CreditCard, BarChart3, Settings } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Toolbar, StatusBadge, IconAction, TabPills, FormField } from '../components/ui';
+import { Card, Toolbar, StatusBadge, IconAction, TabPills, TabBar, FormField } from '../components/ui';
+import { usePageTab } from '../lib/usePageTab';
 import { api, peso } from '../api';
 import { copyTextOrPrompt } from '../lib/clipboard';
 
@@ -27,7 +28,15 @@ function sortOpenPaymentLinks(rows: any[]) {
   });
 }
 
+const PAY_TABS = [
+  { key: 'links', label: 'Payment links', icon: Link2 },
+  { key: 'deposits', label: 'Merchant deposits', icon: Wallet },
+  { key: 'settlement', label: 'Settlement report', icon: BarChart3 },
+  { key: 'setup', label: 'Portal setup', icon: Settings },
+] as const;
+
 export default function PayPortal() {
+  const [view, setView] = usePageTab('payPortal', PAY_TABS.map((t) => t.key), 'links');
   const [links, setLinks] = useState<any[]>([]);
   const [paidLinks, setPaidLinks] = useState<any[]>([]);
   const [cancelledLinks, setCancelledLinks] = useState<any[]>([]);
@@ -486,10 +495,18 @@ export default function PayPortal() {
 
   return (
     <Layout title="Payment Links">
+      {/*
+        Four jobs that were one column: the links themselves, merchant
+        deposits, the settlement report, and the portal's own setup.
+      */}
+      <TabBar tabs={[...PAY_TABS]} active={view} onChange={setView} className="mb-4" />
+
       {toast && (
         <div className="mb-4 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{toast}</div>
       )}
 
+      {view === 'setup' && (
+      <>
       <Card className="mb-5">
         <div className="flex items-start gap-3 mb-3">
           <div className="w-10 h-10 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
@@ -767,7 +784,10 @@ export default function PayPortal() {
           subscriber&apos;s <b>Pay online</b> button makes. Nothing is charged.
         </p>
       </Card>
+      </>
+      )}
 
+      {view === 'links' && (
       <Card>
         <div className="text-sm text-slate-500 mb-4">
           {paymongoEnabled && !manualGcash && !manualMaya ? (
@@ -1114,7 +1134,9 @@ export default function PayPortal() {
           </table>
         </div>
       </Card>
+      )}
 
+      {view === 'deposits' && (
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
           <div>
@@ -1237,7 +1259,9 @@ export default function PayPortal() {
           </table>
         </div>
       </Card>
+      )}
 
+      {view === 'settlement' && (
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
           <div>
@@ -1313,6 +1337,7 @@ export default function PayPortal() {
           </div>
         )}
       </Card>
+      )}
 
       {proofPreview && (
         <div
