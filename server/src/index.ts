@@ -191,6 +191,7 @@ import { initGenieacs, startAcsAutolinkScheduler, acsAfterSubscriberUpsert } fro
 import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
 import { assertPortFree, unitPortMap } from './topologyPorts.js';
+import { TtlCache } from './ttlCache.js';
 import { initIspDesk, ispDeskRouter, publicIspRouter, startIspDunningScheduler } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
@@ -4525,6 +4526,22 @@ app.post('/api/olts/discover', async (req, res) => {
  * Live per-ONU status from the OLT's own web API: optical power, distance,
  * running state, matched to subscribers by MAC. Read-only.
  */
+/**
+ * Cache of ONU reads, keyed by OLT.
+ *
+ * A full read is one list call plus one detail call per ONU — about ninety
+ * requests against live production plant. The panel shows this table on page
+ * load rather than behind a button, so without a cache every visit, tab
+ * switch and poll would re-run all of it. Reads inside the window are served
+ * from memory; `?refresh=1` forces a fresh one.
+ *
+ * A read already in flight is shared instead of started twice, so several
+ * browsers opening the page at once still produce one conversation with the
+ * OLT.
+ */
+const ONU_CACHE_TTL_MS = 60_000;
+const onuCache = new TtlCache<number, any>(ONU_CACHE_TTL_MS);
+
 app.get('/api/olts/:id/onus', async (req, res) => {
   const row = db
     .prepare(
@@ -4549,36 +4566,48 @@ app.get('/api/olts/:id/onus', async (req, res) => {
   if (!baseUrl) {
     return res.status(400).json({ error: 'Set the OLT web address (or host) before reading ONUs.' });
   }
+  const cacheKey = Number(req.params.id);
+  const wantFresh = req.query.refresh === '1';
+  // Only a plain read is cacheable; a narrowed or re-tuned read is its own query.
+  const cacheable = !wantFresh && req.query.limit == null && req.query.macTolerance == null;
+  if (wantFresh) onuCache.invalidate(cacheKey);
   try {
     const limit = req.query.limit != null ? Math.max(1, Number(req.query.limit)) : undefined;
-    // Live PPPoE caller-ids let an ONU be matched to whoever is dialled in on
-    // it, which is how most subscribers get a name against their optical
-    // reading — few have a cpe_mac recorded.
-    let callerIds: Map<string, string> | undefined;
-    if (req.query.callerIds !== '0') {
-      try {
-        const { buildCallerIdMapFromMikrotik } = await import('./acsAutolink.js');
-        callerIds = await buildCallerIdMapFromMikrotik();
-      } catch {
-        /* a slow or unreachable router must not cost the whole ONU read */
+    // Everything the OLT costs us lives inside this, so a cached read pays
+    // none of it — including the router round trip for caller-ids.
+    const poll = async () => {
+      // Live PPPoE caller-ids let an ONU be matched to whoever is dialled in
+      // on it, which is how most subscribers get a name against their optical
+      // reading — few have a cpe_mac recorded.
+      let callerIds: Map<string, string> | undefined;
+      if (req.query.callerIds !== '0') {
+        try {
+          const { buildCallerIdMapFromMikrotik } = await import('./acsAutolink.js');
+          callerIds = await buildCallerIdMapFromMikrotik();
+        } catch {
+          /* a slow or unreachable router must not cost the whole ONU read */
+        }
       }
-    }
-    const result = await pollOltOnus(
-      {
-        baseUrl,
-        cookie: row.web_cookie || null,
-        cfAccessClientId: row.web_cf_client_id || null,
-        cfAccessClientSecret: row.web_cf_client_secret || null,
-        basicUser: row.web_basic_user || null,
-        basicPass: row.web_basic_pass || null,
-      },
-      {
-        limit,
-        callerIds,
-        macTolerance: req.query.macTolerance != null ? Number(req.query.macTolerance) : undefined,
-      }
-    );
-    res.json(result);
+      return pollOltOnus(
+        {
+          baseUrl,
+          cookie: row.web_cookie || null,
+          cfAccessClientId: row.web_cf_client_id || null,
+          cfAccessClientSecret: row.web_cf_client_secret || null,
+          basicUser: row.web_basic_user || null,
+          basicPass: row.web_basic_pass || null,
+        },
+        {
+          limit,
+          callerIds,
+          macTolerance: req.query.macTolerance != null ? Number(req.query.macTolerance) : undefined,
+        }
+      );
+    };
+    // A narrowed or re-tuned read is its own query, so it bypasses the cache.
+    if (!cacheable) return res.json({ ...(await poll()), cached: false, ageSec: 0 });
+    const read = await onuCache.read(cacheKey, poll);
+    res.json({ ...read.value, cached: read.cached, ageSec: read.ageSec });
   } catch (e: any) {
     res.status(502).json({ error: e?.message || 'Could not read ONUs from the OLT' });
   }

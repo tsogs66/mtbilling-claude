@@ -3,6 +3,19 @@ import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity } fr
 import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField } from '../components/ui';
 import { api } from '../api';
 
+/** An OLT can only be read for ONUs if it has a web address or a management host. */
+const oltHasAddress = (o: any) => !!String(o?.webBaseUrl || o?.host || '').trim();
+
+function fmtUptime(sec?: number | null): string {
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
 /** OLT inventory panel — Network tab: add by IP, probe online/offline + system details. */
 export function OltsPanel() {
   const [olts, setOlts] = useState<any[]>([]);
@@ -14,6 +27,8 @@ export function OltsPanel() {
   const [onusBusy, setOnusBusy] = useState(false);
   const [onuQuery, setOnuQuery] = useState('');
   const [onuFilter, setOnuFilter] = useState<'all' | 'offline' | 'weak' | 'unmatched' | 'ambiguous'>('all');
+  /** OLT whose ONUs the inline table shows; defaults to the first readable one. */
+  const [onuOltId, setOnuOltId] = useState<number | null>(null);
 
   const load = () => {
     setBusy(true);
@@ -63,11 +78,14 @@ export function OltsPanel() {
   };
 
   /** Live per-ONU optical + status straight from the OLT's own web API. */
-  const loadOnus = async (olt: any) => {
-    setOnus({ olt, data: null, error: '' });
+  const loadOnus = async (olt: any, refresh = false) => {
+    if (!olt) return;
+    // Keep the previous rows on screen while refreshing, so the table does not
+    // blank out on the OLT list's 30s poll.
+    setOnus((prev) => (prev && prev.olt?.id === olt.id ? { ...prev, error: '' } : { olt, data: null, error: '' }));
     setOnusBusy(true);
     try {
-      const r = await api.get(`/olts/${olt.id}/onus`, { timeout: 180000 });
+      const r = await api.get(`/olts/${olt.id}/onus${refresh ? '?refresh=1' : ''}`, { timeout: 180000 });
       setOnus({ olt, data: r.data, error: '' });
     } catch (e: any) {
       setOnus({ olt, data: null, error: e?.response?.data?.error || e?.message || 'Could not read ONUs' });
@@ -75,6 +93,48 @@ export function OltsPanel() {
       setOnusBusy(false);
     }
   };
+
+  const readableOlts = olts.filter(oltHasAddress);
+  const onuOlt = readableOlts.find((o) => o.id === onuOltId) || readableOlts[0] || null;
+
+  // Pick the first readable OLT once the list arrives, and drop a selection
+  // whose OLT has gone away.
+  useEffect(() => {
+    if (!readableOlts.length) {
+      if (onuOltId != null) setOnuOltId(null);
+      return;
+    }
+    if (onuOltId == null || !readableOlts.some((o) => o.id === onuOltId)) setOnuOltId(readableOlts[0].id);
+  }, [olts]);
+
+  // Read the table when the chosen OLT changes. The server serves a cached
+  // read inside its window, so landing on this page repeatedly costs the OLT
+  // nothing.
+  useEffect(() => {
+    if (onuOlt) void loadOnus(onuOlt);
+  }, [onuOlt?.id]);
+
+  const onuTerm = onuQuery.trim().toLowerCase();
+  const onuTermPlain = onuTerm.replace(/[^0-9a-f]/g, '');
+  const visibleOnus: any[] = ((onus?.data?.onus || []) as any[]).filter((o) => {
+    if (onuFilter === 'offline' && o.online) return false;
+    if (onuFilter === 'weak' && o.rxHealth !== 'warning' && o.rxHealth !== 'critical') return false;
+    if (onuFilter === 'unmatched' && o.subscriber) return false;
+    if (onuFilter === 'ambiguous' && !(o.macBlockCandidates > 1 && !o.subscriber)) return false;
+    if (!onuTerm) return true;
+    // MAC search ignores separators, so "1409dc" and "14:09:dc" both match.
+    const macPlain = String(o.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+    return (
+      (o.subscriber?.name || '').toLowerCase().includes(onuTerm) ||
+      (o.subscriber?.username || '').toLowerCase().includes(onuTerm) ||
+      (o.name || '').toLowerCase().includes(onuTerm) ||
+      (o.equipId || '').toLowerCase().includes(onuTerm) ||
+      (o.swVersion || '').toLowerCase().includes(onuTerm) ||
+      String(o.ponId || '').toLowerCase().includes(onuTerm) ||
+      String(o.onuId) === onuTerm ||
+      (onuTermPlain.length >= 2 && macPlain.includes(onuTermPlain))
+    );
+  });
 
   return (
     <div>
@@ -150,9 +210,9 @@ export function OltsPanel() {
                 <button
                   type="button"
                   className="inline-flex items-center gap-1 text-sm hover:text-emerald-600"
-                  title="Live ONU status and optical power from the OLT's web API"
-                  disabled={onusBusy}
-                  onClick={() => void loadOnus(o)}
+                  title="Show this OLT's ONUs in the table below"
+                  disabled={!oltHasAddress(o)}
+                  onClick={() => setOnuOltId(o.id)}
                 >
                   <Activity size={14} /> ONUs
                 </button>
@@ -174,19 +234,49 @@ export function OltsPanel() {
         </div>
       )}
 
-      {onus && (
-        <Modal title={`ONUs on ${onus.olt.name}`} onClose={() => setOnus(null)} wide>
-          {onusBusy && (
-            <p className="text-sm text-slate-500">
-              Reading every ONU from the OLT — one request per ONU, so a full shelf takes a moment.
-            </p>
+      {/*
+        Live ONU table, shown on the page rather than behind a button.
+        A read is one list call plus a detail call per ONU — about ninety
+        requests against live plant — so the server caches it for a minute and
+        shares a read already in flight; Refresh forces a fresh one.
+      */}
+      {onuOlt && (
+        <Card
+          title={`ONUs on ${onuOlt.name}`}
+          icon={Activity}
+          right={
+            <div className="flex items-center gap-2">
+              {olts.filter(oltHasAddress).length > 1 && (
+                <select
+                  className="input text-xs py-1"
+                  value={onuOltId ?? ''}
+                  onChange={(e) => setOnuOltId(Number(e.target.value))}
+                >
+                  {olts.filter(oltHasAddress).map((o) => (
+                    <option key={o.id} value={o.id}>{o.name}</option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-sky-600 disabled:text-slate-300"
+                disabled={onusBusy}
+                onClick={() => void loadOnus(onuOlt, true)}
+              >
+                <RefreshCw size={13} className={onusBusy ? 'animate-spin' : ''} /> Refresh
+              </button>
+            </div>
+          }
+        >
+          {onusBusy && !onus?.data && (
+            <p className="text-sm text-slate-500">Reading ONUs from {onuOlt.name}…</p>
           )}
-          {!onusBusy && onus.error && (
+          {onus?.error && (
             <p className="text-sm text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-2.5 py-2">
               {onus.error}
             </p>
           )}
-          {!onusBusy && onus.data && (
+          {onus?.data && (
             <div className="space-y-3">
               <p className="text-xs text-slate-500">
                 {onus.data.total} ONU(s) · {onus.data.matched} matched to subscribers
@@ -196,11 +286,12 @@ export function OltsPanel() {
                 {onus.data.ambiguous > 0 && ` · ${onus.data.ambiguous} on a shared MAC block`} ·
                 {' '}{onus.data.withOptical} reporting optical ·
                 read {new Date(onus.data.fetchedAt).toLocaleTimeString()}
+                {onus.data.cached && onus.data.ageSec > 0 ? ` (${onus.data.ageSec}s ago)` : ''}
               </p>
               <div className="flex flex-wrap gap-2 items-center">
                 <input
                   className="input text-sm flex-1 min-w-[16rem]"
-                  placeholder="Search name, username, MAC, PON or ONU id…"
+                  placeholder="Search name, username, MAC, PON, hardware or ONU id…"
                   value={onuQuery}
                   onChange={(e) => setOnuQuery(e.target.value)}
                 />
@@ -224,7 +315,7 @@ export function OltsPanel() {
                 ))}
               </div>
               {onus.data.errors?.length > 0 && (
-                <ul className="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-1.5">
+                <ul className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-2 space-y-0.5">
                   {onus.data.errors.map((e: string) => <li key={e}>{e}</li>)}
                 </ul>
               )}
@@ -232,40 +323,25 @@ export function OltsPanel() {
                 <table className="w-full text-xs">
                   <thead className="text-slate-500 text-left sticky top-0 bg-white">
                     <tr>
-                      <th className="py-1 pr-3">PON / ONU</th>
+                      <th className="py-1 pr-3">PON</th>
+                      <th className="py-1 pr-3">ONU</th>
                       <th className="py-1 pr-3">Subscriber</th>
                       <th className="py-1 pr-3">State</th>
                       <th className="py-1 pr-3">Rx dBm</th>
                       <th className="py-1 pr-3">Tx dBm</th>
+                      <th className="py-1 pr-3">Hardware</th>
+                      <th className="py-1 pr-3">Firmware</th>
                       <th className="py-1 pr-3">Dist.</th>
+                      <th className="py-1 pr-3">Temp</th>
+                      <th className="py-1 pr-3">Uptime</th>
                       <th className="py-1">MAC</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {onus.data.onus
-                      .filter((o: any) => {
-                        if (onuFilter === 'offline' && o.online) return false;
-                        if (onuFilter === 'weak' && o.rxHealth !== 'warning' && o.rxHealth !== 'critical') return false;
-                        if (onuFilter === 'unmatched' && o.subscriber) return false;
-                        if (onuFilter === 'ambiguous' && !(o.macBlockCandidates > 1 && !o.subscriber)) return false;
-                        const q = onuQuery.trim().toLowerCase();
-                        if (!q) return true;
-                        // MAC search ignores separators, so "1409dc" and
-                        // "14:09:dc" both find the same ONU.
-                        const macPlain = String(o.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
-                        const qPlain = q.replace(/[^0-9a-f]/g, '');
-                        return (
-                          (o.subscriber?.name || '').toLowerCase().includes(q) ||
-                          (o.subscriber?.username || '').toLowerCase().includes(q) ||
-                          (o.name || '').toLowerCase().includes(q) ||
-                          String(o.ponId || '').toLowerCase().includes(q) ||
-                          String(o.onuId) === q ||
-                          (qPlain.length >= 2 && macPlain.includes(qPlain))
-                        );
-                      })
-                      .map((o: any) => (
+                    {visibleOnus.map((o: any) => (
                       <tr key={`${o.ponId}-${o.onuId}`} className="border-t border-slate-100">
-                        <td className="py-1 pr-3 font-mono">{o.ponId} · {o.onuId}</td>
+                        <td className="py-1 pr-3 font-mono whitespace-nowrap">{o.ponId || '—'}</td>
+                        <td className="py-1 pr-3 font-mono">{o.onuId}</td>
                         <td className="py-1 pr-3 truncate max-w-[14rem]">
                           {o.subscriber ? (
                             <>
@@ -275,8 +351,8 @@ export function OltsPanel() {
                                   className="ml-1 text-[10px] text-amber-700"
                                   title={
                                     o.matchRule === 'same-block'
-                                      ? `Same MAC block, last digit only: recorded ${o.macOffset > 0 ? 'above' : 'below'} the ONU by ${Math.abs(o.macOffset)}, via ${o.matchedVia}. Some vendors register the PON side as base+9 while the PPPoE session shows base+0.`
-                                      : `Matched ${Math.abs(o.macOffset)} off the recorded MAC, via ${o.matchedVia}. CPEs use adjacent MACs per interface.`
+                                      ? `Same MAC block, last digit only: recorded ${o.macOffset > 0 ? 'above' : 'below'} the ONU by ${Math.abs(o.macOffset)}, via ${o.matchedVia}.`
+                                      : `Matched ${Math.abs(o.macOffset)} off the recorded MAC, via ${o.matchedVia}.`
                                   }
                                 >
                                   {o.matchRule === 'same-block' ? '⊂' : '±'}
@@ -285,10 +361,7 @@ export function OltsPanel() {
                               )}
                             </>
                           ) : o.macBlockCandidates > 1 ? (
-                            <span
-                              className="text-amber-700"
-                              title={`${o.macBlockCandidates} subscribers have a MAC in this ONU's block, so no link is guessed. Correct one of their recorded MACs to resolve it.`}
-                            >
+                            <span className="text-amber-700" title={`${o.macBlockCandidates} subscribers have a MAC in this ONU's block, so no link is guessed.`}>
                               {o.macBlockCandidates} in MAC block
                             </span>
                           ) : (
@@ -313,20 +386,36 @@ export function OltsPanel() {
                           {o.rxPower ?? '—'}
                         </td>
                         <td className="py-1 pr-3 font-mono">{o.txPower ?? '—'}</td>
-                        <td className="py-1 pr-3">{o.distanceM != null ? `${o.distanceM} m` : '—'}</td>
-                        <td className="py-1 font-mono text-slate-500">{o.mac || '—'}</td>
+                        <td className="py-1 pr-3 whitespace-nowrap" title={o.onuType || undefined}>
+                          {[o.equipId, o.hwVersion].filter(Boolean).join(' · ') || '—'}
+                        </td>
+                        <td className="py-1 pr-3 font-mono text-slate-500 truncate max-w-[9rem]" title={o.swVersion || undefined}>
+                          {o.swVersion || '—'}
+                        </td>
+                        <td className="py-1 pr-3 whitespace-nowrap">{o.distanceM != null ? `${o.distanceM} m` : '—'}</td>
+                        <td className="py-1 pr-3 whitespace-nowrap">{o.temperatureC != null ? `${o.temperatureC} °C` : '—'}</td>
+                        <td className="py-1 pr-3 whitespace-nowrap">{fmtUptime(o.uptimeSec)}</td>
+                        <td className="py-1 font-mono text-slate-500 whitespace-nowrap">{o.mac || '—'}</td>
                       </tr>
                     ))}
+                    {visibleOnus.length === 0 && (
+                      <tr>
+                        <td colSpan={12} className="py-3 text-center text-slate-400">
+                          Nothing matches that search or filter.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
               <p className="text-[11px] text-slate-500">
-                Rx is graded against the thresholds the OLT itself reports, which vary by optics module. Subscribers
-                are matched on CPE MAC.
+                Rx is graded against the thresholds the OLT itself reports, which vary by optics module. A blank Rx/Tx
+                means the OLT reported no reading. Subscribers are matched on CPE MAC, ONU serial or the live PPPoE
+                caller-id; ⊂ marks a last-digit match and ± a near one.
               </p>
             </div>
           )}
-        </Modal>
+        </Card>
       )}
 
       {scan && (
