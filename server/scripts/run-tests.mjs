@@ -34,6 +34,7 @@ const SUITES = {
     // Lives in the client package (the optical math is shared UI logic) but
     // runs here, since this is the only package with tsx installed.
     '../client/src/lib/opticalBudget.test.ts',
+    '../client/src/lib/usePageTab.test.ts',
     'src/topologyPorts.test.ts',
     'src/ttlCache.test.ts',
     'src/olt.test.ts',

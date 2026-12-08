@@ -3,6 +3,7 @@ import { Share2, Shield, Route, Bot, RefreshCw, Plus, Trash2, Copy, Check, Route
 import Layout from '../components/Layout';
 import { Card, StatusBadge, TabBar, DataTable, Toggle } from '../components/ui';
 import { api } from '../api';
+import { usePageTab } from '../lib/usePageTab';
 import { useRouterDevice } from '../context/RouterContext';
 import { RoutersPanel } from './Routers';
 import { OltsPanel } from './Olts';
@@ -30,10 +31,7 @@ function formatBytes(n: number): string {
 }
 
 export default function Network() {
-  const [tab, setTab] = useState(() => {
-    const q = new URLSearchParams(window.location.search).get('tab');
-    return q === 'routers' || q === 'olt' || q === 'wan' || q === 'firewall' || q === 'routes' || q === 'multiwan' ? q : 'routers';
-  });
+  const [tab, setTab] = usePageTab('network', TABS.map((t) => t.key), 'routers');
   const { current } = useRouterDevice();
 
   return (

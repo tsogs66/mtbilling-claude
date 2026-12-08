@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Cable, Plus, Pencil, Trash2, RotateCcw, ArrowDownCircle, Boxes, Route } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, DataTable, Modal, ModalFooter, FormField, IconAction, TabPills } from '../components/ui';
+import { Card, DataTable, Modal, ModalFooter, FormField, IconAction, TabPills, TabBar } from '../components/ui';
+import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 import { computeNapChainDbm, isAsymmetricType, ratioLegLabel, type ChainNapLike, type SplitterLike } from '../lib/opticalBudget';
 
@@ -42,7 +43,15 @@ interface TopologyNap {
   availablePorts?: number;
 }
 
+const TECH_TABS = [
+  { key: 'lookup', label: 'Topology Lookup', icon: Route },
+  { key: 'budget', label: 'Optical Budget', icon: ArrowDownCircle },
+  { key: 'naps', label: 'Available NAPs', icon: Boxes },
+  { key: 'reference', label: 'Splitter Loss Reference', icon: Cable },
+] as const;
+
 export default function TechTools() {
+  const [tool, setTool] = usePageTab('techTools', TECH_TABS.map((t) => t.key), 'lookup');
   const [rows, setRows] = useState<SplitterRow[]>([]);
   const [edit, setEdit] = useState<any>(null);
   const [typeTab, setTypeTab] = useState<SplitterType>('PLC');
@@ -69,19 +78,18 @@ export default function TechTools() {
 
   return (
     <Layout title="Tech Tools">
-      {/* Order: Topology lookup → Optical budget → Available NAPs → Splitter loss reference */}
-      <div className="mb-5">
-        <TopologyDbmLookup naps={naps} rows={rows} splitters={splitters} />
+      {/*
+        Four independent tools. They used to be stacked in one column, so
+        reaching the loss reference meant scrolling past the other three.
+      */}
+      <div className="mb-4">
+        <TabBar tabs={[...TECH_TABS]} active={tool} onChange={setTool} />
       </div>
 
-      <div className="mb-5">
-        <BudgetCalculator rows={rows} />
-      </div>
-
-      <div className="mb-5">
-        <AvailableNaps naps={naps} />
-      </div>
-
+      {tool === 'lookup' && <TopologyDbmLookup naps={naps} rows={rows} splitters={splitters} />}
+      {tool === 'budget' && <BudgetCalculator rows={rows} />}
+      {tool === 'naps' && <AvailableNaps naps={naps} />}
+      {tool === 'reference' && (
       <Card
         title="Splitter Loss Reference"
         icon={Cable}
@@ -144,6 +152,7 @@ export default function TechTools() {
           emptyMessage="No reference rows for this type yet."
         />
       </Card>
+      )}
 
       {edit && <SplitterModal row={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
     </Layout>

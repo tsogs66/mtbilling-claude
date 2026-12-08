@@ -39,6 +39,13 @@ interface Splitter {
   /** Which output line of its origin this splitter occupies. */
   originPort?: number | null;
 }
+/**
+ * A splitter being edited. `autoPickPort` is UI-only and never sent: it marks
+ * a draft started by branching from a component, where the port picker should
+ * take the first free line rather than leave it blank.
+ */
+type SplitterDraft = Partial<Splitter> & { autoPickPort?: boolean };
+
 interface Connector { id: number; kind: string; fromId: number; toId: number; points: [number, number][] }
 interface Client {
   id: number; username: string; customer: string; status: string; online: boolean;
@@ -774,7 +781,7 @@ export default function ClientsMap() {
   /** NAP form: upstream from OLT, from another NAP (parentId), or from a standalone Splitter. */
   const [napUpstream, setNapUpstream] = useState<'olt' | 'nap' | 'splitter'>('olt');
   const [splitters, setSplitters] = useState<Splitter[]>([]);
-  const [editSplitter, setEditSplitter] = useState<Partial<Splitter> | null>(null);
+  const [editSplitter, setEditSplitter] = useState<SplitterDraft | null>(null);
   const [editServer, setEditServer] = useState<Partial<ServerNode> | null>(null);
   const [mapPickServer, setMapPickServer] = useState<ServerNode | null>(null);
   const [mapPickClient, setMapPickClient] = useState<Client | null>(null);
@@ -949,6 +956,33 @@ export default function ClientsMap() {
 
   /** NAP whose subscriber list is open, if any. */
   const [napSubsFor, setNapSubsFor] = useState<Nap | null>(null);
+
+  /**
+   * Start a new splitter already wired to the thing you clicked.
+   *
+   * Adding one used to mean opening a blank editor and re-deriving where it
+   * hangs: origin kind, which origin, which port. Branching from the
+   * component itself means that is already answered, so only the type and
+   * ratio are left — and the port picker takes the first free line, so a
+   * branch cannot land on an occupied one by default.
+   */
+  const branchFrom = (kind: 'olt' | 'nap' | 'splitter', node: any) => {
+    const label = node?.code || node?.name || 'Branch';
+    setEditNap(null);
+    setEditSplitter({
+      name: `${label} — splitter`,
+      type: 'PLC',
+      ratio: '1:8',
+      ports: 8,
+      // An OLT feeds a splitter from a PON port, which the splitter's own
+      // origin fields already model as kind 'olt'.
+      originKind: kind === 'olt' ? 'olt' : kind,
+      originId: node.id,
+      fbtcLeg: 'through',
+      placement: kind === 'olt' ? 'derived' : 'parent',
+      autoPickPort: true,
+    });
+  };
 
   /** Standalone splitters fed from the NAP box currently being edited. */
   const napSplitters = useMemo(
@@ -1462,6 +1496,14 @@ export default function ClientsMap() {
                               {o.status === 'online' ? 'Online' : 'Offline'}
                             </span>
                           )}
+                          <button
+                            type="button"
+                            className="text-xs text-slate-600 hover:underline"
+                            title="Add a splitter fed from this OLT"
+                            onClick={() => branchFrom('olt', o)}
+                          >
+                            Branch
+                          </button>
                           <button type="button" className="text-xs text-sky-600" onClick={() => setEditNap({ ...o })}>Edit</button>
                           <button type="button" className="text-xs text-rose-600" onClick={() => deleteNap(o.id)}>Delete</button>
                         </div>
@@ -1520,6 +1562,14 @@ export default function ClientsMap() {
                             >
                               Subscribers
                             </button>
+                            <button
+                              type="button"
+                              className="text-xs text-slate-600 hover:underline"
+                              title="Add a splitter fed from this box"
+                              onClick={() => branchFrom('nap', n)}
+                            >
+                              Branch
+                            </button>
                             <button type="button" className="text-xs text-sky-600" onClick={() => openEditNap(n)}>Edit</button>
                             <button type="button" className="text-xs text-rose-600" onClick={() => deleteNap(n.id)}>Delete</button>
                           </div>
@@ -1573,6 +1623,14 @@ export default function ClientsMap() {
                           sub={`From: ${originLabel} · ${outLabel}`}
                           right={
                             <div className="flex gap-2">
+                              <button
+                                type="button"
+                                className="text-xs text-slate-600 hover:underline"
+                                title="Cascade another splitter off this one"
+                                onClick={() => branchFrom('splitter', s)}
+                              >
+                                Branch
+                              </button>
                               <button type="button" className="text-xs text-sky-600" onClick={() => setEditSplitter({ ...s })}>Edit</button>
                               <button
                                 type="button"
@@ -2443,20 +2501,7 @@ export default function ClientsMap() {
                       className="text-xs text-brand-600 hover:underline shrink-0 disabled:text-slate-400 disabled:no-underline"
                       disabled={!editNap.id}
                       title={editNap.id ? 'Create a splitter fed from this box' : 'Save the box first, then add a splitter in it'}
-                      onClick={() => {
-                        const parent = editNap.id as number;
-                        setEditNap(null);
-                        setEditSplitter({
-                          name: `${editNap.code || editNap.name || 'NAP'} — splitter`,
-                          type: 'PLC',
-                          ratio: '1:8',
-                          ports: 8,
-                          originKind: 'nap',
-                          originId: parent,
-                          fbtcLeg: 'through',
-                          placement: 'parent',
-                        });
-                      }}
+                      onClick={() => branchFrom('nap', editNap)}
                     >
                       Add splitter in this box
                     </button>
@@ -2732,7 +2777,7 @@ function SplitterModal({
   onClose,
   onSaved,
 }: {
-  splitter: Partial<Splitter>;
+  splitter: SplitterDraft;
   splitters: Splitter[];
   splitterRows: SplitterRefLike[];
   napChainById: Map<number, ChainNapLike>;
@@ -2743,7 +2788,11 @@ function SplitterModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [form, setForm] = useState<Partial<Splitter>>({ ...splitter });
+  // autoPickPort is a UI hint, not a field the API takes.
+  const [form, setForm] = useState<Partial<Splitter>>(() => {
+    const { autoPickPort: _ignored, ...rest } = splitter;
+    return rest;
+  });
   const [busy, setBusy] = useState(false);
   const isEdit = !!splitter.id;
   const isAsymmetric = isAsymmetricType(form.type);
@@ -2820,12 +2869,19 @@ function SplitterModal({
                 set({ type: t, ratio, ports });
               }}
             >
-              <option value="PLC">PLC</option>
-              <option value="FBT">FBT</option>
-              <option value="FBTC">FBTC (tap cassette)</option>
+              <option value="PLC">PLC — equal split, N ways</option>
+              <option value="FBT">FBT — 2-way tap, uneven</option>
+              <option value="FBTC">FBTC — tap cassette (tap + N drops)</option>
             </select>
           </FormField>
-          <FormField label="Ratio">
+          <FormField
+            label="Ratio"
+            hint={
+              form.type === 'PLC'
+                ? 'Number of equal outputs — every port loses the same.'
+                : 'Through:tap percentages — the through leg carries the trunk on, the tap drops a lossier share.'
+            }
+          >
             <select className="input" value={form.ratio || ''} onChange={(e) => set({ ratio: e.target.value })}>
               {splitterRatioOptions(splitterRows, (form.type as 'FBT' | 'PLC' | 'FBTC') || 'PLC').map((r) => (
                 <option key={r} value={r}>{r}</option>
@@ -2894,6 +2950,7 @@ function SplitterModal({
             exclude={splitter.id ? `splitter:${splitter.id}` : undefined}
             leg={form.fbtcLeg || 'through'}
             port={form.originPort ?? null}
+            autoPick={!!splitter.autoPickPort && !splitter.id}
             onPick={({ leg, port }) => set({ fbtcLeg: leg, originPort: port })}
           />
         ) : null}
@@ -3114,6 +3171,7 @@ function UpstreamPortPicker({
   port,
   onPick,
   label = 'Upstream port',
+  autoPick = false,
 }: {
   originKind: 'nap' | 'splitter';
   originId: number;
@@ -3123,6 +3181,8 @@ function UpstreamPortPicker({
   port?: number | null;
   onPick: (next: { leg: 'through' | 'tap'; port: number | null }) => void;
   label?: string;
+  /** Take the first free line once the map loads — for a new branch, where no port has been chosen yet. */
+  autoPick?: boolean;
 }) {
   const [data, setData] = useState<any | null>(null);
   const [error, setError] = useState('');
@@ -3141,6 +3201,18 @@ function UpstreamPortPicker({
   }, [originKind, originId, exclude]);
 
   const lines: PortLine[] = data?.lines || [];
+
+  // A branch starts with no port, so land it on the first free line rather
+  // than leaving it unassigned or defaulting onto an occupied one. Only ever
+  // fills a blank: an existing choice is never overwritten.
+  const picked = useRef(false);
+  useEffect(() => {
+    if (!autoPick || picked.current || !lines.length || port != null) return;
+    const free = lines.find((l) => !l.occupant);
+    if (!free) return;
+    picked.current = true;
+    onPick({ leg: free.leg === 'tap' ? 'tap' : 'through', port: free.port });
+  }, [autoPick, lines, port]);
   // 'through' has no port index, so the key carries both parts.
   const keyOf = (l: { leg: string; port: number | null }) => `${l.leg}:${l.port ?? ''}`;
   const current = keyOf({ leg: leg || 'through', port: port ?? null });

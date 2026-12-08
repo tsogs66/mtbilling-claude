@@ -12,8 +12,9 @@ import {
   Bar, BarChart, Cell,
 } from 'recharts';
 import Layout from '../components/Layout';
+import { usePageTab } from '../lib/usePageTab';
 import {
-  Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, PageHeader, StatTile, LoadingPage,
+  Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, PageHeader, StatTile, LoadingPage, TabBar,
 } from '../components/ui';
 import { api } from '../api';
 import { getWsUrl } from '../config';
@@ -53,7 +54,13 @@ function shortLabel(key: string, nameMap: Record<string, string>) {
 }
 
 /** NOC suite — uptime health (5‑min probes), device info, SSH tunnel console. */
+const NOC_TABS = [
+  { key: 'devices', label: 'Devices', icon: Server },
+  { key: 'health', label: 'Fleet health', icon: Activity },
+] as const;
+
 export default function Noc() {
+  const [view, setView] = usePageTab('noc', NOC_TABS.map((t) => t.key), 'devices');
   const [data, setData] = useState<any>(null);
   const [health, setHealth] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
@@ -395,7 +402,14 @@ export default function Noc() {
         />
       </div>
 
-      {/* Fleet health — uptime monitor style */}
+      {/*
+        The counts stay above both tabs — they are the summary either view
+        wants. Below them the page split in two: the fleet-wide charts, and
+        the device list with its detail panel, which is the working area.
+      */}
+      <TabBar tabs={[...NOC_TABS]} active={view} onChange={setView} className="mb-4" />
+
+      {view === 'health' && (
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 mb-6">
         <Card title="Fleet availability (24h)" className="xl:col-span-2">
           <div className="h-48 mt-2">
@@ -447,7 +461,10 @@ export default function Noc() {
           </div>
         </Card>
       </div>
+      )}
 
+      {view === 'devices' && (
+      <>
       <div className="flex gap-2 mb-4 flex-wrap">
         {([
           ['all', 'All'],
@@ -628,6 +645,8 @@ export default function Noc() {
           )}
         </div>
       </div>
+      </>
+      )}
 
       {edit && (
         <DeviceModal
