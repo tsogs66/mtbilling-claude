@@ -35,6 +35,7 @@ const SUITES = {
     // runs here, since this is the only package with tsx installed.
     '../client/src/lib/opticalBudget.test.ts',
     'src/topologyPorts.test.ts',
+    'src/ttlCache.test.ts',
     'src/olt.test.ts',
     'src/oltOnu.test.ts',
     'src/dbSync.test.ts',
