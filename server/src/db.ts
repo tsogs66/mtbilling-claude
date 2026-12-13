@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
+import { reconcileAiSettings } from './aiProviders.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** Override with MT_DATA_DIR (e.g. Windows ProgramData) so upgrades don't wipe SQLite. */
@@ -222,11 +223,15 @@ export function initSchema() {
       ngrok_url TEXT,
       ai_provider TEXT DEFAULT 'anthropic',
       ai_api_key TEXT,
-      ai_model TEXT DEFAULT 'claude-sonnet-4-20250514',
+      ai_model TEXT DEFAULT 'claude-sonnet-5-5',
       ai_enabled INTEGER DEFAULT 0,
       cursor_api_key TEXT,
-      cursor_model TEXT DEFAULT 'composer-2',
+      cursor_model TEXT DEFAULT 'grok-4',
       cursor_repo_url TEXT,
+      cursor_base_url TEXT,
+      grok_api_key TEXT,
+      grok_model TEXT,
+      grok_base_url TEXT,
       tz TEXT DEFAULT 'Asia/Manila',
       ntp_server TEXT DEFAULT 'time.cloudflare.com',
       public_base_url TEXT,
@@ -463,6 +468,37 @@ function migrateFbtRatioNotation() {
   db.prepare('UPDATE app_settings SET fbt_ratio_fixed = 1 WHERE id = 1').run();
 }
 
+/**
+ * Copy a Cursor key/model onto the Grok columns (and the reverse) and replace
+ * retired Claude model ids. Safe to run on every boot: a non-empty key is
+ * never overwritten with a different key.
+ */
+function reconcileStoredAiSettings() {
+  const row = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown> | undefined;
+  if (!row) return;
+  const next = reconcileAiSettings(row);
+  if (!next.changed) return;
+  db.prepare(
+    `UPDATE app_settings SET
+       ai_model = @ai_model,
+       cursor_api_key = @cursor_api_key,
+       grok_api_key = @grok_api_key,
+       cursor_model = @cursor_model,
+       grok_model = @grok_model,
+       cursor_base_url = @cursor_base_url,
+       grok_base_url = @grok_base_url
+     WHERE id = 1`
+  ).run({
+    ai_model: next.ai_model,
+    cursor_api_key: next.cursor_api_key,
+    grok_api_key: next.grok_api_key,
+    cursor_model: next.cursor_model,
+    grok_model: next.grok_model,
+    cursor_base_url: next.cursor_base_url,
+    grok_base_url: next.grok_base_url,
+  });
+}
+
 /** Idempotent migrations for databases created before a column existed. */
 export function migrate() {
   if (!columnExists('pppoe_users', 'online')) {
@@ -527,8 +563,15 @@ export function migrate() {
 
   const appCols: [string, string][] = [
     ['cursor_api_key', 'TEXT'],
-    ['cursor_model', "TEXT DEFAULT 'composer-2'"],
+    ['cursor_model', "TEXT DEFAULT 'grok-4'"],
     ['cursor_repo_url', 'TEXT'],
+    ['cursor_base_url', 'TEXT'],
+    // Grok and Cursor share one credential. grok_* stays nullable so an
+    // existing cursor_model / cursor_api_key is copied across instead of
+    // being hidden by a column default.
+    ['grok_api_key', 'TEXT'],
+    ['grok_model', 'TEXT'],
+    ['grok_base_url', 'TEXT'],
     ['public_base_url', 'TEXT'],
     ['cf_tunnel_token', 'TEXT'],
     ['cf_tunnel_hostname', 'TEXT'],
@@ -574,6 +617,7 @@ export function migrate() {
   for (const [col, type] of appCols) {
     if (!columnExists('app_settings', col)) db.exec(`ALTER TABLE app_settings ADD COLUMN ${col} ${type}`);
   }
+  reconcileStoredAiSettings();
   // Ensure existing installs that already had nulls get the new default center once.
   db.prepare(
     `UPDATE app_settings SET

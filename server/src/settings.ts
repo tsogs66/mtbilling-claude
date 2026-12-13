@@ -10,6 +10,7 @@ import { probeRouter, configureNonPaymentWebProxy, fetchSystemScripts, fetchSyst
 import { panelHardwareId, verifyPasswordResetCode } from './panelId.js';
 import { generateTotpSecret, totpUri, verifyTotpToken, generateBackupCodes } from './totp.js';
 import { detectLanBaseUrl, detectLanIpv4, resolvePublicBaseUrl } from './billing.js';
+import { nonEmpty, reconcileAiSettings } from './aiProviders.js';
 
 export const settingsRouter = express.Router();
 
@@ -61,12 +62,13 @@ function cloudflareLoginHints(url: string) {
 }
 
 // ---------- Panel / app settings ----------
-const SECRET_FIELDS = ['ngrok_authtoken', 'ai_api_key', 'cursor_api_key', 'cf_tunnel_token'];
+const SECRET_FIELDS = ['ngrok_authtoken', 'ai_api_key', 'cursor_api_key', 'grok_api_key', 'cf_tunnel_token'];
 const BOOL_FIELDS = ['ngrok_enabled', 'ai_enabled', 'cf_tunnel_enabled'];
 const EDITABLE = [
   'theme', 'currency', 'ngrok_enabled', 'ngrok_authtoken', 'ngrok_region',
   'ngrok_port', 'ai_provider', 'ai_api_key', 'ai_model', 'ai_enabled', 'cursor_api_key',
-  'cursor_model', 'cursor_repo_url', 'tz', 'ntp_server', 'public_base_url',
+  'cursor_model', 'cursor_repo_url', 'cursor_base_url', 'grok_api_key', 'grok_model',
+  'grok_base_url', 'tz', 'ntp_server', 'public_base_url',
   'cf_tunnel_token', 'cf_tunnel_hostname', 'cf_tunnel_port', 'cf_tunnel_enabled',
 ];
 
@@ -98,6 +100,31 @@ settingsRouter.put('/settings/app', (req, res) => {
     if (BOOL_FIELDS.includes(f)) v = v ? 1 : 0;
     cur[f] = v;
   }
+  // grok_* and cursor_* are one credential. A key sent under either name
+  // updates both; a blank field keeps the saved key.
+  const sentGrokKey = nonEmpty(b.grok_api_key) || nonEmpty(b.cursor_api_key);
+  if (sentGrokKey) {
+    cur.grok_api_key = sentGrokKey;
+    cur.cursor_api_key = sentGrokKey;
+  }
+  if ('grok_model' in b || 'cursor_model' in b) {
+    const model = nonEmpty(b.grok_model) || nonEmpty(b.cursor_model) || '';
+    cur.grok_model = model;
+    cur.cursor_model = model;
+  }
+  if ('grok_base_url' in b || 'cursor_base_url' in b) {
+    const base = nonEmpty(b.grok_base_url) || nonEmpty(b.cursor_base_url);
+    cur.grok_base_url = base;
+    cur.cursor_base_url = base;
+  }
+  const synced = reconcileAiSettings(cur);
+  cur.ai_model = synced.ai_model;
+  cur.cursor_api_key = synced.cursor_api_key;
+  cur.grok_api_key = synced.grok_api_key;
+  cur.cursor_model = synced.cursor_model;
+  cur.grok_model = synced.grok_model;
+  cur.cursor_base_url = synced.cursor_base_url;
+  cur.grok_base_url = synced.grok_base_url;
   // Normalize theme values
   const theme = ['light', 'dark', 'onepiece', 'steampunk', 'isptech', 'blueglass', 'matrix', 'orbital'].includes(cur.theme)
     ? cur.theme
@@ -106,7 +133,9 @@ settingsRouter.put('/settings/app', (req, res) => {
     `UPDATE app_settings SET theme=@theme, language=@language, currency=@currency,
        ngrok_enabled=@ngrok_enabled, ngrok_authtoken=@ngrok_authtoken, ngrok_region=@ngrok_region,
        ngrok_port=@ngrok_port, ai_provider=@ai_provider, ai_api_key=@ai_api_key, ai_model=@ai_model,
-       ai_enabled=@ai_enabled, cursor_api_key=@cursor_api_key, cursor_model=@cursor_model,
+       ai_enabled=@ai_enabled, cursor_api_key=@cursor_api_key, grok_api_key=@grok_api_key,
+       cursor_model=@cursor_model, grok_model=@grok_model,
+       cursor_base_url=@cursor_base_url, grok_base_url=@grok_base_url,
        cursor_repo_url=@cursor_repo_url, tz=@tz, ntp_server=@ntp_server,
        public_base_url=@public_base_url,
        cf_tunnel_token=@cf_tunnel_token, cf_tunnel_hostname=@cf_tunnel_hostname,
@@ -122,10 +151,14 @@ settingsRouter.put('/settings/app', (req, res) => {
     ngrok_port: Number(cur.ngrok_port) || 5173,
     ai_provider: cur.ai_provider || 'anthropic',
     ai_api_key: cur.ai_api_key || null,
-    ai_model: cur.ai_model || 'claude-sonnet-4-20250514',
+    ai_model: cur.ai_model || 'claude-sonnet-5-5',
     ai_enabled: cur.ai_enabled ? 1 : 0,
     cursor_api_key: cur.cursor_api_key || null,
-    cursor_model: cur.cursor_model || 'composer-2',
+    grok_api_key: cur.grok_api_key || null,
+    cursor_model: cur.cursor_model || 'grok-4',
+    grok_model: cur.grok_model || cur.cursor_model || 'grok-4',
+    cursor_base_url: cur.cursor_base_url || null,
+    grok_base_url: cur.grok_base_url || null,
     cursor_repo_url: cur.cursor_repo_url || null,
     tz: cur.tz || 'Asia/Manila',
     ntp_server: cur.ntp_server || 'time.cloudflare.com',

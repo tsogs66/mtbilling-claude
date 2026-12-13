@@ -31,6 +31,7 @@ const SUITES = {
     'src/ispDesk.test.ts',
     'src/apiPermissions.test.ts',
     'src/paymongo.test.ts',
+    'src/aiProviders.test.ts',
     // Lives in the client package (the optical math is shared UI logic) but
     // runs here, since this is the only package with tsx installed.
     '../client/src/lib/opticalBudget.test.ts',

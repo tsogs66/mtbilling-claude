@@ -1657,8 +1657,9 @@ function AiSettings({ app, setA, save }: any) {
     <SettingsSection icon={Bot} title="AI Settings">
       <div className="space-y-4 max-w-2xl">
         <p className="text-sm text-slate-500">
-          Full Claude &amp; Cursor API setup lives under{' '}
+          Full Claude and Grok / Cursor setup lives under{' '}
           <a href="/ai-scripting" className="text-brand-600 hover:underline font-medium">AI Scripting → Setup</a>.
+          A key saved earlier as Cursor is still used.
         </p>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" className="w-4 h-4" checked={!!app.ai_enabled} onChange={(e) => setA({ ai_enabled: e.target.checked ? 1 : 0 })} /> Enable AI Scripting assistant
@@ -1666,9 +1667,13 @@ function AiSettings({ app, setA, save }: any) {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="block">
             <span className="text-sm font-semibold text-slate-700 mb-1 block">Default provider</span>
-            <select className="input" value={app.ai_provider} onChange={(e) => setA({ ai_provider: e.target.value })}>
+            <select
+              className="input"
+              value={app.ai_provider === 'cursor' ? 'grok' : app.ai_provider}
+              onChange={(e) => setA({ ai_provider: e.target.value })}
+            >
               <option value="anthropic">Claude (Anthropic)</option>
-              <option value="cursor">Cursor Cloud Agents</option>
+              <option value="grok">Grok / Cursor (xAI)</option>
               <option value="openai">OpenAI</option>
               <option value="google">Google Gemini</option>
               <option value="ollama">Ollama (local)</option>
@@ -1676,7 +1681,7 @@ function AiSettings({ app, setA, save }: any) {
           </label>
           <label className="block">
             <span className="text-sm font-semibold text-slate-700 mb-1 block">Claude model</span>
-            <input className="input" value={app.ai_model} onChange={(e) => setA({ ai_model: e.target.value })} placeholder="claude-sonnet-4-20250514" />
+            <input className="input" value={app.ai_model || ''} onChange={(e) => setA({ ai_model: e.target.value })} placeholder="claude-sonnet-5-5" />
           </label>
         </div>
         <label className="block">
