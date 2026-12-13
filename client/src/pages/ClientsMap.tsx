@@ -831,10 +831,12 @@ export default function ClientsMap() {
 
   /** Live dBm-received preview for the NAP modal — overlays the in-progress edit onto the loaded chain. */
   const napPreview = useMemo(() => {
-    if (!editNap || editNap.kind !== 'nap' || !editNap.splitterType || !editNap.splitterRatio) return null;
+    if (!editNap || editNap.kind !== 'nap') return null;
     const previewId = editNap.id ?? -1;
     const merged = new Map(napChainById);
+    const existing = previewId > 0 ? napChainById.get(previewId) : undefined;
     merged.set(previewId, {
+      ...existing,
       id: previewId,
       name: editNap.name || 'New NAP',
       kind: 'nap',
