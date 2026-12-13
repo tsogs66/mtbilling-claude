@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, SearchInput } from '../components/ui';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
@@ -15,7 +15,7 @@ const TABS = [
   ['finance', 'Collections', 'sales'],
   ['cgnat', 'CGNAT / sessions', 'pppoe'],
   ['status', 'Area status', 'pppoe'],
-  ['policy', 'Dunning & BIR', 'settings'],
+  ['policy', 'BIR & RADIUS', 'settings'],
 ] as const;
 
 type Tab = (typeof TABS)[number][0];
@@ -33,7 +33,7 @@ export function apiError(e: unknown, fallback: string): string {
 export default function OperationsDesk() {
   const [params, setParams] = useSearchParams();
   const { canAccess } = useAuth();
-  // Mirror the API gate: a cashier has no business on the BIR/dunning policy
+  // Mirror the API gate: a cashier has no business on the BIR & RADIUS
   // tab, and a technician has none on the drawer. Hiding beats a 403 toast.
   const tabs = TABS.filter(([, , perm]) => canAccess(perm));
   const requested = (params.get('tab') as Tab) || 'subscriber';
@@ -766,10 +766,6 @@ function PolicyTab() {
         branchName: form.branch_name,
         birOrPrefix: form.bir_or_prefix,
         radiusNasIp: form.radius_nas_ip,
-        dunningEnabled: !!form.dunning_enabled,
-        dunningWarnDays: form.dunning_warn_days,
-        dunningDisconnectDay: Number(form.dunning_disconnect_day),
-        dunningMessage: form.dunning_message,
       });
       setMsg('Saved.');
     } catch (e: unknown) {
@@ -781,19 +777,19 @@ function PolicyTab() {
   return (
     <Card className="p-4 space-y-2 max-w-xl">
       <Flash message={err} type="error" onDismiss={() => setErr('')} />
+      <p className="text-sm text-slate-600">
+        Reminders, grace, the non-payment profile, auto-disable, and dunning SMS are one policy under{' '}
+        <Link to="/notifications?tab=automation" className="text-brand-600 underline">
+          Notifications → Reminders &amp; Auto-disable
+        </Link>
+        . Aging → Send dunning SMS now uses that same policy.
+      </p>
       <FormField label="Branch name"><input className="input" value={form.branch_name || ''} onChange={(e) => setForm({ ...form, branch_name: e.target.value })} /></FormField>
       <FormField label="Official receipt prefix" hint="The OR series is per site — it is deliberately not shared by hub/edge sync."><input className="input" value={form.bir_or_prefix || ''} onChange={(e) => setForm({ ...form, bir_or_prefix: e.target.value })} /></FormField>
       <FormField label="Next OR number">{form.bir_or_next}</FormField>
       <FormField label="RADIUS NAS IP"><input className="input" value={form.radius_nas_ip || ''} onChange={(e) => setForm({ ...form, radius_nas_ip: e.target.value })} /></FormField>
-      <FormField label="Warn on these days past due"><input className="input" value={form.dunning_warn_days || ''} onChange={(e) => setForm({ ...form, dunning_warn_days: e.target.value })} /></FormField>
-      <FormField label="Disconnect day"><input className="input" value={form.dunning_disconnect_day || 7} onChange={(e) => setForm({ ...form, dunning_disconnect_day: e.target.value })} /></FormField>
-      <FormField label="SMS template"><textarea className="input min-h-[80px]" value={form.dunning_message || ''} onChange={(e) => setForm({ ...form, dunning_message: e.target.value })} /></FormField>
-      <label className="text-sm flex items-center gap-2">
-        <input type="checkbox" checked={!!form.dunning_enabled} onChange={(e) => setForm({ ...form, dunning_enabled: e.target.checked ? 1 : 0 })} />
-        Automatic dunning SMS
-      </label>
       <button type="button" className="btn-primary text-sm" disabled={busy} onClick={() => void save()}>
-        {busy ? 'Saving…' : 'Save policy'}
+        {busy ? 'Saving…' : 'Save BIR & RADIUS'}
       </button>
       {msg && <p className="text-xs text-emerald-700">{msg}</p>}
     </Card>

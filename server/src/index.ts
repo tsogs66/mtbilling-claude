@@ -194,7 +194,7 @@ import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
 import { assertPortFree, unitPortMap } from './topologyPorts.js';
 import { TtlCache } from './ttlCache.js';
-import { initIspDesk, ispDeskRouter, publicIspRouter, startIspDunningScheduler } from './ispDesk.js';
+import { initIspDesk, ispDeskRouter, publicIspRouter } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
 import {
@@ -205,7 +205,7 @@ import {
   previewBillingEnforcement,
   executeBillingEnforcement,
   listNotifications,
-  startNotifyScheduler,
+  startBillingPolicyScheduler,
   getSettings as getNotifySettingsRaw,
   isExpiredAccount,
   isNonPaymentAccount,
@@ -5926,7 +5926,7 @@ server.listen(PORT, () => {
   console.log(`MT-Billing API listening on http://localhost:${PORT}`);
   logApplianceProfile();
   const ap = getApplianceProfile();
-  // startUptime/startNotifyScheduler/startUsageScheduler/startRouterSyncScheduler
+  // startUptime/startBillingPolicyScheduler/startUsageScheduler/startRouterSyncScheduler
   // each run a full-table-scanning pass immediately on call (unlike
   // startStatusHub/startOutageMonitor, which already defer their first run a
   // few seconds). Kicking off four such passes in the same tick spikes memory
@@ -5934,14 +5934,14 @@ server.listen(PORT, () => {
   // restart, when the box is already under pressure and the dataset just got
   // bigger. Stagger them instead of firing the whole burst at once.
   // On RPi/thin PC, intervals stretch so Cloudflare + panel API stay responsive.
+  // Reminders, grace/disable and dunning SMS share this one timer.
   startStatusHub(ap.intervals.statusHub);
   startOutageMonitor(ap.intervals.outage);
   startUptime(ap.intervals.uptime);
   startNocMonitor(ap.intervals.noc);
   setTimeout(() => startUsageScheduler(ap.intervals.usage), ap.appliance ? 45_000 : 15_000);
   setTimeout(() => startRouterSyncScheduler(ap.intervals.routerSync), ap.appliance ? 60_000 : 30_000);
-  setTimeout(() => startNotifyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
-  setTimeout(() => startIspDunningScheduler(), ap.appliance ? 120_000 : 60_000);
+  setTimeout(() => startBillingPolicyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
   setTimeout(() => startDbSyncScheduler(ap.intervals.dbSync ?? ap.intervals.routerSync), ap.appliance ? 75_000 : 40_000);
   setTimeout(() => startAutoBackupScheduler(15 * 60 * 1000), ap.appliance ? 150_000 : 90_000);
   setTimeout(() => startAcsAutolinkScheduler(), ap.appliance ? 120_000 : 60_000);

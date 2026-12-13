@@ -23,10 +23,41 @@ export interface NotifySettings {
   sms_api_pass?: string | null;
   sms_type?: number | null;
   sms_provider?: string | null;
+  /** Past-due dunning SMS. 1 = the unified scheduler may text on warn days. */
+  dunning_enabled?: number | null;
+  /** Comma-separated days past due on which the dunning SMS is sent (e.g. "0,3"). */
+  dunning_warn_days?: string | null;
+  /** Day number substituted for {disconnect} in the dunning SMS. */
+  dunning_disconnect_day?: number | null;
+  dunning_message?: string | null;
+  /** PPP profile used during grace when the subscriber has no expiration profile. */
+  non_payment_profile?: string | null;
+  /** 1 after isp_settings dunning columns have been copied into this row. */
+  billing_policy_migrated?: number | null;
 }
 
+/** Default dunning SMS. Matches the historical isp_settings column default. */
+export const DEFAULT_DUNNING_MESSAGE =
+  'Hi {name}, account {username} is {days} day(s) past due. Please pay to avoid disconnection on day {disconnect}.';
+
 export function getSettings(): NotifySettings {
-  return db.prepare('SELECT * FROM notify_settings WHERE id = 1').get() as NotifySettings;
+  const row = db.prepare('SELECT * FROM notify_settings WHERE id = 1').get() as NotifySettings;
+  return normalizeBillingPolicy(row);
+}
+
+function normalizeBillingPolicy(row: NotifySettings): NotifySettings {
+  const disconnect = Number(row?.dunning_disconnect_day);
+  const profile = String(row?.non_payment_profile || '').trim();
+  return {
+    ...row,
+    dunning_enabled: row?.dunning_enabled == null ? 1 : row.dunning_enabled ? 1 : 0,
+    dunning_warn_days: row?.dunning_warn_days == null ? '0,3' : String(row.dunning_warn_days),
+    dunning_disconnect_day: Number.isFinite(disconnect) && disconnect >= 0 ? Math.floor(disconnect) : 7,
+    dunning_message: row?.dunning_message == null || row.dunning_message === ''
+      ? DEFAULT_DUNNING_MESSAGE
+      : String(row.dunning_message),
+    non_payment_profile: profile && profile.toLowerCase() !== 'default' ? profile : 'non-payments',
+  };
 }
 
 // Never leak stored secrets to the client; report only whether they are set.
@@ -36,6 +67,7 @@ export function getPublicSettings() {
     ...s,
     smtp_pass: undefined,
     sms_api_pass: undefined,
+    billing_policy_migrated: undefined,
     smtp_pass_set: !!s.smtp_pass,
     sms_api_pass_set: !!s.sms_api_pass,
   };
@@ -45,8 +77,11 @@ const COLS = [
   'reminder_enabled', 'days_before', 'email_enabled', 'sms_enabled', 'autodisable_enabled',
   'autodisable_hours', 'email_from', 'sms_sender', 'smtp_host', 'smtp_port', 'smtp_secure',
   'smtp_user', 'smtp_pass', 'smtp_from', 'sms_api_url', 'sms_api_user', 'sms_api_pass', 'sms_type', 'sms_provider',
+  'dunning_enabled', 'dunning_warn_days', 'dunning_disconnect_day', 'dunning_message', 'non_payment_profile',
 ];
-const BOOL_COLS = new Set(['reminder_enabled', 'email_enabled', 'sms_enabled', 'autodisable_enabled', 'smtp_secure']);
+const BOOL_COLS = new Set([
+  'reminder_enabled', 'email_enabled', 'sms_enabled', 'autodisable_enabled', 'smtp_secure', 'dunning_enabled',
+]);
 
 export function updateSettings(patch: Record<string, any>) {
   const cur = getSettings() as Record<string, any>;
@@ -65,7 +100,10 @@ export function updateSettings(patch: Record<string, any>) {
        email_from=@email_from, sms_sender=@sms_sender, smtp_host=@smtp_host, smtp_port=@smtp_port,
        smtp_secure=@smtp_secure, smtp_user=@smtp_user, smtp_pass=@smtp_pass, smtp_from=@smtp_from,
        sms_api_url=@sms_api_url, sms_api_user=@sms_api_user, sms_api_pass=@sms_api_pass, sms_type=@sms_type,
-       sms_provider=@sms_provider
+       sms_provider=@sms_provider,
+       dunning_enabled=@dunning_enabled, dunning_warn_days=@dunning_warn_days,
+       dunning_disconnect_day=@dunning_disconnect_day, dunning_message=@dunning_message,
+       non_payment_profile=@non_payment_profile
      WHERE id=1`
   ).run({
     reminder_enabled: cur.reminder_enabled ? 1 : 0,
@@ -87,8 +125,114 @@ export function updateSettings(patch: Record<string, any>) {
     sms_api_pass: cur.sms_api_pass || null,
     sms_type: Number(cur.sms_type) || 1,
     sms_provider: cur.sms_provider || 'isms',
+    dunning_enabled: cur.dunning_enabled ? 1 : 0,
+    dunning_warn_days: cur.dunning_warn_days == null ? '0,3' : String(cur.dunning_warn_days),
+    dunning_disconnect_day: policyDisconnectDay(cur.dunning_disconnect_day),
+    dunning_message: cur.dunning_message == null || cur.dunning_message === ''
+      ? DEFAULT_DUNNING_MESSAGE
+      : String(cur.dunning_message),
+    non_payment_profile: policyProfileName(cur.non_payment_profile),
   });
+  mirrorDunningOntoIspSettings();
   return getPublicSettings();
+}
+
+function policyDisconnectDay(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 7;
+}
+
+function policyProfileName(value: unknown): string {
+  const name = String(value || '').trim();
+  return name && name.toLowerCase() !== 'default' ? name : 'non-payments';
+}
+
+/**
+ * PPP profile applied while an account is inside the grace window.
+ * A subscriber-specific expiration profile wins. "default" / blank falls
+ * through to the unified policy, then to the historical non-payments name.
+ */
+export function resolveNonPaymentProfile(...candidates: Array<string | null | undefined>): string {
+  for (const raw of candidates) {
+    const name = String(raw || '').trim();
+    if (name && name.toLowerCase() !== 'default') return name;
+  }
+  return policyProfileName(getSettings().non_payment_profile);
+}
+
+function tableExists(name: string): boolean {
+  return !!db
+    .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(name);
+}
+
+/**
+ * Keep the legacy isp_settings dunning columns aligned with the policy row so
+ * a direct SQL read of the old table still shows the live values. BIR columns
+ * on that table are never written here.
+ */
+function mirrorDunningOntoIspSettings() {
+  if (!tableExists('isp_settings')) return;
+  const cols = new Set(
+    (db.prepare(`PRAGMA table_info(isp_settings)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!cols.has('dunning_enabled')) return;
+  const s = getSettings();
+  db.prepare(
+    `UPDATE isp_settings SET
+       dunning_enabled = ?, dunning_warn_days = ?, dunning_disconnect_day = ?, dunning_message = ?
+     WHERE id = 1`
+  ).run(
+    s.dunning_enabled ? 1 : 0,
+    s.dunning_warn_days == null ? '0,3' : String(s.dunning_warn_days),
+    policyDisconnectDay(s.dunning_disconnect_day),
+    s.dunning_message || DEFAULT_DUNNING_MESSAGE
+  );
+}
+
+/**
+ * One-time copy of dunning settings that used to live on isp_settings into
+ * notify_settings. Runs on every startup until the marker is set, then leaves
+ * the unified row alone so a later edit is not overwritten by the old columns.
+ * BIR / RADIUS columns on isp_settings are not read or written.
+ */
+export function migrateBillingPolicyFromIspSettings() {
+  if (!tableExists('notify_settings')) return;
+  const notifyCols = new Set(
+    (db.prepare(`PRAGMA table_info(notify_settings)`).all() as { name: string }[]).map((c) => c.name)
+  );
+  if (!notifyCols.has('billing_policy_migrated')) return;
+  const row = db.prepare('SELECT billing_policy_migrated FROM notify_settings WHERE id = 1').get() as
+    | { billing_policy_migrated: number | null }
+    | undefined;
+  if (!row || Number(row.billing_policy_migrated)) return;
+
+  let enabled = 1;
+  let warnDays = '0,3';
+  let disconnectDay = 7;
+  let message = DEFAULT_DUNNING_MESSAGE;
+  if (tableExists('isp_settings')) {
+    const isp = db.prepare('SELECT * FROM isp_settings WHERE id = 1').get() as Record<string, unknown> | undefined;
+    if (isp) {
+      if (isp.dunning_enabled != null) enabled = isp.dunning_enabled ? 1 : 0;
+      if (isp.dunning_warn_days != null && String(isp.dunning_warn_days) !== '') {
+        warnDays = String(isp.dunning_warn_days);
+      }
+      if (isp.dunning_disconnect_day != null) disconnectDay = policyDisconnectDay(isp.dunning_disconnect_day);
+      if (isp.dunning_message != null && String(isp.dunning_message) !== '') {
+        message = String(isp.dunning_message);
+      }
+    }
+  }
+
+  db.prepare(
+    `UPDATE notify_settings SET
+       dunning_enabled = ?, dunning_warn_days = ?, dunning_disconnect_day = ?,
+       dunning_message = ?, non_payment_profile = COALESCE(NULLIF(non_payment_profile, ''), 'non-payments'),
+       billing_policy_migrated = 1
+     WHERE id = 1`
+  ).run(enabled, warnDays, disconnectDay, message);
+  console.log('[billing-policy] migrated dunning settings into the unified enforcement policy');
 }
 
 async function getMailer(): Promise<any> {
@@ -1041,9 +1185,121 @@ export async function sendManual(opts: {
   return { recipients: clients.length, sent, skipped };
 }
 
-/** Reminder (N days before expiry) + expire-profile switch + auto-disable on MikroTik. */
+/** Whole days past the due date (0 = due today). Null when the due date is missing or still in the future. */
+export function daysPastDue(due: string | null | undefined, asOfMs = Date.now()): number | null {
+  if (!due) return null;
+  const d = Date.parse(`${String(due).slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(d)) return null;
+  const days = Math.floor((asOfMs - d) / 86400000);
+  return days >= 0 ? days : null;
+}
+
+function parseWarnDays(raw: string | null | undefined): number[] {
+  const source = raw == null ? '0,3' : String(raw);
+  return source
+    .split(/[,\s]+/)
+    .map((n) => n.trim())
+    .filter((n) => n !== '')
+    .map((n) => Number(n))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+}
+
+/**
+ * Past-due dunning SMS from the unified policy. Same rules the old hourly
+ * ISP scheduler used: only the configured warn days, one text per subscriber
+ * per day, and no send when automatic dunning is off.
+ */
+export async function runDunningSms(): Promise<{ sent: number }> {
+  const s = getSettings();
+  if (!s.dunning_enabled) return { sent: 0 };
+  const warn = parseWarnDays(s.dunning_warn_days);
+  if (!warn.length) return { sent: 0 };
+  const users = db
+    .prepare(
+      `SELECT id, username, customer_name, contact, subscription_due, status
+       FROM pppoe_users WHERE contact IS NOT NULL AND trim(contact) != ''`
+    )
+    .all() as {
+    id: number;
+    username: string;
+    customer_name: string;
+    contact: string;
+    subscription_due: string;
+    status: string;
+  }[];
+  let sent = 0;
+  for (const u of users) {
+    const days = daysPastDue(u.subscription_due);
+    if (days == null || !warn.includes(days)) continue;
+    const already = db
+      .prepare(
+        `SELECT id FROM notifications WHERE client_id = ? AND type = 'dunning' AND date(created_at) = date('now') LIMIT 1`
+      )
+      .get(u.id);
+    if (already) continue;
+    const message = String(s.dunning_message || DEFAULT_DUNNING_MESSAGE)
+      .replaceAll('{name}', u.customer_name || u.username)
+      .replaceAll('{username}', u.username)
+      .replaceAll('{days}', String(days))
+      .replaceAll('{disconnect}', String(policyDisconnectDay(s.dunning_disconnect_day)));
+    try {
+      // Label at insert time. Re-tagging "the newest notification for this
+      // client" mislabelled an unrelated row whenever the SMS send inserted
+      // nothing (channel disabled, no contact), which then suppressed the real
+      // reminder for the rest of the day.
+      const result = await sendManual({
+        channel: 'sms',
+        target: 'client',
+        clientId: u.id,
+        message,
+        subject: 'Payment reminder',
+        type: 'dunning',
+      });
+      if (result.sent > 0) sent += 1;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error(`[billing-policy] dunning SMS failed for ${u.username}: ${detail}`);
+    }
+  }
+  return { sent };
+}
+
+export type BillingPolicyScope = 'all' | 'enforcement' | 'dunning';
+
+function emptyEnforcementResult(): Awaited<ReturnType<typeof executeBillingEnforcement>> {
+  return {
+    remindersSent: 0,
+    markedNonPayment: 0,
+    profileSwitched: 0,
+    restored: 0,
+    disabled: 0,
+    schedulesEnsured: 0,
+    routerErrors: 0,
+    expired: [],
+    restoredUsers: [],
+    disabledUsers: [],
+  };
+}
+
+/**
+ * Single billing enforcement and dunning pass.
+ * `all` is the scheduler and "Run checks now".
+ * `dunning` is "Send dunning SMS now" (texts only, does not disable).
+ * `enforcement` is reminders + grace/disable without the past-due SMS.
+ */
+export async function runBillingPolicy(
+  opts?: Parameters<typeof executeBillingEnforcement>[0] & { scope?: BillingPolicyScope }
+): Promise<Awaited<ReturnType<typeof executeBillingEnforcement>> & { dunningSent: number }> {
+  const scope = opts?.scope || 'all';
+  const enforcement =
+    scope === 'dunning' ? emptyEnforcementResult() : await executeBillingEnforcement(opts);
+  const dunning = scope === 'enforcement' ? { sent: 0 } : await runDunningSms();
+  return { ...enforcement, dunningSent: dunning.sent };
+}
+
+/** Reminder (N days before expiry) + grace/disable + dunning SMS. */
 export async function runAutomations(opts?: { service?: string }) {
-  const result = await executeBillingEnforcement({ service: opts?.service });
+  const result = await runBillingPolicy({ service: opts?.service, scope: 'all' });
   return {
     remindersSent: result.remindersSent,
     marked: result.markedNonPayment,
@@ -1052,6 +1308,7 @@ export async function runAutomations(opts?: { service?: string }) {
     disabled: result.disabled,
     schedulesEnsured: result.schedulesEnsured,
     routerErrors: result.routerErrors,
+    dunningSent: result.dunningSent,
   };
 }
 
@@ -1530,12 +1787,29 @@ export async function executeBillingEnforcement(opts?: {
   return summary;
 }
 
-let started = false;
+let policyTimerStarted = false;
+
+/**
+ * One clock for expiry reminders, non-payment / disable, and dunning SMS.
+ * A second call is ignored so a leftover dunning timer cannot start beside it.
+ */
+export function startBillingPolicyScheduler(intervalMs = 5 * 60 * 1000) {
+  if (policyTimerStarted) return;
+  policyTimerStarted = true;
+  const tick = () => {
+    void runBillingPolicy().catch((err) => {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error(`[billing-policy] scheduler run failed: ${detail}`);
+    });
+  };
+  tick();
+  const timer = setInterval(tick, intervalMs);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+/** @deprecated Use startBillingPolicyScheduler. Starts the same single timer. */
 export function startNotifyScheduler(intervalMs = 5 * 60 * 1000) {
-  if (started) return;
-  started = true;
-  runAutomations().catch(() => undefined);
-  setInterval(() => runAutomations().catch(() => undefined), intervalMs);
+  startBillingPolicyScheduler(intervalMs);
 }
 
 export function listNotifications(limit = 200) {

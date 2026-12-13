@@ -4,7 +4,12 @@
  */
 import express from 'express';
 import { db } from './db.js';
-import { sendManual } from './notify.js';
+import {
+  migrateBillingPolicyFromIspSettings,
+  runDunningSms,
+  sendManual,
+  updateSettings as updateBillingPolicy,
+} from './notify.js';
 import { rebootAcsDevice, refreshAcsDevice, setAcsWifiCredentials } from './genieacs.js';
 import {
   pushReversedSubscriber,
@@ -117,11 +122,16 @@ export function initIspDesk() {
   if (!columnExists('isp_payments', 'transaction_id')) {
     db.exec('ALTER TABLE isp_payments ADD COLUMN transaction_id INTEGER');
   }
+
+  // Copy any saved dunning columns into the unified policy once. BIR / RADIUS
+  // stay on this table. Safe to call on every boot; the marker makes it a no-op
+  // after the first successful copy.
+  migrateBillingPolicyFromIspSettings();
 }
 
 export function getIspSettings() {
   initIspDesk();
-  return db.prepare('SELECT * FROM isp_settings WHERE id = 1').get() as {
+  const row = db.prepare('SELECT * FROM isp_settings WHERE id = 1').get() as {
     branch_name: string;
     bir_or_prefix: string;
     bir_or_next: number;
@@ -131,6 +141,33 @@ export function getIspSettings() {
     dunning_disconnect_day: number;
     dunning_message: string;
   };
+  // Dunning is owned by the unified policy. Overlay it so older API clients
+  // still read the live values from GET /isp/settings. BIR columns stay here.
+  try {
+    const policy = db
+      .prepare(
+        `SELECT dunning_enabled, dunning_warn_days, dunning_disconnect_day, dunning_message
+         FROM notify_settings WHERE id = 1`
+      )
+      .get() as
+      | {
+          dunning_enabled: number;
+          dunning_warn_days: string;
+          dunning_disconnect_day: number;
+          dunning_message: string;
+        }
+      | undefined;
+    if (!policy) return row;
+    return {
+      ...row,
+      dunning_enabled: policy.dunning_enabled,
+      dunning_warn_days: policy.dunning_warn_days,
+      dunning_disconnect_day: policy.dunning_disconnect_day,
+      dunning_message: policy.dunning_message,
+    };
+  } catch {
+    return row;
+  }
 }
 
 function addMonths(iso: string, months: number): string {
@@ -486,57 +523,9 @@ export async function broadcastArea(opts: { napId?: number; pon?: string; messag
   return { ...result, targets: ids.length };
 }
 
+/** @deprecated Dunning runs inside the unified billing policy. Kept for the aging button. */
 export async function runIspDunning() {
-  const s = getIspSettings();
-  if (!s.dunning_enabled) return { sent: 0 };
-  const warn = String(s.dunning_warn_days || '0,3')
-    .split(/[,\s]+/)
-    .map((n) => Number(n))
-    .filter((n) => Number.isFinite(n) && n >= 0);
-  const users = db
-    .prepare(
-      `SELECT id, username, customer_name, contact, subscription_due, status
-       FROM pppoe_users WHERE contact IS NOT NULL AND trim(contact) != ''`
-    )
-    .all() as {
-    id: number;
-    username: string;
-    customer_name: string;
-    contact: string;
-    subscription_due: string;
-    status: string;
-  }[];
-  let sent = 0;
-  for (const u of users) {
-    const days = daysPast(u.subscription_due);
-    if (days == null || days < 0) continue;
-    if (!warn.includes(days)) continue;
-    const already = db
-      .prepare(
-        `SELECT id FROM notifications WHERE client_id = ? AND type = 'dunning' AND date(created_at) = date('now') LIMIT 1`
-      )
-      .get(u.id);
-    if (already) continue;
-    const message = String(s.dunning_message || '')
-      .replaceAll('{name}', u.customer_name || u.username)
-      .replaceAll('{username}', u.username)
-      .replaceAll('{days}', String(days))
-      .replaceAll('{disconnect}', String(s.dunning_disconnect_day || 7));
-    // Label at insert time. Re-tagging "the newest notification for this
-    // client" mislabelled an unrelated row whenever the SMS send inserted
-    // nothing (channel disabled, no contact), which then suppressed the real
-    // reminder for the rest of the day.
-    const result = await sendManual({
-      channel: 'sms',
-      target: 'client',
-      clientId: u.id,
-      message,
-      subject: 'Payment reminder',
-      type: 'dunning',
-    });
-    if (result.sent > 0) sent += 1;
-  }
-  return { sent };
+  return runDunningSms();
 }
 
 export function insertCgnat(entry: CgnatEntry, raw: string) {
@@ -709,13 +698,13 @@ export async function cpeAction(
   throw new Error('unknown-action');
 }
 
-let dunningTimer: NodeJS.Timeout | null = null;
-export function startIspDunningScheduler(intervalMs = 60 * 60 * 1000) {
-  if (dunningTimer) return;
-  dunningTimer = setInterval(() => {
-    void runIspDunning().catch(() => undefined);
-  }, intervalMs);
-  if (typeof dunningTimer.unref === 'function') dunningTimer.unref();
+/**
+ * Retired. Dunning SMS runs inside startBillingPolicyScheduler so subscribers
+ * are not reminded or disconnected on a second clock. Calling this does not
+ * start a timer.
+ */
+export function startIspDunningScheduler(_intervalMs = 60 * 60 * 1000) {
+  /* no-op */
 }
 
 export const ispDeskRouter = express.Router();
@@ -729,18 +718,21 @@ ispDeskRouter.put('/isp/settings', (req, res) => {
   const cur = getIspSettings();
   db.prepare(
     `UPDATE isp_settings SET
-       branch_name = ?, bir_or_prefix = ?, radius_nas_ip = ?,
-       dunning_enabled = ?, dunning_warn_days = ?, dunning_disconnect_day = ?, dunning_message = ?
+       branch_name = ?, bir_or_prefix = ?, radius_nas_ip = ?
      WHERE id = 1`
   ).run(
     b.branchName != null ? String(b.branchName) : cur.branch_name,
     b.birOrPrefix != null ? String(b.birOrPrefix) : cur.bir_or_prefix,
-    b.radiusNasIp != null ? String(b.radiusNasIp) : cur.radius_nas_ip,
-    b.dunningEnabled != null ? (b.dunningEnabled ? 1 : 0) : cur.dunning_enabled,
-    b.dunningWarnDays != null ? String(b.dunningWarnDays) : cur.dunning_warn_days,
-    b.dunningDisconnectDay != null ? Number(b.dunningDisconnectDay) : cur.dunning_disconnect_day,
-    b.dunningMessage != null ? String(b.dunningMessage) : cur.dunning_message
+    b.radiusNasIp != null ? String(b.radiusNasIp) : cur.radius_nas_ip
   );
+  // Older clients still PUT dunning fields here. They write the unified policy
+  // (and the legacy columns are mirrored from that row). BIR-only saves skip this.
+  const policy: Record<string, unknown> = {};
+  if (b.dunningEnabled != null) policy.dunning_enabled = b.dunningEnabled ? 1 : 0;
+  if (b.dunningWarnDays != null) policy.dunning_warn_days = String(b.dunningWarnDays);
+  if (b.dunningDisconnectDay != null) policy.dunning_disconnect_day = Number(b.dunningDisconnectDay);
+  if (b.dunningMessage != null) policy.dunning_message = String(b.dunningMessage);
+  if (Object.keys(policy).length) updateBillingPolicy(policy);
   res.json(getIspSettings());
 });
 
