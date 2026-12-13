@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Mail, MessageSquare, Send, PlayCircle, Bell, Clock, PowerOff } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, StatusBadge, Toggle, TabBar, Flash, DataTable, FormField } from '../components/ui';
@@ -16,6 +17,7 @@ const TYPE_LABEL: Record<string, string> = {
   portal_activation: 'Portal activation',
   installation_success: 'Successful installation',
   fair_use_alert: 'Fair-use alert',
+  dunning: 'Dunning SMS',
 };
 
 const TEMPLATES = [
@@ -98,6 +100,8 @@ const SMS_PROVIDER_DEFAULTS: Record<string, { sms_api_url: string }> = {
 };
 
 export default function Notifications() {
+  const [params] = useSearchParams();
+  const requestedTab = params.get('tab') || '';
   const [settings, setSettings] = useState<any>(null);
   const [logs, setLogs] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
@@ -110,7 +114,7 @@ export default function Notifications() {
   const [banner, setBanner] = useState('');
   const [bannerType, setBannerType] = useState<'success' | 'error' | 'info'>('success');
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState('send');
+  const [tab, setTab] = useState(TABS.some((t) => t.key === requestedTab) ? requestedTab : 'send');
   const [smtpPass, setSmtpPass] = useState('');
   const [smsPass, setSmsPass] = useState('');
 
@@ -181,7 +185,9 @@ export default function Notifications() {
     setBusy(true);
     try {
       const r = await api.post('/notifications/run');
-      flash(`Automations run: ${r.data.remindersSent} reminder(s) sent, ${r.data.marked} marked non-payment, ${r.data.disabled} auto-disabled.`);
+      flash(
+        `Policy run: ${r.data.remindersSent} reminder(s) sent, ${r.data.marked} marked non-payment, ${r.data.disabled} auto-disabled, ${r.data.dunningSent ?? 0} dunning SMS.`
+      );
       loadLogs();
     } finally {
       setBusy(false);
@@ -358,8 +364,12 @@ export default function Notifications() {
       )}
 
       {tab === 'automation' && (
-        <Card title="Reminder & Auto-disable Settings">
+        <Card title="Enforcement & dunning policy">
           <div className="space-y-4">
+            <p className="text-sm text-slate-500">
+              One policy for expiry reminders, the non-payment grace window, auto-disable, and past-due dunning SMS.
+              Reminders, profile changes, disconnection, and dunning texts run on the same schedule.
+            </p>
             <Row icon={<Bell size={16} className="text-brand-500" />} label="Expiry reminders" desc="Notify clients before their plan expires">
               <Toggle label="Expiry reminders" on={!!settings.reminder_enabled} onChange={() => saveSettings({ reminder_enabled: settings.reminder_enabled ? 0 : 1 })} />
             </Row>
@@ -389,7 +399,7 @@ export default function Notifications() {
               <Toggle label="Auto-disable on non-payment" on={!!settings.autodisable_enabled} onChange={() => saveSettings({ autodisable_enabled: settings.autodisable_enabled ? 0 : 1 })} />
             </Row>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
-              <span className="text-slate-500">Grace hours after due date (within grace → non-payment profile)</span>
+              <span className="text-slate-500">Grace hours after due date (within grace → non-payment profile, then disable)</span>
               <input
                 type="number"
                 min={1}
@@ -398,9 +408,59 @@ export default function Notifications() {
                 onChange={(e) => saveSettings({ autodisable_hours: Number(e.target.value) })}
               />
             </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
+              <span className="text-slate-500">Non-payment profile used when the subscriber has no expiration profile of their own</span>
+              <input
+                className="input w-full sm:w-48"
+                value={settings.non_payment_profile || 'non-payments'}
+                onChange={(e) => setS({ non_payment_profile: e.target.value })}
+                onBlur={(e) => saveSettings({ non_payment_profile: e.target.value.trim() || 'non-payments' })}
+              />
+            </div>
+
+            <div className="border-t border-slate-100 pt-3" />
+
+            <Row
+              icon={<MessageSquare size={16} className="text-amber-600" />}
+              label="Automatic dunning SMS"
+              desc="Text subscribers on the warn days below, using the template. The same pass that enforces grace and disable sends these — there is no second dunning clock. Send a batch immediately from Operations Desk → Aging."
+            >
+              <Toggle label="Automatic dunning SMS" on={!!settings.dunning_enabled} onChange={() => saveSettings({ dunning_enabled: settings.dunning_enabled ? 0 : 1 })} />
+            </Row>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
+              <span className="text-slate-500">Warn on these days past due (comma-separated, 0 = due today)</span>
+              <input
+                className="input w-full sm:w-40"
+                value={settings.dunning_warn_days ?? '0,3'}
+                onChange={(e) => setS({ dunning_warn_days: e.target.value })}
+                onBlur={(e) => saveSettings({ dunning_warn_days: e.target.value.trim() })}
+              />
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
+              <span className="text-slate-500">Disconnect day named in the SMS ({'{disconnect}'}). Grace hours above is when the account is actually disabled.</span>
+              <input
+                type="number"
+                min={0}
+                className="input w-full sm:w-20 text-center"
+                value={settings.dunning_disconnect_day ?? 7}
+                onChange={(e) => saveSettings({ dunning_disconnect_day: Number(e.target.value) })}
+              />
+            </div>
+            <div className="pl-0 sm:pl-7 space-y-1">
+              <label className="text-sm text-slate-500 block">Dunning SMS template</label>
+              <textarea
+                className="input min-h-[80px]"
+                value={settings.dunning_message || ''}
+                onChange={(e) => setS({ dunning_message: e.target.value })}
+                onBlur={(e) => saveSettings({ dunning_message: e.target.value })}
+              />
+              <p className="text-xs text-slate-400">
+                Tokens: <code>{'{name}'}</code>, <code>{'{username}'}</code>, <code>{'{days}'}</code>, <code>{'{disconnect}'}</code>.
+              </p>
+            </div>
 
             <div className="border-t border-slate-100 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-slate-400 flex items-center gap-1.5"><Clock size={14} /> Runs automatically every 5 minutes.</div>
+              <div className="text-xs text-slate-400 flex items-center gap-1.5"><Clock size={14} /> One scheduler runs reminders, grace/disable, and dunning SMS together (about every 5 minutes).</div>
               <button type="button" className="inline-flex items-center gap-2 text-sm border border-slate-200 rounded-lg px-3 py-1.5 hover:bg-slate-50 text-slate-600" onClick={runNow} disabled={busy}>
                 <PlayCircle size={15} /> Run checks now
               </button>

@@ -192,7 +192,15 @@ export function initSchema() {
       autodisable_enabled INTEGER DEFAULT 1,
       autodisable_hours INTEGER DEFAULT 24,
       email_from TEXT DEFAULT 'billing@pa-north.net',
-      sms_sender TEXT DEFAULT 'PA-NORTH'
+      sms_sender TEXT DEFAULT 'PA-NORTH',
+      -- Unified enforcement & dunning policy. Existing installs are backfilled
+      -- from isp_settings by migrateBillingPolicyFromIspSettings().
+      dunning_enabled INTEGER DEFAULT 1,
+      dunning_warn_days TEXT DEFAULT '0,3',
+      dunning_disconnect_day INTEGER DEFAULT 7,
+      dunning_message TEXT DEFAULT 'Hi {name}, account {username} is {days} day(s) past due. Please pay to avoid disconnection on day {disconnect}.',
+      non_payment_profile TEXT DEFAULT 'non-payments',
+      billing_policy_migrated INTEGER DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS notifications (
@@ -504,6 +512,13 @@ export function migrate() {
     ['sms_api_pass', 'TEXT'],
     ['sms_type', 'INTEGER DEFAULT 1'],
     ['sms_provider', "TEXT DEFAULT 'isms'"],
+    // Unified enforcement & dunning policy (copied once from isp_settings).
+    ['dunning_enabled', 'INTEGER DEFAULT 1'],
+    ['dunning_warn_days', "TEXT DEFAULT '0,3'"],
+    ['dunning_disconnect_day', 'INTEGER DEFAULT 7'],
+    ['dunning_message', "TEXT DEFAULT 'Hi {name}, account {username} is {days} day(s) past due. Please pay to avoid disconnection on day {disconnect}.'"],
+    ['non_payment_profile', "TEXT DEFAULT 'non-payments'"],
+    ['billing_policy_migrated', 'INTEGER DEFAULT 0'],
   ];
   for (const [col, type] of notifyCols) {
     if (!columnExists('notify_settings', col)) db.exec(`ALTER TABLE notify_settings ADD COLUMN ${col} ${type}`);

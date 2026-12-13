@@ -29,6 +29,7 @@ const SUITES = {
     'src/extensionLimit.test.ts',
     'src/portalWifi.test.ts',
     'src/ispDesk.test.ts',
+    'src/billingPolicy.test.ts',
     'src/apiPermissions.test.ts',
     'src/paymongo.test.ts',
     // Lives in the client package (the optical math is shared UI logic) but

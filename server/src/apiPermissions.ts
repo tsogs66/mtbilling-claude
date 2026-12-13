@@ -28,7 +28,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // catch-all, and the first matching rule wins.
   // Cleartext PPPoE secrets for a RADIUS server: treat like a settings export.
   { re: /^\/isp\/radius-users(\/|$)/, perms: ['settings'] },
-  // Branch name, BIR receipt series and the dunning template are policy.
+  // Branch name, BIR receipt series and RADIUS NAS are per-site policy.
+  // Enforcement and dunning SMS are /notifications/settings, not this row.
   { re: /^\/isp\/settings(\/|$)/, perms: ['settings'], writeOnly: true },
   // Taking money, reversing a receipt and closing a drawer are cashier work.
   { re: /^\/isp\/(payments|cashier-close)(\/|$)/, perms: ['sales', 'invoices', 'finance'] },

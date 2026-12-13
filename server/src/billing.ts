@@ -15,7 +15,7 @@ import {
   cancelExpiryScheduleOnRouter,
   DEFAULT_LANDING_ADDRESS,
 } from './mikrotik.js';
-import { getSettings as getNotifySettings } from './notify.js';
+import { getSettings as getNotifySettings, resolveNonPaymentProfile } from './notify.js';
 import { notifyStaff, subscriberLabel } from './staffNotifications.js';
 import { pushPortalActivity } from './portalExtras.js';
 import { getPaymentMerchant, listPaymentMerchants } from './paymentMerchants.js';
@@ -775,12 +775,7 @@ export async function scheduleRouterExpiry(user: any, expirationProfile?: string
     // (must match hoursPastDue()'s convention in notify.ts, or the router and the panel would disagree).
     const graceAt = new Date(dueDayUtc + 24 * 3600000);
     const disableAt = new Date(graceAt.getTime() + graceHours * 3600000);
-    const nonPaymentProfile =
-      (expirationProfile && expirationProfile !== 'default'
-        ? expirationProfile
-        : user.expiration_profile && user.expiration_profile !== 'default'
-          ? user.expiration_profile
-          : 'non-payments') || 'non-payments';
+    const nonPaymentProfile = resolveNonPaymentProfile(expirationProfile, user.expiration_profile);
     await scheduleExpiryOnRouter(router, { username: user.username, graceAt, disableAt, nonPaymentProfile });
   } catch {
     /* best-effort */
@@ -812,10 +807,7 @@ export async function syncUserToRouter(
       // session so the CPE redials and gets the non-payment IP pool (web-proxy
       // captive / error.html). Do NOT rewrite the secret comment — it keeps the
       // original plan/due for payment restore.
-      const expire =
-        user.expiration_profile && user.expiration_profile !== 'default'
-          ? user.expiration_profile
-          : 'non-payments';
+      const expire = resolveNonPaymentProfile(user.expiration_profile);
       try {
         await withRouter(
           router,
@@ -908,10 +900,7 @@ async function syncReversedSubscriberToRouter(user: any): Promise<{ ok: boolean;
       return { ok: true };
     }
     if (st === 'non-payment' || st === 'nonpayment' || st === 'expired') {
-      const expire =
-        user.expiration_profile && user.expiration_profile !== 'default'
-          ? user.expiration_profile
-          : 'non-payments';
+      const expire = resolveNonPaymentProfile(user.expiration_profile);
       try {
         await ensurePppProfile(router, expire);
       } catch {
