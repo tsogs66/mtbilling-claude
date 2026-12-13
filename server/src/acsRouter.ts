@@ -28,6 +28,7 @@ import {
   normalizeRefreshObjectName,
 } from './genieacs.js';
 import { runAcsAutolink } from './acsAutolink.js';
+import { acsTelemetryRefreshStatus, syncAcsTelemetryRefresh } from './acsTelemetryRefresh.js';
 
 export const acsRouter = express.Router();
 
@@ -127,11 +128,36 @@ acsRouter.get('/acs/config', (_req, res) => {
   res.json(publicAcsConfig());
 });
 
-acsRouter.put('/acs/config', (req, res) => {
+acsRouter.put('/acs/config', async (req, res) => {
   try {
-    res.json(saveAcsConfig(req.body || {}));
+    const cfg = saveAcsConfig(req.body || {});
+    const telemetrySync = await syncAcsTelemetryRefresh();
+    res.json({ ...cfg, telemetrySync });
   } catch (e: unknown) {
     res.status(500).json({ error: e instanceof Error ? e.message : 'save failed' });
+  }
+});
+
+acsRouter.get('/acs/telemetry-refresh', async (_req, res) => {
+  try {
+    res.json(await acsTelemetryRefreshStatus());
+  } catch (e: unknown) {
+    res.status(502).json({
+      status: 'unavailable',
+      error: e instanceof Error ? e.message : 'telemetry status failed',
+    });
+  }
+});
+
+acsRouter.post('/acs/telemetry-refresh/sync', async (_req, res) => {
+  try {
+    res.json(await syncAcsTelemetryRefresh());
+  } catch (e: unknown) {
+    res.status(502).json({
+      ok: false,
+      status: 'unavailable',
+      error: e instanceof Error ? e.message : 'telemetry sync failed',
+    });
   }
 });
 

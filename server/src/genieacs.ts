@@ -45,6 +45,8 @@ export type AcsSettings = {
   acs_provision_tags: number | null;
   acs_provision_on_install: number | null;
   acs_cwmp_url: string | null;
+  acs_telemetry_refresh_enabled: number | null;
+  acs_telemetry_refresh_hours: number | null;
 };
 
 export type FlatParam = {
@@ -71,6 +73,8 @@ export function initGenieacs() {
     ['acs_provision_tags', 'INTEGER DEFAULT 1'],
     ['acs_provision_on_install', 'INTEGER DEFAULT 1'],
     ['acs_cwmp_url', 'TEXT'],
+    ['acs_telemetry_refresh_enabled', 'INTEGER DEFAULT 0'],
+    ['acs_telemetry_refresh_hours', 'INTEGER DEFAULT 12'],
   ] as [string, string][]) {
     if (!columnExists('app_settings', col)) db.exec(`ALTER TABLE app_settings ADD COLUMN ${col} ${type}`);
   }
@@ -91,7 +95,8 @@ function getSettingsRow(): AcsSettings {
     .prepare(
       `SELECT acs_enabled, acs_nbi_url, acs_ui_url, acs_username, acs_password,
               acs_autolink_enabled, acs_autolink_interval_min, acs_provision_tags,
-              acs_provision_on_install, acs_cwmp_url
+              acs_provision_on_install, acs_cwmp_url,
+              acs_telemetry_refresh_enabled, acs_telemetry_refresh_hours
        FROM app_settings WHERE id = 1`
     )
     .get() as AcsSettings;
@@ -110,7 +115,16 @@ export function publicAcsConfig() {
     provisionTags: s.acs_provision_tags == null ? true : !!s.acs_provision_tags,
     provisionOnInstall: s.acs_provision_on_install == null ? true : !!s.acs_provision_on_install,
     cwmpUrl: s.acs_cwmp_url || '',
+    telemetryRefreshEnabled: !!s.acs_telemetry_refresh_enabled,
+    telemetryRefreshHours: clampTelemetryRefreshHours(s.acs_telemetry_refresh_hours),
   };
+}
+
+/** Hours between GenieACS telemetry re-reads. Default 12, clamped to 1–168. */
+export function clampTelemetryRefreshHours(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 12;
+  return Math.max(1, Math.min(168, Math.round(n)));
 }
 
 export function saveAcsConfig(body: Record<string, unknown>) {
@@ -141,6 +155,16 @@ export function saveAcsConfig(body: Record<string, unknown>) {
       : cur.acs_provision_on_install ?? 1;
   const cwmpUrl =
     body.cwmpUrl != null ? String(body.cwmpUrl || '').trim() || null : cur.acs_cwmp_url;
+  const telemetryRefreshEnabled =
+    body.telemetryRefreshEnabled != null
+      ? body.telemetryRefreshEnabled
+        ? 1
+        : 0
+      : cur.acs_telemetry_refresh_enabled ?? 0;
+  const telemetryRefreshHours =
+    body.telemetryRefreshHours != null
+      ? clampTelemetryRefreshHours(body.telemetryRefreshHours)
+      : clampTelemetryRefreshHours(cur.acs_telemetry_refresh_hours);
 
   db.prepare(
     `UPDATE app_settings SET
@@ -153,7 +177,9 @@ export function saveAcsConfig(body: Record<string, unknown>) {
        acs_autolink_interval_min = @acs_autolink_interval_min,
        acs_provision_tags = @acs_provision_tags,
        acs_provision_on_install = @acs_provision_on_install,
-       acs_cwmp_url = @acs_cwmp_url
+       acs_cwmp_url = @acs_cwmp_url,
+       acs_telemetry_refresh_enabled = @acs_telemetry_refresh_enabled,
+       acs_telemetry_refresh_hours = @acs_telemetry_refresh_hours
      WHERE id = 1`
   ).run({
     acs_enabled: enabled,
@@ -166,6 +192,8 @@ export function saveAcsConfig(body: Record<string, unknown>) {
     acs_provision_tags: provisionTags,
     acs_provision_on_install: provisionOnInstall,
     acs_cwmp_url: cwmpUrl,
+    acs_telemetry_refresh_enabled: telemetryRefreshEnabled,
+    acs_telemetry_refresh_hours: telemetryRefreshHours,
   });
   restartAcsScheduler();
   return publicAcsConfig();
@@ -196,21 +224,27 @@ export async function acsRequest(
   method: string,
   path: string,
   body?: unknown,
-  query?: Record<string, string>
+  query?: Record<string, string>,
+  opts?: { contentType?: string }
 ): Promise<{ ok: true; data: unknown; status: number } | { ok: false; status: number; error: string }> {
   const base = resolveNbiBase();
   const qs = query ? `?${new URLSearchParams(query).toString()}` : '';
   const url = `${base}${path.startsWith('/') ? path : `/${path}`}${qs}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25_000);
+  // GenieACS v1.2 stores a provision as the raw request body. JSON-encoding
+  // that script would save a quoted string and the preset would not run.
+  const rawBody = typeof body === 'string' ? body : body != null ? JSON.stringify(body) : undefined;
+  const contentType =
+    opts?.contentType || (typeof body === 'string' ? 'text/plain; charset=utf-8' : body != null ? 'application/json' : '');
   try {
     const res = await fetch(url, {
       method,
       headers: {
         ...authHeaders(),
-        ...(body != null ? { 'Content-Type': 'application/json' } : {}),
+        ...(contentType ? { 'Content-Type': contentType } : {}),
       },
-      body: body != null ? JSON.stringify(body) : undefined,
+      body: rawBody,
       signal: controller.signal,
     });
     const text = await res.text();
@@ -227,7 +261,7 @@ export async function acsRequest(
         typeof data === 'object' && data && 'message' in (data as object)
           ? String((data as { message: string }).message)
           : typeof data === 'string'
-            ? data.slice(0, 200)
+            ? data.slice(0, 500)
             : `HTTP ${res.status}`;
       return { ok: false, status: res.status, error: msg };
     }
@@ -921,6 +955,9 @@ export function restartAcsScheduler() {
     acsSchedulerTimer = null;
   }
   startAcsAutolinkScheduler();
+  void import('./acsTelemetryRefresh.js')
+    .then((m) => m.restartAcsTelemetryTagScheduler())
+    .catch((e) => console.error('[acs] telemetry scheduler', e));
 }
 
 export function startAcsAutolinkScheduler() {

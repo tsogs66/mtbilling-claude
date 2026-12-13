@@ -28,6 +28,7 @@ const SUITES = {
     'src/planChangePayment.test.ts',
     'src/paymentPosting.test.ts',
     'src/genieacs.test.ts',
+    'src/acsTelemetryRefresh.test.ts',
     'src/extensionLimit.test.ts',
     'src/portalWifi.test.ts',
     'src/ispDesk.test.ts',
