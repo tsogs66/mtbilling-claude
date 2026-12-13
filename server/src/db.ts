@@ -274,6 +274,18 @@ export function initSchema() {
       payment_status TEXT DEFAULT 'Active',
       comment TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS reminder_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT UNIQUE NOT NULL,
+      label TEXT NOT NULL,
+      subject TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL,
+      builtin INTEGER NOT NULL DEFAULT 0,
+      customized INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 }
 

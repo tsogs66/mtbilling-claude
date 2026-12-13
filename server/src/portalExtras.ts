@@ -8,7 +8,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { db } from './db.js';
-import { notifyClientChannels } from './notify.js';
+import { attachOpenBalances, fillTemplate, notifyClientChannels, subscribersOnNaps } from './notify.js';
 import { notifyStaff, subscriberLabel } from './staffNotifications.js';
 import { publishPortalEvent } from './portalEvents.js';
 import { getSubscriberUsageDetail } from './usage.js';
@@ -1333,17 +1333,25 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
          ORDER BY id DESC LIMIT 30`
       )
       .all() as any[];
-    const notices = rows.filter((r) => {
-      let ids: number[] = [];
-      try {
-        ids = JSON.parse(r.napIds || '[]').map(Number);
-      } catch {
-        ids = [];
-      }
-      if (!ids.length) return true; // broadcast
-      if (napId == null) return false;
-      return ids.includes(napId);
-    });
+    const client = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(sess.uid) as any;
+    if (client) attachOpenBalances([client]);
+    const notices = rows
+      .filter((r) => {
+        let ids: number[] = [];
+        try {
+          ids = JSON.parse(r.napIds || '[]').map(Number);
+        } catch {
+          ids = [];
+        }
+        if (!ids.length) return true; // broadcast
+        if (napId == null) return false;
+        return ids.includes(napId);
+      })
+      .map((r) =>
+        client
+          ? { ...r, title: fillTemplate(r.title, client), body: fillTemplate(r.body, client) }
+          : r
+      );
     res.json({ notices, napId });
   });
 
@@ -1369,7 +1377,15 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         } catch {
           channels = ['sms'];
         }
-        return { ...r, napIds, channels };
+        const sample = subscribersOnNaps(napIds)[0];
+        if (sample) attachOpenBalances([sample]);
+        return {
+          ...r,
+          napIds,
+          channels,
+          title: sample ? fillTemplate(String(r.title || ''), sample) : r.title,
+          body: sample ? fillTemplate(String(r.body || ''), sample) : r.body,
+        };
       });
     res.json({ notices: rows });
   });
@@ -1390,9 +1406,13 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
   ispOpsRouter.post('/outage-notices/send', async (req, res) => {
     const title = String(req.body?.title || '').trim();
     const body = String(req.body?.body || '').trim();
-    const napIds = Array.isArray(req.body?.napIds)
-      ? [...new Set(req.body.napIds.map(Number).filter((n: number) => n > 0))]
-      : [];
+    const napIds: number[] = [];
+    if (Array.isArray(req.body?.napIds)) {
+      for (const raw of req.body.napIds as unknown[]) {
+        const n = Number(raw);
+        if (n > 0 && !napIds.includes(n)) napIds.push(n);
+      }
+    }
     const channels = Array.isArray(req.body?.channels)
       ? req.body.channels.filter((c: string) => c === 'sms' || c === 'email')
       : ['sms'];
@@ -1402,14 +1422,15 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     }
     if (!channels.length) return res.status(400).json({ error: 'Select SMS and/or email' });
 
-    const placeholders = napIds.map(() => '?').join(',');
-    const users = db
-      .prepare(
-        `SELECT * FROM pppoe_users
-         WHERE nap_id IN (${placeholders})
-           AND COALESCE(portal_enabled, 1) IS NOT NULL`
-      )
-      .all(...napIds) as any[];
+    const rawClientIds = req.body?.clientIds;
+    const clientIds: number[] | null = Array.isArray(rawClientIds)
+      ? rawClientIds.map((id: unknown) => Number(id))
+      : null;
+    const users = subscribersOnNaps(napIds, clientIds);
+    if (Array.isArray(rawClientIds) && !users.length) {
+      return res.status(400).json({ error: 'Select at least one subscriber on the chosen NAP boxes' });
+    }
+    attachOpenBalances(users);
 
     const info = db
       .prepare(
@@ -1429,11 +1450,13 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
 
     let sent = 0;
     for (const u of users) {
+      const personalTitle = fillTemplate(title, u);
+      const personalBody = fillTemplate(body, u);
       pushPortalActivity({
         pppoeUserId: u.id,
         type: 'outage_notice',
-        title,
-        body,
+        title: personalTitle,
+        body: personalBody,
         entityType: 'network_outage_notice',
         entityId: noticeId,
         payload: { napIds },

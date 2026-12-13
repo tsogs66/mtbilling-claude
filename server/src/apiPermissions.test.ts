@@ -41,6 +41,18 @@ assert.ok(!need('/isp/aging')!.includes('notifications'), 'notifications no long
 assert.ok(!need('/isp/aging')!.includes('noc'), 'noc no longer opens the desk');
 
 // Pre-existing rules still behave.
+assert.deepEqual(
+  need('/notifications/send', 'POST'),
+  ['notifications', 'dashboard', 'uptime'],
+  'bulk reminders from command center and outage monitor'
+);
+assert.deepEqual(need('/notifications/templates'), ['notifications', 'dashboard', 'uptime'], 'template catalog');
+assert.deepEqual(need('/notifications/templates/4', 'PUT'), ['notifications', 'dashboard', 'uptime'], 'template edit');
+assert.deepEqual(need('/notifications/merge-fields'), ['notifications', 'dashboard', 'uptime'], 'merge fields');
+assert.deepEqual(need('/notifications/audience'), ['notifications', 'dashboard', 'uptime'], 'nap audience');
+assert.deepEqual(need('/notifications/settings'), ['notifications'], 'gateway settings stay on notifications');
+assert.deepEqual(need('/notifications'), ['notifications'], 'notification log');
+
 assert.deepEqual(need('/pppoe/1', 'PUT'), ['pppoe'], 'pppoe');
 assert.deepEqual(need('/roles'), ['roles'], 'roles');
 assert.equal(need('/settings'), null, 'settings read is writeOnly-gated');

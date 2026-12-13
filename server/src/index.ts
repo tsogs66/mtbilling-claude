@@ -211,7 +211,19 @@ import {
   sendPaymentReceiptEmail,
   sendPaymentConfirmationSms,
   notifyClientChannels,
+  mergeFieldsFor,
+  listNotifyAudience,
 } from './notify.js';
+import {
+  createReminderTemplate,
+  deleteReminderTemplate,
+  ensureReminderTemplates,
+  listReminderTemplates,
+  resetReminderTemplate,
+  updateReminderTemplate,
+  REMINDER_TOKENS,
+  EXTRA_REMINDER_TOKENS,
+} from './reminderTemplates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -238,6 +250,7 @@ process.on('unhandledRejection', (reason) => {
 initSchema();
 migrate();
 seed();
+ensureReminderTemplates();
 initExtra();
 initIspOps();
 initIspDesk();
@@ -5590,6 +5603,7 @@ app.post('/api/notifications/send', async (req, res) => {
   const b = req.body || {};
   if (!b.message) return res.status(400).json({ error: 'message is required' });
   const target = b.target === 'client' ? 'client' : b.target === 'selected' ? 'selected' : 'all';
+  const type = typeof b.type === 'string' && /^[a-z_][a-z0-9_]{0,40}$/.test(b.type) ? b.type : undefined;
   const result = await sendManual({
     channel: b.channel || 'email',
     target,
@@ -5597,8 +5611,63 @@ app.post('/api/notifications/send', async (req, res) => {
     clientIds: Array.isArray(b.clientIds) ? b.clientIds.map((x: any) => Number(x)) : undefined,
     subject: b.subject,
     message: b.message,
+    type,
   });
   res.json(result);
+});
+
+app.get('/api/notifications/templates', (_req, res) => {
+  res.json({
+    templates: listReminderTemplates(),
+    tokens: REMINDER_TOKENS,
+    moreTokens: EXTRA_REMINDER_TOKENS,
+  });
+});
+
+app.post('/api/notifications/templates', (req, res) => {
+  try {
+    res.status(201).json(createReminderTemplate(req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not save template' });
+  }
+});
+
+app.put('/api/notifications/templates/:id', (req, res) => {
+  try {
+    res.json(updateReminderTemplate(Number(req.params.id), req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not update template' });
+  }
+});
+
+app.delete('/api/notifications/templates/:id', (req, res) => {
+  try {
+    deleteReminderTemplate(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not delete template' });
+  }
+});
+
+app.post('/api/notifications/templates/:id/reset', (req, res) => {
+  try {
+    res.json(resetReminderTemplate(Number(req.params.id)));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not reset template' });
+  }
+});
+
+app.get('/api/notifications/merge-fields', (req, res) => {
+  const raw = req.query.clientId;
+  const clientId = raw != null && String(raw) !== '' ? Number(raw) : null;
+  if (clientId != null && !Number.isFinite(clientId)) return res.status(400).json({ error: 'Invalid subscriber' });
+  const fields = mergeFieldsFor(clientId);
+  if (!fields) return res.status(404).json({ error: 'Subscriber not found' });
+  res.json(fields);
+});
+
+app.get('/api/notifications/audience', (_req, res) => {
+  res.json(listNotifyAudience());
 });
 
 // Run the reminder + auto-disable automations immediately (also runs on a timer).
