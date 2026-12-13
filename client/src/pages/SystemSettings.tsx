@@ -337,10 +337,22 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
   const [cfg, setCfg] = useState<any>(null);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [telemetry, setTelemetry] = useState<any>(null);
 
   const load = () => api.get('/acs/config').then((r) => setCfg(r.data));
+  const loadTelemetry = () =>
+    api
+      .get('/acs/telemetry-refresh')
+      .then((r) => setTelemetry(r.data))
+      .catch((e) =>
+        setTelemetry({
+          status: 'unavailable',
+          error: e?.response?.data?.error || 'Could not read GenieACS telemetry status',
+        })
+      );
   useEffect(() => {
     load();
+    loadTelemetry();
   }, []);
 
   if (!cfg) return <LoadingPage />;
@@ -360,14 +372,45 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
         provisionTags: !!cfg.provisionTags,
         provisionOnInstall: !!cfg.provisionOnInstall,
         cwmpUrl: cfg.cwmpUrl || '',
+        telemetryRefreshEnabled: !!cfg.telemetryRefreshEnabled,
+        telemetryRefreshHours: Number(cfg.telemetryRefreshHours) || 12,
       };
       if (password.trim()) body.password = password;
       const r = await api.put('/acs/config', body);
-      setCfg(r.data);
+      const { telemetrySync, ...saved } = r.data || {};
+      setCfg(saved);
       setPassword('');
-      flash('GenieACS settings saved.');
+      if (telemetrySync) setTelemetry(telemetrySync);
+      if (telemetrySync && telemetrySync.ok === false) {
+        flash(telemetrySync.error || 'GenieACS rejected the telemetry preset');
+      } else if (telemetrySync?.status === 'installed') {
+        flash('GenieACS settings saved. Telemetry refresh is installed.');
+      } else {
+        flash('GenieACS settings saved.');
+      }
     } catch (e: any) {
-      flash(e?.response?.data?.error || 'Save failed');
+      flash(e?.response?.data?.error || e?.response?.data?.telemetrySync?.error || 'Save failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resyncTelemetry = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post('/acs/telemetry-refresh/sync');
+      setTelemetry(r.data);
+      flash(
+        r.data?.ok === false
+          ? r.data.error || 'GenieACS rejected the telemetry preset'
+          : r.data?.status === 'installed'
+            ? 'Telemetry refresh is installed on GenieACS.'
+            : 'Telemetry refresh was removed from GenieACS.'
+      );
+    } catch (e: any) {
+      const message = e?.response?.data?.error || 'Re-sync failed';
+      setTelemetry((prev: any) => ({ ...(prev || {}), status: 'unavailable', error: message, ok: false }));
+      flash(message);
     } finally {
       setBusy(false);
     }
@@ -435,10 +478,48 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
             <input className="input font-mono text-sm" value={cfg.cwmpUrl || ''} onChange={(e) => setC({ cwmpUrl: e.target.value })} placeholder="http://your-genieacs:7547/" />
           </FormField>
         </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/80 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-slate-800">Automatic telemetry refresh</div>
+            <TelemetryRefreshBadge status={telemetry?.status} />
+          </div>
+          <p className="text-sm text-slate-500">
+            On the ONU&apos;s own inform, GenieACS re-reads optical power, device info, WAN/PPPoE, Wi-Fi, and LAN hosts only when the cached copy is older than the interval. A 5-minute inform does not start a connection request or walk the whole tree. A CPE is not asked for another vendor&apos;s optical object.
+          </p>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={!!cfg.telemetryRefreshEnabled}
+              onChange={(e) => setC({ telemetryRefreshEnabled: e.target.checked })}
+            />
+            Refresh telemetry during periodic and boot informs
+          </label>
+          <FormField label="Refresh interval (hours)" hint="Default 12. Allowed range is 1 to 168. Saving installs or removes the GenieACS provision and presets.">
+            <input
+              className="input text-sm w-32"
+              type="number"
+              min={1}
+              max={168}
+              value={cfg.telemetryRefreshHours ?? 12}
+              onChange={(e) => setC({ telemetryRefreshHours: e.target.value })}
+            />
+          </FormField>
+          {telemetry?.error && telemetry.status !== 'installed' && (
+            <p className="text-sm text-rose-600">{telemetry.error}</p>
+          )}
+          {telemetry?.tagging === 'started' && (
+            <p className="text-xs text-slate-500">
+              CPE data-model tags update in the background. A new ONU is picked up on the next pass, about every 15 minutes.
+            </p>
+          )}
+        </div>
         <div className="flex flex-wrap gap-2 justify-end">
           <Link to="/cpe-tr069" className="btn-secondary text-sm">
             Open CPE manager
           </Link>
+          <button type="button" className="btn-secondary" disabled={busy || !cfg.enabled} onClick={resyncTelemetry}>
+            Re-sync telemetry
+          </button>
           <button type="button" className="btn-secondary" disabled={busy} onClick={test}>
             Test connection
           </button>
@@ -449,6 +530,28 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
       </div>
     </SettingsSection>
   );
+}
+
+function TelemetryRefreshBadge({ status }: { status?: string }) {
+  const label =
+    status === 'installed'
+      ? 'Installed'
+      : status === 'out_of_date'
+        ? 'Out of date'
+        : status === 'not_installed'
+          ? 'Not installed'
+          : status === 'unavailable'
+            ? 'Unavailable'
+            : 'Checking';
+  const tone =
+    status === 'installed'
+      ? 'bg-emerald-100 text-emerald-700 ring-emerald-200/60'
+      : status === 'out_of_date'
+        ? 'bg-amber-100 text-amber-800 ring-amber-200/60'
+        : status === 'unavailable'
+          ? 'bg-rose-100 text-rose-700 ring-rose-200/60'
+          : 'bg-slate-100 text-slate-600 ring-slate-200/60';
+  return <span className={`badge ring-1 ${tone}`}>{label}</span>;
 }
 
 /**

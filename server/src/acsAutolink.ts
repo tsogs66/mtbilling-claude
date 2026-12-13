@@ -214,6 +214,15 @@ export async function runAcsAutolink(opts?: {
     throw new Error(e instanceof Error ? e.message : 'list devices failed');
   }
 
+  if (cfg.telemetryRefreshEnabled && !opts?.dryRun) {
+    try {
+      const { ensureTelemetryModelTags } = await import('./acsTelemetryRefresh.js');
+      await ensureTelemetryModelTags(devices);
+    } catch (e: unknown) {
+      result.errors.push(`telemetry tags: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
   const macToUsername = await buildCallerIdMapFromMikrotik();
 
   const linkedSubs = subs.filter((s) => s.acs_device_id);
