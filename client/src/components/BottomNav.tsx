@@ -12,6 +12,26 @@ import {
 } from '../navConfig';
 import { registerMoreMenuControl } from '../lib/nativeShell';
 
+function tabDestination(tab: BottomTab, canAccess: (permission: string) => boolean): string {
+  const permFor = (path: string): string | null => {
+    if (path === tab.to) return tab.permission;
+    for (const section of NAV_SECTIONS) {
+      for (const item of section.items) {
+        if (item.to === path) return item.permission;
+      }
+    }
+    return null;
+  };
+  const seen = new Set<string>();
+  for (const path of [tab.to, ...tab.matchPaths]) {
+    if (!path || path === '/' || seen.has(path)) continue;
+    seen.add(path);
+    const perm = permFor(path);
+    if (perm && canAccess(perm)) return path;
+  }
+  return tab.to;
+}
+
 function canAccessBottomTab(tab: BottomTab, canAccess: (permission: string) => boolean): boolean {
   const paths = new Set(tab.matchPaths);
   paths.add(tab.to);
@@ -139,7 +159,7 @@ export default function BottomNav() {
           return (
             <NavLink
               key={tab.to}
-              to={tab.to}
+              to={tabDestination(tab, canAccess)}
               end={tab.end}
               className={[
                 'theme-bottom-nav-item flex-1 flex flex-col items-center justify-center gap-0.5 py-2 min-h-[52px] max-w-[96px] transition-colors',

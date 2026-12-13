@@ -272,7 +272,10 @@ export function initSchema() {
       plan_name TEXT,
       due_at TEXT,
       payment_status TEXT DEFAULT 'Active',
-      comment TEXT
+      comment TEXT,
+      email TEXT,
+      contact TEXT,
+      pppoe_user_id INTEGER
     );
   `);
 }
@@ -490,6 +493,17 @@ export function migrate() {
   ensureBillingPlans();
   ensureIpoeBillingDefaults();
   ensureNotifySettings();
+
+  // IPoE billing parity: contact fields and a subscriber-record link on lease meta.
+  for (const [col, type] of [
+    ['email', 'TEXT'],
+    ['contact', 'TEXT'],
+    ['pppoe_user_id', 'INTEGER'],
+  ] as [string, string][]) {
+    if (!columnExists('ipoe_lease_meta', col)) {
+      db.exec(`ALTER TABLE ipoe_lease_meta ADD COLUMN ${col} ${type}`);
+    }
+  }
 
   // Gateway configuration columns (added over time).
   const notifyCols: [string, string][] = [

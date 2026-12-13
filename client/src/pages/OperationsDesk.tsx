@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, SearchInput } from '../components/ui';
 import { api, peso } from '../api';
@@ -8,9 +8,7 @@ import { useAuth } from '../context/AuthContext';
 const TABS = [
   ['subscriber', 'Subscriber', 'pppoe'],
   ['aging', 'Aging', 'pppoe'],
-  ['cashier', 'Cashier close', 'sales'],
   ['nap', 'NAP dispatch', 'pppoe'],
-  ['finance', 'Collections', 'sales'],
   ['cgnat', 'CGNAT / sessions', 'pppoe'],
   ['status', 'Area status', 'pppoe'],
   ['policy', 'Dunning & BIR', 'settings'],
@@ -34,8 +32,12 @@ export default function OperationsDesk() {
   // Mirror the API gate: a cashier has no business on the BIR/dunning policy
   // tab, and a technician has none on the drawer. Hiding beats a 403 toast.
   const tabs = TABS.filter(([, , perm]) => canAccess(perm));
-  const requested = (params.get('tab') as Tab) || 'subscriber';
-  const tab = tabs.some(([id]) => id === requested) ? requested : (tabs[0]?.[0] ?? 'subscriber');
+  const requested = params.get('tab') || 'subscriber';
+  if (requested === 'cashier') {
+    return <Navigate to="/pay-portal?tab=cashier" replace />;
+  }
+  const legacyCollections = requested === 'finance';
+  const tab = tabs.some(([id]) => id === requested) ? (requested as Tab) : (tabs[0]?.[0] ?? 'subscriber');
   const subscriberId = Number(params.get('subscriber') || 0);
   const setTab = (next: Tab) => {
     const p = new URLSearchParams(params);
@@ -47,25 +49,25 @@ export default function OperationsDesk() {
     <Layout title="Operations desk">
       <p className="text-sm text-slate-600 mb-3 max-w-3xl">
         One place for the subscriber record, partial payments and official receipts, aging SMS,
-        NAP dispatch, daily collections, CGNAT lookup, and the public area-status page.
+        NAP dispatch, CGNAT lookup, and the public area-status page. Drawer close sits with
+        deposits on Payment Links. Daily collections are on the Sales Report and Finance.
       </p>
       <div className="flex flex-wrap gap-1.5 mb-4">
         {tabs.map(([id, label]) => (
           <button
             key={id}
             type="button"
-            className={`px-3 py-1.5 rounded-full text-xs font-medium border ${tab === id ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-600 border-slate-200'}`}
+            className={`px-3 py-1.5 rounded-full text-xs font-medium border ${!legacyCollections && tab === id ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-600 border-slate-200'}`}
             onClick={() => setTab(id)}
           >
             {label}
           </button>
         ))}
       </div>
-      {tab === 'subscriber' && <SubscriberTab initialId={subscriberId} />}
+      {legacyCollections && <CollectionsPointer />}
+      {!legacyCollections && tab === 'subscriber' && <SubscriberTab initialId={subscriberId} />}
       {tab === 'aging' && <AgingTab />}
-      {tab === 'cashier' && <CashierTab />}
       {tab === 'nap' && <NapTab />}
-      {tab === 'finance' && <FinanceTab />}
       {tab === 'cgnat' && <CgnatTab />}
       {tab === 'status' && <StatusAdminTab />}
       {tab === 'policy' && <PolicyTab />}
@@ -368,63 +370,19 @@ function AgingTab() {
   );
 }
 
-function CashierTab() {
-  const [data, setData] = useState<any>(null);
-  const [note, setNote] = useState('');
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const load = () =>
-    api
-      .get('/isp/cashier-close')
-      .then((r) => setData(r.data))
-      .catch((e) => setErr(apiError(e, 'Could not load today\'s tickets.')));
-  useEffect(() => { void load(); }, []);
-  const total = (data?.payments || []).reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0);
-  const close = async () => {
-    if (!window.confirm('Close your drawer for today? This snapshots your totals.')) return;
-    setBusy(true);
-    setErr('');
-    try {
-      await api.post('/isp/cashier-close', { note });
-      setNote('');
-      await load();
-    } catch (e: unknown) {
-      setErr(apiError(e, 'Drawer close failed.'));
-    } finally {
-      setBusy(false);
-    }
-  };
+function CollectionsPointer() {
   return (
     <Card className="p-4 space-y-3">
-      <h2 className="font-semibold">Today&apos;s tickets</h2>
-      <Flash message={err} type="error" onDismiss={() => setErr('')} />
-      {(data?.payments || []).length === 0 && <p className="text-sm text-slate-500">No tickets yet today.</p>}
-      <ul className="text-sm">
-        {(data?.payments || []).map((p: any) => (
-          <li key={p.id} className="flex justify-between py-1">
-            <span>{p.or_number} · {p.customer_name} · {p.method} · {p.cashier_username}</span>
-            <span>{peso(p.amount)}</span>
-          </li>
-        ))}
-      </ul>
-      {(data?.payments || []).length > 0 && (
-        <p className="text-sm font-medium flex justify-between border-t pt-2">
-          <span>Total</span>
-          <span>{peso(total)}</span>
-        </p>
-      )}
-      <FormField label="Close note">
-        <input className="input" value={note} onChange={(e) => setNote(e.target.value)} />
-      </FormField>
-      <button type="button" className="btn-primary text-sm" disabled={busy} onClick={() => void close()}>
-        {busy ? 'Closing…' : 'Close my drawer'}
-      </button>
-      <h3 className="text-sm font-medium pt-2">Recent closes</h3>
-      <ul className="text-xs text-slate-600">
-        {(data?.closes || []).map((c: any) => (
-          <li key={c.id}>{c.business_date} {c.cashier_username}: cash {peso(c.cash_total)} · e-wallet {peso(c.gcash_total)} · other {peso(c.other_total)}</li>
-        ))}
-      </ul>
+      <h2 className="font-semibold">Collections live in Finance</h2>
+      <p className="text-sm text-slate-600">
+        This desk no longer duplicates the collections views. Daily totals are on the Sales Report,
+        recurring revenue is in Finance, and the cashier drawer closes on Payment Links next to deposits and settlement.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Link className="btn-secondary text-sm" to="/sales">Sales Report</Link>
+        <Link className="btn-secondary text-sm" to="/finance">Finance & MRR</Link>
+        <Link className="btn-secondary text-sm" to="/pay-portal?tab=cashier">Cashier close</Link>
+      </div>
     </Card>
   );
 }
@@ -500,38 +458,6 @@ function NapTab() {
       </button>
       {msg && <p className="text-xs text-emerald-700">{msg}</p>}
     </Card>
-  );
-}
-
-function FinanceTab() {
-  const [data, setData] = useState<any>(null);
-  const [err, setErr] = useState('');
-  useEffect(() => {
-    api
-      .get('/isp/finance')
-      .then((r) => setData(r.data))
-      .catch((e) => setErr(apiError(e, 'Could not load collections.')));
-  }, []);
-  if (err) return <Flash message={err} type="error" onDismiss={() => setErr('')} />;
-  if (!data) return <Card className="p-4 text-sm text-slate-500">Loading collections…</Card>;
-  return (
-    <div className="grid md:grid-cols-3 gap-3">
-      <Card className="p-4">
-        <h2 className="font-semibold mb-2">By cashier today</h2>
-        {(data.byCashier || []).length === 0 && <p className="text-sm text-slate-500">Nothing collected yet.</p>}
-        {(data.byCashier || []).map((r: any) => <p key={r.cashier} className="text-sm">{r.cashier}: {peso(r.total)} ({r.tickets})</p>)}
-      </Card>
-      <Card className="p-4">
-        <h2 className="font-semibold mb-2">By area today</h2>
-        {(data.byArea || []).length === 0 && <p className="text-sm text-slate-500">Nothing collected yet.</p>}
-        {(data.byArea || []).map((r: any) => <p key={r.area} className="text-sm">{r.area}: {peso(r.total)}</p>)}
-      </Card>
-      <Card className="p-4">
-        <h2 className="font-semibold mb-2">This month</h2>
-        <p className="text-sm">New installs completed: {data.churn?.newInstallsThisMonth ?? 0}</p>
-        <p className="text-sm">Lapsed (due this month, not active): {data.churn?.lapsedThisMonth ?? 0}</p>
-      </Card>
-    </div>
   );
 }
 

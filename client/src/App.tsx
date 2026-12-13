@@ -29,8 +29,6 @@ import AiScripting from './pages/AiScripting';
 import TerminalPage from './pages/Terminal';
 import SubscriberPay from './pages/SubscriberPay';
 import PayPortal from './pages/PayPortal';
-import UsageStats from './pages/UsageStats';
-import FairUseAlerts from './pages/FairUseAlerts';
 import TechTools from './pages/TechTools';
 import JobOrders from './pages/JobOrders';
 import Invoices from './pages/Invoices';
@@ -38,7 +36,6 @@ import Finance from './pages/Finance';
 import ClientPortal from './pages/ClientPortal';
 import PortalAdmin from './pages/PortalAdmin';
 import MerchantPortal from './pages/MerchantPortal';
-import RogueMacs from './pages/RogueMacs';
 import Twingate from './pages/Twingate';
 import Noc from './pages/Noc';
 import CpeTr069 from './pages/CpeTr069';
@@ -141,12 +138,12 @@ export default function App() {
                 <Route path="/invoices" element={<Invoices />} />
                 <Route path="/finance" element={<Finance />} />
                 <Route path="/job-orders" element={<JobOrders />} />
-                <Route path="/rogue-macs" element={<RogueMacs />} />
+                <Route path="/rogue-macs" element={<Navigate to="/ipoe?tab=rogue" replace />} />
                 <Route path="/noc" element={<Noc />} />
                 <Route path="/pay-portal" element={<PayPortal />} />
                 <Route path="/subscriber-portal" element={<PortalAdmin />} />
-                <Route path="/usage" element={<UsageStats />} />
-                <Route path="/fair-use" element={<FairUseAlerts />} />
+                <Route path="/usage" element={<Navigate to="/pppoe?tab=usage" replace />} />
+                <Route path="/fair-use" element={<Navigate to="/pppoe?tab=fair-use" replace />} />
                 <Route path="/routers" element={<Navigate to="/network?tab=routers" replace />} />
                 <Route path="/inventory" element={<Inventory />} />
                 <Route path="/hotspot" element={<Hotspot />} />

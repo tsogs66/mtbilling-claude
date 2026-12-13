@@ -6,7 +6,7 @@ import { Router, type Request, type Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db } from './db.js';
-import { finalizeJobOrder } from './ispDesk.js';
+import { applyMaterialStockDelta, finalizeJobOrder, normalizeMaterialsJson } from './ispDesk.js';
 import { fetchDhcpLeases, removeHotspotActive, type RouterConn } from './mikrotik.js';
 import {
   listOutageServiceCatalog,
@@ -585,12 +585,21 @@ ispOpsRouter.get('/job-orders', (req, res) => {
 
 ispOpsRouter.post('/job-orders', (req, res) => {
   const b = req.body || {};
+  let materialsJson: string | null = null;
+  try {
+    materialsJson = normalizeMaterialsJson(b.materials_json);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : 'materials-json-invalid';
+    return res.status(400).json({ error: msg });
+  }
   const number = nextNumber('JO', 'job_orders', 'number');
+  const status = b.status || 'open';
   const info = db
     .prepare(
       `INSERT INTO job_orders
-       (number, pppoe_user_id, customer_name, contact, address, lat, lng, type, status, priority, assigned_to, description, notes, scheduled_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (number, pppoe_user_id, customer_name, contact, address, lat, lng, type, status, priority, assigned_to, description, notes, scheduled_at,
+        due_at, onu_serial, photo_note, materials_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       number,
@@ -601,14 +610,25 @@ ispOpsRouter.post('/job-orders', (req, res) => {
       b.lat ?? null,
       b.lng ?? null,
       b.type || 'repair',
-      b.status || 'open',
+      status,
       b.priority || 'normal',
       b.assigned_to || null,
       b.description || null,
       b.notes || null,
-      b.scheduled_at || null
+      b.scheduled_at || null,
+      b.due_at || null,
+      b.onu_serial || null,
+      b.photo_note || null,
+      materialsJson
     );
-  res.status(201).json(db.prepare('SELECT * FROM job_orders WHERE id = ?').get(info.lastInsertRowid));
+  const id = Number(info.lastInsertRowid);
+  try {
+    finalizeJobOrder(id, 'open');
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : 'job-finalize-failed';
+    return res.status(400).json({ error: msg });
+  }
+  res.status(201).json(db.prepare('SELECT * FROM job_orders WHERE id = ?').get(id));
 });
 
 ispOpsRouter.put('/job-orders/:id', (req, res) => {
@@ -616,15 +636,16 @@ ispOpsRouter.put('/job-orders/:id', (req, res) => {
   const ex = db.prepare('SELECT * FROM job_orders WHERE id = ?').get(id) as any;
   if (!ex) return res.status(404).json({ error: 'not found' });
   const b = req.body || {};
-if (b.materials_json != null && String(b.materials_json).trim()) {
+  let materialsJson = ex.materials_json as string | null;
+  if (b.materials_json !== undefined) {
     try {
-      const parsed = JSON.parse(String(b.materials_json));
-      if (!Array.isArray(parsed)) return res.status(400).json({ error: 'materials-json-invalid' });
-    } catch {
-      return res.status(400).json({ error: 'materials-json-invalid' });
+      materialsJson = normalizeMaterialsJson(b.materials_json);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'materials-json-invalid';
+      return res.status(400).json({ error: msg });
     }
   }
-    const status = b.status !== undefined ? b.status : ex.status;
+  const status = b.status !== undefined ? b.status : ex.status;
   const type = b.type !== undefined ? b.type : ex.type;
   const completed_at =
     status === 'completed' ? b.completed_at || ex.completed_at || new Date().toISOString() : status !== 'completed' ? null : ex.completed_at;
@@ -654,11 +675,17 @@ if (b.materials_json != null && String(b.materials_json).trim()) {
     b.due_at !== undefined ? b.due_at || null : ex.due_at,
     b.onu_serial !== undefined ? b.onu_serial || null : ex.onu_serial,
     b.photo_note !== undefined ? b.photo_note || null : ex.photo_note,
-    b.materials_json !== undefined ? b.materials_json || null : ex.materials_json,
+    materialsJson,
     id
   );
   try {
+    const wasApplied = !!ex.stock_applied;
     finalizeJobOrder(id, String(ex.status || ''));
+    // Stock already taken: later edits adjust by the difference so a qty change
+    // does not deduct the whole list a second time.
+    if (wasCompleted && wasApplied && String(status) === 'completed' && String(ex.materials_json || '') !== String(materialsJson || '')) {
+      applyMaterialStockDelta(ex.materials_json, materialsJson);
+    }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : 'job-finalize-failed';
     return res.status(400).json({ error: msg });

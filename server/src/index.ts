@@ -3705,6 +3705,193 @@ function formatSpeedMbps(down: number, up: number): string {
   return `${d}↓ / ${u}↑ Mbps`;
 }
 
+function csvEscape(v: unknown): string {
+  const s = v == null ? '' : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function pickRow(row: Record<string, unknown>, ...keys: string[]): string | null {
+  const map = new Map(Object.entries(row).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const key of keys) {
+    const v = map.get(key.toLowerCase());
+    if (v == null) continue;
+    const s = String(v).trim();
+    if (s) return s;
+  }
+  return null;
+}
+
+/** Calendar day for an IPoE due string (ISO or a locale datetime from the lease form). */
+function dueDayFromIpoe(due: string | null | undefined): string | null {
+  const raw = String(due || '').trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const t = Date.parse(raw);
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function statusFromIpoePayment(payment: string | null | undefined): string {
+  const p = String(payment || '').toLowerCase();
+  if (/non.?pay/.test(p)) return 'non-payment';
+  if (/expir/.test(p)) return 'expired';
+  if (/overdue/.test(p)) return 'overdue';
+  if (/disabled|blocked/.test(p)) return 'disabled';
+  return 'Active';
+}
+
+function upsertIpoeLeaseMeta(mac: string, b: Record<string, any>) {
+  db.prepare(
+    `INSERT INTO ipoe_lease_meta (mac, name, plan_name, due_at, payment_status, comment, email, contact)
+     VALUES (@mac, @name, @plan_name, @due_at, @payment_status, @comment, @email, @contact)
+     ON CONFLICT(mac) DO UPDATE SET
+       name=COALESCE(@name, name),
+       plan_name=COALESCE(@plan_name, plan_name),
+       due_at=COALESCE(@due_at, due_at),
+       payment_status=COALESCE(@payment_status, payment_status),
+       comment=COALESCE(@comment, comment),
+       email=COALESCE(@email, email),
+       contact=COALESCE(@contact, contact)`
+  ).run({
+    mac,
+    name: b.name ?? null,
+    plan_name: b.plan ?? b.plan_name ?? null,
+    due_at: b.due ?? b.due_at ?? null,
+    payment_status: b.payment ?? b.payment_status ?? null,
+    comment: b.comment ?? null,
+    email: b.email ?? null,
+    contact: b.contact ?? null,
+  });
+}
+
+function leaseSubscriberIndex() {
+  const rows = db.prepare('SELECT id, cpe_mac FROM pppoe_users').all() as { id: number; cpe_mac: string | null }[];
+  const ids = new Set<number>();
+  const byMac = new Map<string, number>();
+  for (const row of rows) {
+    ids.add(row.id);
+    const mac = normalizeMac(row.cpe_mac || '');
+    if (mac && !byMac.has(mac)) byMac.set(mac, row.id);
+  }
+  return { ids, byMac };
+}
+
+function subscriberIdForLease(
+  mac: string,
+  meta: { pppoe_user_id?: number | null } | undefined,
+  index: { ids: Set<number>; byMac: Map<string, number> }
+): number | null {
+  const linked = Number(meta?.pppoe_user_id || 0);
+  if (linked && index.ids.has(linked)) return linked;
+  return index.byMac.get(mac) || null;
+}
+
+/**
+ * Billing record behind an IPoE lease. Reuses a subscriber already tied to the
+ * MAC. Creates an IPoE-only row (no PPP secret) when the lease has no record yet.
+ */
+function ensureIpoeSubscriber(mac: string, routerId?: number | null) {
+  const norm = normalizeMac(mac);
+  if (!norm || norm.replace(/:/g, '').length < 12) {
+    throw new Error('A valid MAC address is required');
+  }
+  const meta = db.prepare('SELECT * FROM ipoe_lease_meta WHERE mac = ?').get(norm) as any;
+  let user: any = null;
+  if (meta?.pppoe_user_id) {
+    user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(Number(meta.pppoe_user_id));
+  }
+  if (!user) {
+    const candidates = db
+      .prepare(`SELECT * FROM pppoe_users WHERE cpe_mac IS NOT NULL AND trim(cpe_mac) != ''`)
+      .all() as any[];
+    user = candidates.find((u) => normalizeMac(u.cpe_mac) === norm) || null;
+  }
+  const planName = meta?.plan_name || null;
+  const plan = planName
+    ? (db.prepare('SELECT price FROM ipoe_plans WHERE name = ?').get(planName) as { price: number } | undefined)
+    : undefined;
+  const due = dueDayFromIpoe(meta?.due_at);
+  const status = statusFromIpoePayment(meta?.payment_status);
+  const name = meta?.name || `IPoE ${norm}`;
+  const email = meta?.email || null;
+  const contact = meta?.contact || null;
+
+  if (!user) {
+    const username = `ipoe-${norm.replace(/:/g, '').toLowerCase()}`;
+    user = db.prepare('SELECT * FROM pppoe_users WHERE username = ?').get(username) as any;
+    if (!user) {
+      const account = generateAccountNumber();
+      const info = db
+        .prepare(
+          `INSERT INTO pppoe_users
+            (username, password, customer_name, account_number, profile, status, subscription_due, price,
+             router_id, service, contact, email, cpe_mac, online)
+           VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, 'ipoe', ?, ?, ?, 0)`
+        )
+        .run(
+          username,
+          name,
+          account,
+          planName || 'ipoe',
+          status,
+          due,
+          plan?.price ?? 0,
+          routerId || null,
+          contact,
+          email,
+          norm
+        );
+      user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(info.lastInsertRowid);
+    }
+  } else if (String(user.service || '') === 'ipoe') {
+    db.prepare(
+      `UPDATE pppoe_users SET
+         customer_name = COALESCE(?, customer_name),
+         profile = COALESCE(?, profile),
+         status = ?,
+         subscription_due = COALESCE(?, subscription_due),
+         price = CASE WHEN ? IS NULL THEN price ELSE ? END,
+         contact = COALESCE(?, contact),
+         email = COALESCE(?, email),
+         cpe_mac = ?
+       WHERE id = ?`
+    ).run(
+      meta?.name || null,
+      planName,
+      status,
+      due,
+      plan ? plan.price : null,
+      plan ? plan.price : null,
+      contact,
+      email,
+      norm,
+      user.id
+    );
+    user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(user.id);
+  }
+
+  db.prepare(
+    `INSERT INTO ipoe_lease_meta (mac, name, plan_name, due_at, payment_status, comment, email, contact, pppoe_user_id)
+     VALUES (@mac, @name, @plan_name, @due_at, @payment_status, @comment, @email, @contact, @pppoe_user_id)
+     ON CONFLICT(mac) DO UPDATE SET pppoe_user_id = @pppoe_user_id`
+  ).run({
+    mac: norm,
+    name: meta?.name || name,
+    plan_name: meta?.plan_name || null,
+    due_at: meta?.due_at || null,
+    payment_status: meta?.payment_status || 'Active',
+    comment: meta?.comment || null,
+    email,
+    contact,
+    pppoe_user_id: user.id,
+  });
+  return user;
+}
+
 type IpoeBillingCandidate = {
   mac: string;
   name: string;
@@ -3894,6 +4081,7 @@ app.get('/api/ipoe/leases', async (req, res) => {
     const metaByMac = new Map(metaRows.map((m) => [normalizeMac(m.mac), m]));
     const planByName = new Map(plans.map((p) => [p.name, p]));
     const profileByName = new Map(profiles.map((p) => [p.name, p]));
+    const subscribers = leaseSubscriberIndex();
 
     const mapped = leases.map((l) => {
       const mac = normalizeMac(l.macAddress || l.activeMac);
@@ -3925,6 +4113,9 @@ app.get('/api/ipoe/leases', async (req, res) => {
         lastSeen: l.lastSeen || '—',
         blocked: l.blocked,
         comment: l.comment || meta?.comment || '',
+        email: meta?.email || '',
+        contact: meta?.contact || '',
+        subscriberId: subscriberIdForLease(mac, meta, subscribers),
       };
     });
 
@@ -3970,23 +4161,7 @@ app.put('/api/ipoe/leases/:mac', async (req, res) => {
     : false;
   const wasRestricted = /non.?pay|disabled|blocked/i.test(prevPayment);
 
-  db.prepare(
-    `INSERT INTO ipoe_lease_meta (mac, name, plan_name, due_at, payment_status, comment)
-     VALUES (@mac, @name, @plan_name, @due_at, @payment_status, @comment)
-     ON CONFLICT(mac) DO UPDATE SET
-       name=COALESCE(@name, name),
-       plan_name=COALESCE(@plan_name, plan_name),
-       due_at=COALESCE(@due_at, due_at),
-       payment_status=COALESCE(@payment_status, payment_status),
-       comment=COALESCE(@comment, comment)`
-  ).run({
-    mac,
-    name: b.name ?? null,
-    plan_name: b.plan ?? b.plan_name ?? null,
-    due_at: b.due ?? b.due_at ?? null,
-    payment_status: b.payment ?? b.payment_status ?? null,
-    comment: b.comment ?? null,
-  });
+  upsertIpoeLeaseMeta(mac, b);
 
   let sessionRefresh: { bounced: boolean; waitMs: number; error?: string } | null = null;
   const router = getRouterById(routerId);
@@ -4017,6 +4192,159 @@ app.put('/api/ipoe/leases/:mac', async (req, res) => {
     }
   }
   res.json({ ok: true, mac, sessionRefresh });
+});
+
+app.get('/api/ipoe/leases/export.csv', async (req, res) => {
+  const routerId = req.query.routerId ? Number(req.query.routerId) : null;
+  const metaRows = db.prepare('SELECT * FROM ipoe_lease_meta').all() as any[];
+  const metaByMac = new Map(metaRows.map((m) => [normalizeMac(m.mac), m]));
+  const subscribers = leaseSubscriberIndex();
+  const seen = new Set<string>();
+  const rows: Record<string, string>[] = [];
+
+  const push = (mac: string, extra: { address?: string; host?: string }) => {
+    const norm = normalizeMac(mac);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    const meta = metaByMac.get(norm);
+    rows.push({
+      mac: norm,
+      name: meta?.name || extra.host || '',
+      plan: meta?.plan_name || '',
+      due: meta?.due_at || '',
+      payment: meta?.payment_status || '',
+      email: meta?.email || '',
+      contact: meta?.contact || '',
+      address: extra.address || '',
+      host: extra.host || '',
+      comment: meta?.comment || '',
+      subscriber_id: String(subscriberIdForLease(norm, meta, subscribers) || ''),
+    });
+  };
+
+  const router = getRouterById(routerId);
+  if (router?.host && router?.api_user) {
+    try {
+      const leases = await withTimeout(fetchDhcpLeases(router), LIVE_READ_BUDGET_MS, null);
+      if (leases) {
+        for (const l of leases) {
+          push(l.macAddress || l.activeMac || '', {
+            address: l.activeAddress || l.address || '',
+            host: l.hostName || '',
+          });
+        }
+      }
+    } catch {
+      /* Meta rows still export when the router is unreachable. */
+    }
+  }
+  for (const meta of metaRows) push(meta.mac, {});
+
+  const columns = ['mac', 'name', 'plan', 'due', 'payment', 'email', 'contact', 'address', 'host', 'comment', 'subscriber_id'];
+  const lines = [columns.join(',')];
+  for (const row of rows) lines.push(columns.map((c) => csvEscape(row[c])).join(','));
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="ipoe-leases-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.send(lines.join('\r\n'));
+});
+
+app.post('/api/ipoe/leases/import-batch', (req, res) => {
+  const rows: Record<string, any>[] = Array.isArray(req.body?.leases) ? req.body.leases : [];
+  if (!rows.length) return res.status(400).json({ error: 'No rows to import' });
+  if (rows.length > 500) return res.status(400).json({ error: 'Import is limited to 500 rows at a time' });
+  const created: string[] = [];
+  const failed: { row: number; mac: string; error: string }[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] || {};
+    const mac = normalizeMac(pickRow(r, 'mac', 'mac_address', 'macaddress') || '');
+    if (!mac || mac.replace(/:/g, '').length < 12) {
+      failed.push({ row: i + 1, mac: String(r.mac || ''), error: 'MAC address is required' });
+      continue;
+    }
+    try {
+      upsertIpoeLeaseMeta(mac, {
+        name: pickRow(r, 'name', 'customer', 'customer_name'),
+        plan: pickRow(r, 'plan', 'plan_name', 'profile'),
+        due: pickRow(r, 'due', 'due_at', 'subscription_due'),
+        payment: pickRow(r, 'payment', 'payment_status', 'status'),
+        comment: pickRow(r, 'comment'),
+        email: pickRow(r, 'email'),
+        contact: pickRow(r, 'contact', 'phone', 'mobile'),
+      });
+      created.push(mac);
+    } catch (e: any) {
+      failed.push({ row: i + 1, mac, error: e?.message || 'Unexpected error' });
+    }
+  }
+  db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+    failed.length ? 'warning' : 'info',
+    'ipoe',
+    `CSV import: ${created.length} leases updated, ${failed.length} failed`
+  );
+  res.json({ updated: created.length, failed });
+});
+
+app.post('/api/ipoe/leases/:mac/ensure-subscriber', (req, res) => {
+  try {
+    const mac = normalizeMac(decodeURIComponent(req.params.mac));
+    const user = ensureIpoeSubscriber(mac, Number(req.body?.routerId) || null);
+    res.json({
+      id: user.id,
+      username: user.username,
+      customer: user.customer_name,
+      account: user.account_number,
+    });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Could not open subscriber record' });
+  }
+});
+
+app.post('/api/ipoe/leases/:mac/payment-link', async (req, res) => {
+  try {
+    const mac = normalizeMac(decodeURIComponent(req.params.mac));
+    const user = ensureIpoeSubscriber(mac, Number(req.body?.routerId) || null);
+    const withinDays = Math.max(0, Math.floor(Number(req.body?.withinDays) || 10));
+    if (!isPayLinkResendEligible(user, withinDays)) {
+      return res.status(400).json({
+        error: `Pay links can only be sent for expired leases or those due within ${withinDays} days.`,
+        daysUntilDue: daysUntilSubscriptionDue(user.subscription_due),
+        subscriptionDue: user.subscription_due || null,
+        subscriberId: user.id,
+      });
+    }
+    const baseUrl = req.body?.baseUrl || req.body?.fallbackOrigin || undefined;
+    const link = resendPaymentLink({ pppoeUserId: user.id, months: Number(req.body?.months) || 1, baseUrl });
+    const channelsRaw = req.body?.channels ?? req.body?.channel;
+    const channels: ('email' | 'sms')[] = [];
+    if (channelsRaw === 'email' || channelsRaw === 'sms') channels.push(channelsRaw);
+    else if (Array.isArray(channelsRaw)) {
+      for (const c of channelsRaw) {
+        if (c === 'email' || c === 'sms') channels.push(c);
+      }
+    }
+    let notified: string[] = [];
+    if (channels.length) {
+      const url = link.url?.startsWith('http')
+        ? link.url
+        : link.baseUrl
+          ? `${String(link.baseUrl).replace(/\/$/, '')}${link.path}`
+          : link.path;
+      const due = user.subscription_due || 'soon';
+      const subject = 'Payment link for your internet plan';
+      const msg = `Hi ${user.customer_name || user.username}, please renew your ${user.profile || 'plan'} (due ${due}). Pay online: ${url}`;
+      notified = await notifyClientChannels(user, channels, subject, msg, 'pay_link_resend');
+    }
+    res.json({
+      ...link,
+      notified,
+      subscriberId: user.id,
+      daysUntilDue: daysUntilSubscriptionDue(user.subscription_due),
+      username: user.username,
+      customer: user.customer_name,
+    });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Could not create link' });
+  }
 });
 
 app.post('/api/ipoe/leases/:mac/toggle-block', async (req, res) => {

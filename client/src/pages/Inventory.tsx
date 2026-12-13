@@ -7,6 +7,8 @@ import { api, peso } from '../api';
 export default function Inventory() {
   const [items, setItems] = useState<any[]>([]);
   const [edit, setEdit] = useState<any>(null);
+  const [pendingDelete, setPendingDelete] = useState<any>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const load = () => api.get('/inventory').then((r) => setItems(r.data));
   useEffect(() => {
@@ -16,9 +18,16 @@ export default function Inventory() {
   const totalValue = items.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
   const lowStock = items.filter((i) => i.status !== 'In Stock').length;
 
-  const del = async (id: number) => {
-    await api.delete(`/inventory/${id}`);
-    load();
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleteBusy(true);
+    try {
+      await api.delete(`/inventory/${pendingDelete.id}`);
+      setPendingDelete(null);
+      load();
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   return (
@@ -51,13 +60,35 @@ export default function Inventory() {
               <StatusBadge status={i.status} />,
               <div className="flex items-center justify-end gap-1">
                 <IconAction icon={Pencil} title="Edit" tone="sky" onClick={() => setEdit({ ...i, unit_price: i.unitPrice })} />
-                <IconAction icon={Trash2} title="Delete" tone="rose" onClick={() => del(i.id)} />
+                <IconAction icon={Trash2} title="Delete" tone="rose" onClick={() => setPendingDelete(i)} />
               </div>,
             ],
           }))}
           emptyMessage="No items yet."
         />
       </Card>
+
+      {pendingDelete && (
+        <Modal
+          title="Delete stock item"
+          subtitle={pendingDelete.sku || undefined}
+          onClose={() => !deleteBusy && setPendingDelete(null)}
+          footer={
+            <ModalFooter
+              onCancel={() => setPendingDelete(null)}
+              onConfirm={() => void confirmDelete()}
+              confirmLabel="Delete item"
+              busy={deleteBusy}
+            />
+          }
+        >
+          <p className="text-sm text-slate-600">
+            Delete <span className="font-semibold text-slate-800">{pendingDelete.name}</span>
+            {pendingDelete.quantity != null ? ` (${pendingDelete.quantity} on hand)` : ''}? This removes the stock row.
+            Job orders that already list it keep that history, but it will no longer appear in the materials picker.
+          </p>
+        </Modal>
+      )}
 
       {edit && (
         <ItemModal

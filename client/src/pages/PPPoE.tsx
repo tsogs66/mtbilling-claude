@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Trash2, KeyRound, Eye, EyeOff, MapPin, DownloadCloud, RefreshCw, Link2, ShieldOff, ShieldCheck, Loader2, ClipboardCheck, FileDown, FileUp, Send, Mail, MessageSquare } from 'lucide-react';
+import { Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Trash2, KeyRound, Eye, EyeOff, MapPin, DownloadCloud, RefreshCw, Link2, ShieldOff, ShieldCheck, Loader2, ClipboardCheck, FileDown, FileUp, Send, Mail, MessageSquare, PieChart, ShieldAlert } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
   StatusBadge, TabBar, Toolbar, SearchInput, DataTable, IconAction, Toast,
@@ -15,6 +15,8 @@ import { parseCsvObjects } from '../lib/csv';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import LiveTrafficDetailSheet from '../components/LiveTrafficDetailSheet';
 import { openReceiptForPrint } from '../lib/receiptPrint';
+import UsageStats from './UsageStats';
+import FairUseAlerts from './FairUseAlerts';
 
 /** Server-side progress for a running expiry-protocol run. */
 type RecheckJob = {
@@ -61,7 +63,11 @@ const TABS = [
   { key: 'profiles', label: 'Profiles', icon: Layers },
   { key: 'servers', label: 'Servers', icon: Server },
   { key: 'plans', label: 'Billing Plans', icon: ReceiptText },
+  { key: 'usage', label: 'Usage', icon: PieChart },
+  { key: 'fair-use', label: 'Fair Use', icon: ShieldAlert },
 ];
+
+const PPPOE_TAB_KEYS = TABS.map((t) => t.key);
 
 function userStatusLabel(u: PUser): string {
   const s = String(u.status || '').toLowerCase();
@@ -118,14 +124,26 @@ function isSystemPppName(name: string | null | undefined): boolean {
 const SYSTEM_EXPIRE_PROFILES = ['non-payments', 'default'];
 
 export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; title: string }) {
-  const [tab, setTab] = useState('users');
+  const [urlParams, setUrlParams] = useSearchParams();
+  const [tab, setTabState] = useState(() => {
+    const initial = urlParams.get('tab') || '';
+    return PPPOE_TAB_KEYS.includes(initial) ? initial : 'users';
+  });
+  const setTab = (next: string) => {
+    setTabState(next);
+    setUrlParams((prev) => {
+      const p = new URLSearchParams(prev);
+      if (next === 'users') p.delete('tab');
+      else p.set('tab', next);
+      return p;
+    }, { replace: true });
+  };
   const [currency, setCurrency] = useState('PHP');
   const [users, setUsers] = useState<PUser[]>([]);
   const [profiles, setProfiles] = useState<any[]>([]);
   const [active, setActive] = useState<any[]>([]);
   const [servers, setServers] = useState<any[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
-  const [urlParams] = useSearchParams();
   const urlSearch = urlParams.get('q') || '';
   const [search, setSearch] = useState(urlSearch);
   const [showAdd, setShowAdd] = useState(false);
@@ -610,7 +628,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
     setActive([]);
     setServers([]);
     setProfiles([]);
-    setTab('users');
+    if (tab !== 'usage' && tab !== 'fair-use') setTab('users');
     setSearch(urlSearch);
     setSelected(new Set());
     setTabError('');
@@ -1096,6 +1114,18 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
     <Layout title={title}>
       <Card noPadding interactive className="overflow-hidden">
         <TabBar tabs={TABS} active={tab} onChange={setTab} className="px-2" />
+
+        {tab === 'usage' && (
+          <div className="p-4">
+            <UsageStats embedded />
+          </div>
+        )}
+
+        {tab === 'fair-use' && (
+          <div className="p-4">
+            <FairUseAlerts embedded />
+          </div>
+        )}
 
         {(tab === 'users' || tab === 'offline') && (
           <>

@@ -1,9 +1,9 @@
 import {
   LayoutDashboard, Bot, TerminalSquare, Network, Users, Share2, Map,
   BarChart3, Boxes, Wifi, FileCode2, Globe, Building2, Settings, ShieldCheck,
-  DownloadCloud, ServerCog, ScrollText, KeyRound, Activity, Bell, Link2, PieChart,
-  ShieldAlert, Cloud, Satellite, RadioTower, Cable, ClipboardList, FileText,
-  TrendingUp, ScanSearch, Globe2, UserRoundCog,
+  DownloadCloud, ServerCog, ScrollText, KeyRound, Activity, Bell, Link2,
+  Cloud, Satellite, RadioTower, Cable, ClipboardList, FileText,
+  TrendingUp, Globe2, UserRoundCog, Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -29,8 +29,6 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/ops', label: 'Operations desk', icon: ClipboardList, permission: 'pppoe' },
       { to: '/ipoe', label: 'IPoE Management', icon: Share2, permission: 'ipoe' },
       { to: '/hotspot', label: 'Hotspot', icon: Wifi, permission: 'hotspot' },
-      { to: '/usage', label: 'Usage Stats', icon: PieChart, permission: 'pppoe' },
-      { to: '/fair-use', label: 'Fair Use Alerts', icon: ShieldAlert, permission: 'pppoe' },
     ],
   },
   {
@@ -50,7 +48,6 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/job-orders', label: 'Job Orders', icon: ClipboardList, permission: 'job-orders' },
       { to: '/inventory', label: 'Stock & Inventory', icon: Boxes, permission: 'inventory' },
       { to: '/tech-tools', label: 'Tech Tools', icon: Cable, permission: 'tech-tools' },
-      { to: '/rogue-macs', label: 'Rogue MACs', icon: ScanSearch, permission: 'rogue' },
     ],
   },
   {
@@ -118,7 +115,14 @@ export const BOTTOM_NAV_TABS: BottomTab[] = [
     label: 'Subs',
     icon: Users,
     permission: 'pppoe',
-    matchPaths: ['/pppoe', '/ipoe', '/hotspot', '/usage', '/fair-use', '/ops'],
+    matchPaths: ['/pppoe', '/ipoe', '/hotspot', '/usage', '/fair-use', '/ops', '/rogue-macs'],
+  },
+  {
+    to: '/job-orders',
+    label: 'Field',
+    icon: Wrench,
+    permission: 'job-orders',
+    matchPaths: ['/job-orders', '/inventory', '/tech-tools'],
   },
   {
     to: '/network',
@@ -127,7 +131,7 @@ export const BOTTOM_NAV_TABS: BottomTab[] = [
     permission: 'network',
     matchPaths: [
       '/network', '/map', '/terminal', '/cpe-tr069', '/ai-scripting', '/files',
-      '/super-router', '/routers', '/tech-tools', '/rogue-macs',
+      '/super-router', '/routers',
       '/twingate', '/zerotier', '/cloudflare',
     ],
   },
@@ -138,7 +142,7 @@ export const BOTTOM_NAV_TABS: BottomTab[] = [
     permission: 'sales',
     matchPaths: [
       '/sales', '/invoices', '/finance', '/pay-portal', '/subscriber-portal',
-      '/notifications', '/job-orders', '/inventory',
+      '/notifications',
     ],
   },
 ];
