@@ -426,8 +426,12 @@ export default function CpeTr069() {
     setDetailBusy(true);
     try {
       const loaded = await loadDetail(id, { fresh: false });
-      if (loaded.sparse && loaded.refreshQueued) {
-        flash('Only basic inform data is cached. Asking the CPE for WAN, Wi-Fi, optical, and connected hosts…');
+      if (loaded.refreshQueued) {
+        flash(
+          loaded.sparse
+            ? 'Only basic inform data is cached. Asking the CPE for WAN, Wi-Fi, optical, and connected hosts…'
+            : 'Optical power is not cached yet. Asking the ONU for the PON signal…'
+        );
         void pollFresh(id, detailSignature(loaded));
       }
     } catch (e: any) {

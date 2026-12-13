@@ -11,16 +11,22 @@ import {
   canonicalAcsDeviceId,
   acsDataModel,
   acsDocumentIsSparse,
+  acsNeedsOpticalRefresh,
+  acsOpticalRefreshObjects,
   acsRefreshObjectNames,
+  acsTelemetryRefreshObjects,
   extractAcsTelemetry,
+  fetchAllAcsParameters,
   getAcsDevice,
   initGenieacs,
   opticalRawToDbm,
+  opticalVendor,
   queueSparseAcsRefresh,
   refreshAcsDevice,
   rememberAcsDeviceDocs,
   saveAcsConfig,
   setAcsParameterValues,
+  setAcsWifiCredentials,
 } from './genieacs.js';
 import {
   buildProvisionTags,
@@ -318,6 +324,115 @@ const typoOptical = extractAcsTelemetry({
 });
 assert.equal(typoOptical.optical.rxDbm, -20.1, 'Huawei typo path X_GPonInterafceConfig');
 
+// HG8145X6-10 (V5R022) reports lowercase X_GponInterafceConfig and SupplyVottage.
+const hg8145 = {
+  _id: '00259E-HG8145X6-10-4857544300000001',
+  _deviceId: {
+    _Manufacturer: 'Huawei Technologies Co., Ltd',
+    _OUI: '00259E',
+    _ProductClass: 'HG8145X6-10',
+  },
+  InternetGatewayDevice: {
+    DeviceInfo: {
+      Manufacturer: leaf('Huawei'),
+      ModelName: leaf('HG8145X6-10'),
+      SoftwareVersion: leaf('V5R022C00S319'),
+    },
+    WANDevice: {
+      '1': {
+        X_GponInterafceConfig: {
+          RXPower: leaf('-2145'),
+          TXPower: leaf('248'),
+          TransceiverTemperature: leaf('13056'),
+          SupplyVottage: leaf('33100'),
+          BiasCurrent: leaf('14000'),
+        },
+      },
+    },
+    LANDevice: {
+      '1': {
+        WLANConfiguration: {
+          '1': { SSID: leaf('NET'), Enable: leaf('1'), KeyPassphrase: leaf('') },
+          '5': { SSID: leaf('NET-5G'), Enable: leaf('1'), Channel: leaf('36'), KeyPassphrase: leaf('') },
+        },
+      },
+    },
+  },
+};
+const hgTelemetry = extractAcsTelemetry(hg8145);
+assert.equal(opticalVendor(hg8145), 'huawei');
+assert.equal(hgTelemetry.optical.rxDbm, -21.45, 'HG8145X6 RX 0.01 dBm on lowercase X_GponInterafceConfig');
+assert.equal(hgTelemetry.optical.txDbm, 2.48, 'HG8145X6 TX 0.01 dBm');
+assert.equal(hgTelemetry.optical.temperature, '51 °C', 'X_GponInterafceConfig temperature is 1/256 °C');
+assert.equal(hgTelemetry.optical.voltage, '3.31 V', 'SupplyVottage 100 µV');
+assert.equal(hgTelemetry.optical.biasCurrent, '14 mA');
+assert.ok(hgTelemetry.optical.rxPath?.includes('X_GponInterafceConfig.RXPower'));
+assert.equal(
+  hgTelemetry.wifi.find((w) => w.instance === '1')?.passwordPath,
+  'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase',
+  'direct KeyPassphrase on WLANConfiguration.1'
+);
+assert.equal(
+  hgTelemetry.wifi.find((w) => w.instance === '5')?.passwordPath,
+  'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.KeyPassphrase',
+  'direct KeyPassphrase on WLANConfiguration.5'
+);
+assert.equal(hgTelemetry.wifi.find((w) => w.instance === '1')?.passwordWriteOnly, true);
+const cased = readAcsParam(hg8145, 'InternetGatewayDevice.WANDevice.1.X_GPonInterafceConfig.RXPower');
+assert.equal(cased?.value, '-2145', 'optical lookup is case-insensitive');
+assert.ok(cased?.path.includes('X_GponInterafceConfig'), cased?.path);
+assert.equal(
+  readAcsParam(hg8145, 'InternetGatewayDevice.WANDevice.1.X_GPonInterafceConfig.SupplyVottage')?.value,
+  '33100'
+);
+const hgFlat = flattenAcsParameters(hg8145);
+assert.equal(
+  pickFirstParam(hgFlat, ['InternetGatewayDevice.WANDevice.1.X_GPonInterafceConfig.RXPower'])?.value,
+  '-2145',
+  'pickFirstParam ignores optical path casing'
+);
+
+const plainCelsius = extractAcsTelemetry({
+  InternetGatewayDevice: {
+    WANDevice: { '1': { X_GponInterafceConfig: { TransceiverTemperature: leaf('51'), SupplyVottage: leaf('3310') } } },
+  },
+});
+assert.equal(plainCelsius.optical.temperature, '51 °C', 'plain Celsius on the typo object stays Celsius');
+assert.equal(plainCelsius.optical.voltage, '3.31 V', 'SupplyVottage in millivolts');
+
+const ctTemp = extractAcsTelemetry({
+  InternetGatewayDevice: {
+    WANDevice: { '1': { 'X_CT-COM_GponInterfaceConfig': { TransceiverTemperature: leaf('11776'), RXPower: leaf('-1750') } } },
+  },
+});
+assert.equal(ctTemp.optical.rxDbm, -17.5, 'CT-COM RX 0.01 dBm');
+assert.equal(ctTemp.optical.temperature, '11.78 °C', 'CT-COM temperature stays milli-celsius');
+
+const hwTemp = extractAcsTelemetry({
+  InternetGatewayDevice: {
+    WANDevice: { '1': { X_HW_GponInterfaceConfig: { TransceiverTemperature: leaf('11776') } } },
+  },
+});
+assert.equal(hwTemp.optical.temperature, '11.78 °C', 'X_HW temperature scale is unchanged');
+
+const cmcc = extractAcsTelemetry({
+  InternetGatewayDevice: {
+    WANDevice: { '1': { 'X_CMCC_EponInterfaceConfig': { RXPower: leaf('-20.5'), TXPower: leaf('2.2') } } },
+  },
+});
+assert.equal(cmcc.optical.rxDbm, -20.5, 'CMCC EPON string dBm');
+assert.equal(cmcc.optical.txDbm, 2.2);
+
+assert.equal(opticalVendor({ InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('VSOL') } } }), 'vsol');
+assert.ok(
+  acsOpticalRefreshObjects({
+    InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('VSOL') } },
+  }).includes('InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.'),
+  'VSOL refresh includes the CT-COM GPON object'
+);
+assert.equal(opticalVendor({ InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('FiberHome') } } }), 'fiberhome');
+assert.equal(opticalVendor({ InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('ZTE') } } }), 'zte');
+
 const zte = extractAcsTelemetry({
   InternetGatewayDevice: {
     WANDevice: {
@@ -439,6 +554,25 @@ assert.equal(tr181.hosts[0].mac, 'AA:AA:AA:AA:AA:AA');
 assert.deepEqual(acsRefreshObjectNames(huaweiDoc), ['InternetGatewayDevice.']);
 assert.deepEqual(acsRefreshObjectNames(tr181Doc), ['Device.']);
 assert.deepEqual(acsRefreshObjectNames({ _id: 'bare' }), ['InternetGatewayDevice.', 'Device.']);
+assert.deepEqual(acsTelemetryRefreshObjects(huaweiDoc), [
+  'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
+  'InternetGatewayDevice.DeviceInfo.',
+  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.',
+  'InternetGatewayDevice.LANDevice.1.WLANConfiguration.',
+  'InternetGatewayDevice.LANDevice.1.Hosts.',
+  'InternetGatewayDevice.ManagementServer.',
+]);
+assert.deepEqual(acsTelemetryRefreshObjects(tr181Doc), [
+  'Device.Optical.',
+  'Device.DeviceInfo.',
+  'Device.PPP.',
+  'Device.IP.',
+  'Device.WiFi.',
+  'Device.Hosts.',
+]);
+assert.ok(!acsTelemetryRefreshObjects(tr181Doc).some((n) => n.startsWith('InternetGatewayDevice')));
+assert.equal(acsNeedsOpticalRefresh(huaweiDoc), false, 'cached optical power does not queue another optical refresh');
+assert.equal(opticalVendor(huaweiDoc), 'huawei');
 assert.equal(acsDocumentIsSparse({ _id: 'bare' }), true);
 assert.equal(
   acsDocumentIsSparse({
@@ -486,10 +620,22 @@ try {
   rememberAcsDeviceDocs([structuredClone(live098)]);
   calls.length = 0;
   const refreshed = await refreshAcsDevice('CACHE-TR098');
-  assert.deepEqual(refreshed.objectNames, ['InternetGatewayDevice.']);
+  assert.deepEqual(refreshed.objectNames, acsTelemetryRefreshObjects(live098));
+  const posts098 = calls.filter((c) => c.method === 'POST' && c.url.includes('/tasks'));
+  assert.equal(posts098.length, refreshed.objectNames.length);
+  assert.ok(posts098.slice(0, -1).every((p) => !p.url.includes('connection_request')), 'only the last refresh wakes the CPE');
+  assert.ok(posts098[posts098.length - 1].url.includes('connection_request=true'));
   const bodies098 = taskBodies();
-  assert.ok(bodies098.some((b) => b.includes('"objectName":"InternetGatewayDevice."')), bodies098.join('\n'));
+  assert.ok(bodies098.some((b) => b.includes('X_HW_GponInterfaceConfig.')), bodies098.join('\n'));
+  assert.ok(!bodies098.some((b) => b.includes('"objectName":"InternetGatewayDevice."')), 'Refresh does not walk the TR-098 root');
   assert.ok(!bodies098.some((b) => b.includes('"objectName":"Device."')), 'TR-098 refresh does not target Device.');
+  calls.length = 0;
+  const fetched = await fetchAllAcsParameters('CACHE-TR098');
+  assert.deepEqual(fetched.objectNames, [...acsTelemetryRefreshObjects(live098), 'InternetGatewayDevice.']);
+  const fetchPosts = calls.filter((c) => c.method === 'POST' && c.url.includes('/tasks'));
+  assert.ok(fetchPosts[fetchPosts.length - 1].body?.includes('"objectName":"InternetGatewayDevice."'));
+  assert.ok(fetchPosts[fetchPosts.length - 1].url.includes('connection_request=true'));
+  assert.ok(fetchPosts.some((p) => p.body?.includes('X_HW_GponInterfaceConfig.')));
   live098._lastInform = '2026-12-13T09:00:00.000Z';
   const afterRefresh = (await getAcsDevice('CACHE-TR098')) as { _lastInform?: string };
   assert.equal(afterRefresh._lastInform, '2026-12-13T09:00:00.000Z', 'refresh drops the 10-minute cache');
@@ -511,9 +657,10 @@ try {
   rememberAcsDeviceDocs([structuredClone(live181)]);
   calls.length = 0;
   const refreshed181 = await refreshAcsDevice('TR181-CPE');
-  assert.deepEqual(refreshed181.objectNames, ['Device.']);
+  assert.deepEqual(refreshed181.objectNames, acsTelemetryRefreshObjects(live181));
   const bodies181 = taskBodies();
-  assert.ok(bodies181.some((b) => b.includes('"objectName":"Device."')));
+  assert.ok(bodies181.some((b) => b.includes('"objectName":"Device.Optical."')));
+  assert.ok(!bodies181.some((b) => b.includes('"objectName":"Device."')), 'TR-181 refresh does not walk the Device root');
   assert.ok(!bodies181.some((b) => b.includes('InternetGatewayDevice')), 'TR-181 refresh does not target InternetGatewayDevice');
 
   calls.length = 0;
@@ -526,10 +673,14 @@ try {
   rememberAcsDeviceDocs([structuredClone(bare)]);
   calls.length = 0;
   const both = await refreshAcsDevice('BARE-CPE');
-  assert.deepEqual(both.objectNames, ['InternetGatewayDevice.', 'Device.']);
-  const bothBodies = taskBodies();
-  assert.ok(bothBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice."')));
-  assert.ok(bothBodies.some((b) => b.includes('"objectName":"Device."')));
+  assert.ok(both.objectNames.includes('InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.'));
+  assert.ok(both.objectNames.includes('Device.Optical.'));
+  assert.ok(both.objectNames.includes('Device.WiFi.'));
+  assert.ok(!both.objectNames.includes('InternetGatewayDevice.'), 'unknown model refresh skips the TR-098 root');
+  assert.ok(!both.objectNames.includes('Device.'), 'unknown model refresh skips the TR-181 root');
+  const bothPosts = calls.filter((c) => c.method === 'POST' && c.url.includes('/tasks'));
+  assert.ok(bothPosts.slice(0, -1).every((p) => !p.url.includes('connection_request')));
+  assert.ok(bothPosts[bothPosts.length - 1].url.includes('connection_request=true'));
 
   const sparse = {
     _id: 'SPARSE-CPE',
@@ -542,9 +693,81 @@ try {
   const sparseBodies = taskBodies();
   assert.ok(sparseBodies.some((b) => b.includes('InternetGatewayDevice.WANDevice.')));
   assert.ok(sparseBodies.some((b) => b.includes('InternetGatewayDevice.LANDevice.')));
+  assert.ok(sparseBodies.some((b) => b.includes('X_GponInterafceConfig.')));
+  assert.ok(!sparseBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice."')));
   const posted = sparseBodies.length;
   assert.equal(await queueSparseAcsRefresh('SPARSE-CPE', sparse), false, 'sparse refresh is not repeated immediately');
   assert.equal(taskBodies().length, posted);
+
+  const hgNoOptical = {
+    _id: '00259E-HG8145X6-10-NOOPTICAL0001',
+    InternetGatewayDevice: {
+      DeviceInfo: {
+        Manufacturer: leaf('Huawei'),
+        ModelName: leaf('HG8145X6-10'),
+        SoftwareVersion: leaf('V5R022C00S319'),
+      },
+      LANDevice: {
+        '1': {
+          WLANConfiguration: {
+            '1': { SSID: leaf('NET'), Enable: leaf('1'), KeyPassphrase: leaf('') },
+            '5': { SSID: leaf('NET-5G'), Enable: leaf('1'), KeyPassphrase: leaf('') },
+          },
+          Hosts: {
+            Host: {
+              '1': {
+                HostName: leaf('phone'),
+                IPAddress: leaf('192.168.1.9'),
+                MACAddress: leaf('aa:bb:cc:dd:ee:01'),
+                Active: leaf('1'),
+              },
+            },
+          },
+        },
+      },
+      WANDevice: {
+        '1': {
+          WANConnectionDevice: {
+            '2': {
+              WANPPPConnection: {
+                '1': {
+                  ExternalIPAddress: leaf('100.64.1.8'),
+                  ConnectionStatus: leaf('Connected'),
+                  Username: leaf('user1'),
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  assert.equal(acsDocumentIsSparse(hgNoOptical), false, 'hosts and WAN already cached');
+  assert.equal(acsNeedsOpticalRefresh(hgNoOptical), true);
+  assert.deepEqual(acsOpticalRefreshObjects(hgNoOptical), [
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.',
+  ]);
+  catalog = [hgNoOptical];
+  calls.length = 0;
+  assert.equal(await queueSparseAcsRefresh(hgNoOptical._id, hgNoOptical), true);
+  const gapBodies = taskBodies();
+  assert.ok(gapBodies.some((b) => b.includes('X_GponInterafceConfig.')));
+  assert.ok(gapBodies.some((b) => b.includes('X_HW_GponInterfaceConfig.')));
+  assert.ok(!gapBodies.some((b) => b.includes('X_CT-COM')), 'Huawei optical refresh does not guess CT-COM');
+  assert.ok(!gapBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice."')));
+  assert.equal(await queueSparseAcsRefresh(hgNoOptical._id, hgNoOptical), false, 'optical gap refresh honors the cooldown');
+
+  calls.length = 0;
+  rememberAcsDeviceDocs([structuredClone(hgNoOptical)]);
+  await setAcsWifiCredentials(hgNoOptical._id, { password: 'new-secret-88' });
+  const wifiBody = taskBodies().find((b) => b.includes('setParameterValues')) || '';
+  assert.ok(
+    wifiBody.includes('InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase'),
+    wifiBody
+  );
+  assert.ok(!wifiBody.includes('PreSharedKey'), wifiBody);
 } finally {
   globalThis.fetch = originalFetch;
 }

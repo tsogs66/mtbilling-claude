@@ -8,6 +8,7 @@ import {
   getAcsDevice,
   postAcsTask,
   refreshAcsDevice,
+  fetchAllAcsParameters,
   rebootAcsDevice,
   setAcsParameterValues,
   flattenAcsParameters,
@@ -284,7 +285,7 @@ acsRouter.post('/acs/devices/:deviceId/refresh', async (req, res) => {
 acsRouter.post('/acs/devices/:deviceId/fetch-all', async (req, res) => {
   try {
     const deviceId = deviceIdFromClient(req.params.deviceId);
-    res.json(await refreshAcsDevice(deviceId));
+    res.json(await fetchAllAcsParameters(deviceId));
   } catch (e: unknown) {
     res.status(502).json({ error: e instanceof Error ? e.message : 'fetch-all failed' });
   }
