@@ -5,7 +5,7 @@ import { Card, DataTable, StatTile, StatusBadge } from '../components/ui';
 import { api } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 
-export default function RogueMacs() {
+export default function RogueMacs({ embedded = false }: { embedded?: boolean }) {
   const { current } = useRouterDevice();
   const [events, setEvents] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
@@ -45,8 +45,8 @@ export default function RogueMacs() {
     load();
   };
 
-  return (
-    <Layout title="Rogue MACs">
+  const body = (
+    <>
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-5">
         <StatTile label="Open alerts" value={events.length} icon={ShieldAlert} tone="text-rose-600" delay={0} />
         <StatTile label="Router" value={current?.name || '—'} icon={ShieldAlert} delay={50} />
@@ -81,7 +81,7 @@ export default function RogueMacs() {
               e.address || '—',
               e.hostname || '—',
               String(e.last_seen || '').replace('T', ' ').slice(0, 19),
-              <StatusBadge status="Expired" />,
+              <StatusBadge status={e.status || 'open'} />,
               <div className="flex justify-end gap-2">
                 <button className="btn-secondary text-xs !py-1 inline-flex items-center gap-1" onClick={() => trust(e.id)}>
                   <Check size={12} /> Trust
@@ -95,6 +95,8 @@ export default function RogueMacs() {
           emptyMessage="No open rogue MACs. Run a scan against the selected router."
         />
       </Card>
-    </Layout>
+    </>
   );
+  if (embedded) return body;
+  return <Layout title="Rogue MACs">{body}</Layout>;
 }

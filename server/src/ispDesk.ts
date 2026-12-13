@@ -4,13 +4,18 @@
  */
 import express from 'express';
 import { db } from './db.js';
-import { sendManual } from './notify.js';
+import {
+  migrateBillingPolicyFromIspSettings,
+  runDunningSms,
+  sendManual,
+  updateSettings as updateBillingPolicy,
+} from './notify.js';
 import { rebootAcsDevice, refreshAcsDevice, setAcsWifiCredentials } from './genieacs.js';
 import {
-  enqueueRouterSync,
+  pushReversedSubscriber,
+  recordPppoePayment,
   refreshInvoiceStatus,
-  restoreServiceAfterPayment,
-  settleOpenInvoicesForUser,
+  reversePostedPaymentBooks,
 } from './billing.js';
 
 function columnExists(table: string, col: string): boolean {
@@ -45,6 +50,7 @@ export function initIspDesk() {
       extend_months INTEGER DEFAULT 0,
       reversed_at TEXT,
       reverse_reason TEXT,
+      transaction_id INTEGER,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -113,11 +119,19 @@ export function initIspDesk() {
   if (!columnExists('pppoe_users', 'onu_serial')) {
     db.exec('ALTER TABLE pppoe_users ADD COLUMN onu_serial TEXT');
   }
+  if (!columnExists('isp_payments', 'transaction_id')) {
+    db.exec('ALTER TABLE isp_payments ADD COLUMN transaction_id INTEGER');
+  }
+
+  // Copy any saved dunning columns into the unified policy once. BIR / RADIUS
+  // stay on this table. Safe to call on every boot; the marker makes it a no-op
+  // after the first successful copy.
+  migrateBillingPolicyFromIspSettings();
 }
 
 export function getIspSettings() {
   initIspDesk();
-  return db.prepare('SELECT * FROM isp_settings WHERE id = 1').get() as {
+  const row = db.prepare('SELECT * FROM isp_settings WHERE id = 1').get() as {
     branch_name: string;
     bir_or_prefix: string;
     bir_or_next: number;
@@ -127,14 +141,33 @@ export function getIspSettings() {
     dunning_disconnect_day: number;
     dunning_message: string;
   };
-}
-
-function nextOfficialReceipt(): string {
-  const s = getIspSettings();
-  const n = Number(s.bir_or_next) || 1;
-  const prefix = String(s.bir_or_prefix || 'OR').replace(/[^A-Za-z0-9-]/g, '') || 'OR';
-  db.prepare('UPDATE isp_settings SET bir_or_next = ? WHERE id = 1').run(n + 1);
-  return `${prefix}-${String(n).padStart(6, '0')}`;
+  // Dunning is owned by the unified policy. Overlay it so older API clients
+  // still read the live values from GET /isp/settings. BIR columns stay here.
+  try {
+    const policy = db
+      .prepare(
+        `SELECT dunning_enabled, dunning_warn_days, dunning_disconnect_day, dunning_message
+         FROM notify_settings WHERE id = 1`
+      )
+      .get() as
+      | {
+          dunning_enabled: number;
+          dunning_warn_days: string;
+          dunning_disconnect_day: number;
+          dunning_message: string;
+        }
+      | undefined;
+    if (!policy) return row;
+    return {
+      ...row,
+      dunning_enabled: policy.dunning_enabled,
+      dunning_warn_days: policy.dunning_warn_days,
+      dunning_disconnect_day: policy.dunning_disconnect_day,
+      dunning_message: policy.dunning_message,
+    };
+  } catch {
+    return row;
+  }
 }
 
 function addMonths(iso: string, months: number): string {
@@ -239,7 +272,8 @@ export function subscriberHub(id: number) {
     .all(id);
   const sales = db
     .prepare(
-      `SELECT id, amount, type, created_at FROM transactions WHERE pppoe_user_id = ? ORDER BY id DESC LIMIT 8`
+      `SELECT id, amount, type, channel, method, or_number, reversed_at, created_at
+       FROM transactions WHERE pppoe_user_id = ? ORDER BY id DESC LIMIT 12`
     )
     .all(id);
   const jobs = db
@@ -280,87 +314,25 @@ export async function recordIspPayment(body: {
   note?: string;
   extendMonths?: number;
 }) {
-  const user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(body.pppoeUserId) as
-    | Record<string, any>
-    | undefined;
+  initIspDesk();
+  const user = db.prepare('SELECT id FROM pppoe_users WHERE id = ?').get(body.pppoeUserId) as { id: number } | undefined;
   if (!user) throw new Error('subscriber-not-found');
   const amount = Number(body.amount);
   if (!(amount > 0)) throw new Error('amount-required');
   const months = Math.max(0, Math.min(24, Number(body.extendMonths) || 0));
-  const method = body.method || 'cash';
-  const previousStatus = String(user.status || '');
-
-  // Allocate the OR number and write both ledger rows atomically, so a failure
-  // halfway through can never burn a BIR receipt number on a payment that
-  // was not recorded.
-  const write = db.transaction(() => {
-    const orNumber = nextOfficialReceipt();
-    const info = db
-      .prepare(
-        `INSERT INTO isp_payments
-         (pppoe_user_id, customer_name, amount, method, cashier_username, or_number, note, extend_months)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        user.id,
-        user.customer_name || user.username,
-        amount,
-        method,
-        body.cashier || null,
-        orNumber,
-        body.note || null,
-        months
-      );
-    const tx = db
-      .prepare(
-        `INSERT INTO transactions (pppoe_user_id, customer_name, amount, type, receipt_json)
-         VALUES (?, ?, ?, 'payment', ?)`
-      )
-      .run(
-        user.id,
-        user.customer_name || user.username,
-        amount,
-        JSON.stringify({ or: orNumber, method, cashier: body.cashier || null, partial: months === 0 })
-      );
-    return { paymentId: Number(info.lastInsertRowid), orNumber, transactionId: Number(tx.lastInsertRowid) };
+  const posted = await recordPppoePayment(user.id, {
+    months,
+    amount,
+    channel: 'official-receipt',
+    method: body.method || 'cash',
+    source: 'official-receipt',
+    cashierUsername: body.cashier || null,
+    note: body.note || null,
+    issueOfficialReceipt: true,
   });
-  const { paymentId, orNumber, transactionId } = write();
-
-  // Counter cash clears AR the same way a panel or gateway payment does.
-  settleOpenInvoicesForUser(user.id, amount, {
-    method,
-    note: `OR ${orNumber}`,
-    transactionId,
-  });
-
-  if (months > 0) {
-    const due = addMonths(user.subscription_due, months);
-    const expirationProfile = String(user.expiration_profile || 'non-payments');
-    db.prepare(
-      `UPDATE pppoe_users SET subscription_due = ?, status = 'Active', online = 1,
-         nonpayment_since = NULL, reminder_sent = NULL WHERE id = ?`
-    ).run(due, user.id);
-    const updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(user.id) as Record<string, any>;
-
-    // Moving the due date is not the same as restoring service. Without this
-    // the subscriber stays on the non-payment profile behind the captive
-    // portal, and the grace/disable one-shot armed for the OLD due date still
-    // fires — so they pay at the counter and stay cut off.
-    try {
-      await restoreServiceAfterPayment(user, updated, { previousStatus, expirationProfile });
-    } catch (e: unknown) {
-      db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
-        'warning',
-        'billing',
-        `OR ${orNumber}: subscription extended for ${user.username} but the MikroTik restore failed — ${
-          e instanceof Error ? e.message : String(e)
-        }. Queued for retry.`
-      );
-      enqueueRouterSync(user.router_id, Number(user.id), 'Operations desk payment restore failed');
-    }
-  }
-
-  return db.prepare('SELECT * FROM isp_payments WHERE id = ?').get(paymentId);
+  const row = db.prepare('SELECT * FROM isp_payments WHERE transaction_id = ?').get(posted.transactionId) as any;
+  if (!row) throw new Error('payment-failed');
+  return { ...row, receipt: posted.receipt, transactionId: posted.transactionId };
 }
 
 export function reverseIspPayment(id: number, reason: string, cashier: string) {
@@ -372,9 +344,18 @@ export function reverseIspPayment(id: number, reason: string, cashier: string) {
     customer_name: string;
     or_number: string;
     extend_months: number | null;
+    transaction_id?: number | null;
   } | undefined;
   if (!row) throw new Error('not-found');
   if (row.reversed_at) throw new Error('already-reversed');
+  if (row.transaction_id) {
+    const books = reversePostedPaymentBooks(Number(row.transaction_id), {
+      reason: reason || 'reversal',
+      reversedBy: cashier || null,
+    });
+    if (books.dueRolledBack && books.user) void pushReversedSubscriber(books.user);
+    return db.prepare('SELECT * FROM isp_payments WHERE id = ?').get(id);
+  }
   const months = Math.max(0, Number(row.extend_months) || 0);
 
   const out = db.transaction(() => {
@@ -542,57 +523,9 @@ export async function broadcastArea(opts: { napId?: number; pon?: string; messag
   return { ...result, targets: ids.length };
 }
 
+/** @deprecated Dunning runs inside the unified billing policy. Kept for the aging button. */
 export async function runIspDunning() {
-  const s = getIspSettings();
-  if (!s.dunning_enabled) return { sent: 0 };
-  const warn = String(s.dunning_warn_days || '0,3')
-    .split(/[,\s]+/)
-    .map((n) => Number(n))
-    .filter((n) => Number.isFinite(n) && n >= 0);
-  const users = db
-    .prepare(
-      `SELECT id, username, customer_name, contact, subscription_due, status
-       FROM pppoe_users WHERE contact IS NOT NULL AND trim(contact) != ''`
-    )
-    .all() as {
-    id: number;
-    username: string;
-    customer_name: string;
-    contact: string;
-    subscription_due: string;
-    status: string;
-  }[];
-  let sent = 0;
-  for (const u of users) {
-    const days = daysPast(u.subscription_due);
-    if (days == null || days < 0) continue;
-    if (!warn.includes(days)) continue;
-    const already = db
-      .prepare(
-        `SELECT id FROM notifications WHERE client_id = ? AND type = 'dunning' AND date(created_at) = date('now') LIMIT 1`
-      )
-      .get(u.id);
-    if (already) continue;
-    const message = String(s.dunning_message || '')
-      .replaceAll('{name}', u.customer_name || u.username)
-      .replaceAll('{username}', u.username)
-      .replaceAll('{days}', String(days))
-      .replaceAll('{disconnect}', String(s.dunning_disconnect_day || 7));
-    // Label at insert time. Re-tagging "the newest notification for this
-    // client" mislabelled an unrelated row whenever the SMS send inserted
-    // nothing (channel disabled, no contact), which then suppressed the real
-    // reminder for the rest of the day.
-    const result = await sendManual({
-      channel: 'sms',
-      target: 'client',
-      clientId: u.id,
-      message,
-      subject: 'Payment reminder',
-      type: 'dunning',
-    });
-    if (result.sent > 0) sent += 1;
-  }
-  return { sent };
+  return runDunningSms();
 }
 
 export function insertCgnat(entry: CgnatEntry, raw: string) {
@@ -704,7 +637,65 @@ export function publicAreaStatus() {
   return { branch: s.branch_name || 'Main', outages, updatedAt: new Date().toISOString() };
 }
 
-/** When a job is first completed, deduct listed stock and store the ONU serial on the subscriber. */
+export type JobMaterialLine = { inventoryId: number; qty: number };
+
+/**
+ * Accept the historical `[{inventoryId, qty}]` shape and a few aliases
+ * (`inventory_id` / `quantity` / `id`) so older job rows still deduct.
+ * Lines for the same item are summed. Non-arrays and broken JSON throw.
+ */
+export function parseJobMaterials(raw: unknown): JobMaterialLine[] {
+  if (raw == null) return [];
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (typeof raw === 'string' && !text) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('materials-json-invalid');
+    }
+  }
+  if (!Array.isArray(parsed)) throw new Error('materials-json-invalid');
+  const merged = new Map<number, number>();
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const inventoryId = Number(row.inventoryId ?? row.inventory_id ?? row.id);
+    const qty = Math.max(0, Number(row.qty ?? row.quantity) || 0);
+    if (!Number.isFinite(inventoryId) || inventoryId <= 0 || !qty) continue;
+    merged.set(inventoryId, (merged.get(inventoryId) || 0) + qty);
+  }
+  return [...merged.entries()].map(([inventoryId, qty]) => ({ inventoryId, qty }));
+}
+
+/** Canonical JSON stored on the job. Blank input becomes null (no materials). */
+export function normalizeMaterialsJson(raw: unknown): string | null {
+  if (raw == null) return null;
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  return JSON.stringify(parseJobMaterials(raw));
+}
+
+/** Apply the difference between two material lists. Positive delta consumes stock. */
+export function applyMaterialStockDelta(beforeRaw: unknown, afterRaw: unknown) {
+  const before = new Map(parseJobMaterials(beforeRaw ?? '').map((l) => [l.inventoryId, l.qty]));
+  const after = new Map(parseJobMaterials(afterRaw ?? '').map((l) => [l.inventoryId, l.qty]));
+  const ids = new Set<number>([...before.keys(), ...after.keys()]);
+  const tx = db.transaction(() => {
+    for (const id of ids) {
+      const delta = (after.get(id) || 0) - (before.get(id) || 0);
+      if (!delta) continue;
+      if (delta > 0) {
+        db.prepare('UPDATE inventory SET quantity = MAX(0, COALESCE(quantity,0) - ?) WHERE id = ?').run(delta, id);
+      } else {
+        db.prepare('UPDATE inventory SET quantity = COALESCE(quantity,0) + ? WHERE id = ?').run(-delta, id);
+      }
+    }
+  });
+  tx();
+}
+
+/** When a job is completed, deduct listed stock once and store the ONU serial on the subscriber. */
 export function finalizeJobOrder(id: number, previousStatus: string) {
   const job = db.prepare('SELECT * FROM job_orders WHERE id = ?').get(id) as {
     status: string;
@@ -714,36 +705,26 @@ export function finalizeJobOrder(id: number, previousStatus: string) {
     pppoe_user_id: number | null;
   } | undefined;
   if (!job) return;
-  if (previousStatus === 'completed' || job.status !== 'completed') return;
-  if (job.onu_serial && job.pppoe_user_id) {
+  if (job.status !== 'completed') return;
+  const firstCompletion = previousStatus !== 'completed';
+  if (firstCompletion && job.onu_serial && job.pppoe_user_id) {
     // Record the ONU only. `online` is owned by the router poll — writing it
     // here made a completed install look connected until the next poll
     // corrected it, which hid genuinely dead installs from NAP dispatch.
     db.prepare(`UPDATE pppoe_users SET onu_serial = ? WHERE id = ?`).run(job.onu_serial, job.pppoe_user_id);
   }
   if (job.stock_applied) return;
-  let items: { inventoryId?: number; qty?: number }[] = [];
-  if (job.materials_json && job.materials_json.trim()) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(job.materials_json);
-    } catch {
-      throw new Error('materials-json-invalid');
-    }
-    if (!Array.isArray(parsed)) throw new Error('materials-json-invalid');
-    items = parsed as { inventoryId?: number; qty?: number }[];
-  }
+  const items = parseJobMaterials(job.materials_json);
   const tx = db.transaction(() => {
     for (const item of items) {
-      const invId = Number(item.inventoryId);
-      const qty = Math.max(0, Number(item.qty) || 0);
-      if (!invId || !qty) continue;
-      db.prepare('UPDATE inventory SET quantity = MAX(0, COALESCE(quantity,0) - ?) WHERE id = ?').run(qty, invId);
+      db.prepare('UPDATE inventory SET quantity = MAX(0, COALESCE(quantity,0) - ?) WHERE id = ?').run(
+        item.qty,
+        item.inventoryId
+      );
     }
     db.prepare('UPDATE job_orders SET stock_applied = 1 WHERE id = ?').run(id);
   });
-  if (items.length) tx();
-  else db.prepare('UPDATE job_orders SET stock_applied = 1 WHERE id = ?').run(id);
+  tx();
 }
 
 export async function cpeAction(
@@ -765,13 +746,13 @@ export async function cpeAction(
   throw new Error('unknown-action');
 }
 
-let dunningTimer: NodeJS.Timeout | null = null;
-export function startIspDunningScheduler(intervalMs = 60 * 60 * 1000) {
-  if (dunningTimer) return;
-  dunningTimer = setInterval(() => {
-    void runIspDunning().catch(() => undefined);
-  }, intervalMs);
-  if (typeof dunningTimer.unref === 'function') dunningTimer.unref();
+/**
+ * Retired. Dunning SMS runs inside startBillingPolicyScheduler so subscribers
+ * are not reminded or disconnected on a second clock. Calling this does not
+ * start a timer.
+ */
+export function startIspDunningScheduler(_intervalMs = 60 * 60 * 1000) {
+  /* no-op */
 }
 
 export const ispDeskRouter = express.Router();
@@ -785,18 +766,21 @@ ispDeskRouter.put('/isp/settings', (req, res) => {
   const cur = getIspSettings();
   db.prepare(
     `UPDATE isp_settings SET
-       branch_name = ?, bir_or_prefix = ?, radius_nas_ip = ?,
-       dunning_enabled = ?, dunning_warn_days = ?, dunning_disconnect_day = ?, dunning_message = ?
+       branch_name = ?, bir_or_prefix = ?, radius_nas_ip = ?
      WHERE id = 1`
   ).run(
     b.branchName != null ? String(b.branchName) : cur.branch_name,
     b.birOrPrefix != null ? String(b.birOrPrefix) : cur.bir_or_prefix,
-    b.radiusNasIp != null ? String(b.radiusNasIp) : cur.radius_nas_ip,
-    b.dunningEnabled != null ? (b.dunningEnabled ? 1 : 0) : cur.dunning_enabled,
-    b.dunningWarnDays != null ? String(b.dunningWarnDays) : cur.dunning_warn_days,
-    b.dunningDisconnectDay != null ? Number(b.dunningDisconnectDay) : cur.dunning_disconnect_day,
-    b.dunningMessage != null ? String(b.dunningMessage) : cur.dunning_message
+    b.radiusNasIp != null ? String(b.radiusNasIp) : cur.radius_nas_ip
   );
+  // Older clients still PUT dunning fields here. They write the unified policy
+  // (and the legacy columns are mirrored from that row). BIR-only saves skip this.
+  const policy: Record<string, unknown> = {};
+  if (b.dunningEnabled != null) policy.dunning_enabled = b.dunningEnabled ? 1 : 0;
+  if (b.dunningWarnDays != null) policy.dunning_warn_days = String(b.dunningWarnDays);
+  if (b.dunningDisconnectDay != null) policy.dunning_disconnect_day = Number(b.dunningDisconnectDay);
+  if (b.dunningMessage != null) policy.dunning_message = String(b.dunningMessage);
+  if (Object.keys(policy).length) updateBillingPolicy(policy);
   res.json(getIspSettings());
 });
 

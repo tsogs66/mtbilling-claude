@@ -80,6 +80,18 @@ import {
   fetchHotspotUsers,
 } from './mikrotik.js';
 import { probeOlt, discoverOltOnuMib } from './olt.js';
+import {
+  createLinkedOlt,
+  deleteOltInventory,
+  deleteOltMapNode,
+  listLinkedOlts,
+  oltWriteFromBody,
+  persistOltProbe,
+  readNapJoined,
+  readOltAccess,
+  readOltPublic,
+  updateLinkedOlt,
+} from './oltLink.js';
 import { pollOltOnus } from './oltOnu.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
@@ -119,6 +131,8 @@ import {
   rejectPaymentProof,
   getPaymentLinkPublic,
   markPaymentLinkPaid,
+  paymentChannelLabel,
+  reversePostedPayment,
   listPaymentLinks,
   ensureFreshPayLink,
   resolvePublicBaseUrl,
@@ -192,7 +206,7 @@ import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
 import { assertPortFree, unitPortMap } from './topologyPorts.js';
 import { TtlCache } from './ttlCache.js';
-import { initIspDesk, ispDeskRouter, publicIspRouter, startIspDunningScheduler } from './ispDesk.js';
+import { initIspDesk, ispDeskRouter, publicIspRouter } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
 import {
@@ -203,7 +217,7 @@ import {
   previewBillingEnforcement,
   executeBillingEnforcement,
   listNotifications,
-  startNotifyScheduler,
+  startBillingPolicyScheduler,
   getSettings as getNotifySettingsRaw,
   isExpiredAccount,
   isNonPaymentAccount,
@@ -211,7 +225,19 @@ import {
   sendPaymentReceiptEmail,
   sendPaymentConfirmationSms,
   notifyClientChannels,
+  mergeFieldsFor,
+  listNotifyAudience,
 } from './notify.js';
+import {
+  createReminderTemplate,
+  deleteReminderTemplate,
+  ensureReminderTemplates,
+  listReminderTemplates,
+  resetReminderTemplate,
+  updateReminderTemplate,
+  REMINDER_TOKENS,
+  EXTRA_REMINDER_TOKENS,
+} from './reminderTemplates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -238,6 +264,7 @@ process.on('unhandledRejection', (reason) => {
 initSchema();
 migrate();
 seed();
+ensureReminderTemplates();
 initExtra();
 initIspOps();
 initIspDesk();
@@ -1602,12 +1629,22 @@ app.get('/api/sales', (req, res) => {
   res.json({ series, total, transactions, avgPerDay, best, today });
 });
 
+const SALES_TX_COLUMNS = `id, customer_name AS customer, amount, type, channel, method,
+  or_number AS orNumber, reversed_at AS reversedAt, reverses_transaction_id AS reversesTransactionId,
+  created_at AS date`;
+
+function presentSalesRows(rows: any[]) {
+  return rows.map((t) => ({
+    ...t,
+    channelLabel: paymentChannelLabel(t.channel),
+  }));
+}
+
 app.get('/api/sales/transactions', (req, res) => {
   const period = req.query.period ? String(req.query.period) : '';
   const fromQ = req.query.from ? String(req.query.from).slice(0, 10) : '';
   const toQ = req.query.to ? String(req.query.to).slice(0, 10) : '';
-  let sql =
-    'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions WHERE 1=1';
+  let sql = `SELECT ${SALES_TX_COLUMNS} FROM transactions WHERE 1=1`;
   const params: string[] = [];
   if (/^\d{4}-\d{2}-\d{2}$/.test(fromQ) && /^\d{4}-\d{2}-\d{2}$/.test(toQ)) {
     sql += ' AND created_at >= ? AND created_at <= ?';
@@ -1621,18 +1658,16 @@ app.get('/api/sales/transactions', (req, res) => {
   } else if (/^\d{4}-W\d{2}$/.test(period)) {
     // Filter in JS for ISO week labels
     const all = db
-      .prepare(
-        'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions ORDER BY created_at DESC LIMIT 5000'
-      )
+      .prepare(`SELECT ${SALES_TX_COLUMNS} FROM transactions ORDER BY created_at DESC LIMIT 5000`)
       .all() as any[];
     const filtered = all.filter((t) => isoWeek(new Date(t.date)) === period);
-    return res.json(filtered.slice(0, 500));
+    return res.json(presentSalesRows(filtered.slice(0, 500)));
   } else if (/^\d{4}$/.test(period)) {
     sql += ' AND substr(created_at,1,4) = ?';
     params.push(period);
   }
   sql += ' ORDER BY created_at DESC LIMIT 500';
-  res.json(db.prepare(sql).all(...params));
+  res.json(presentSalesRows(db.prepare(sql).all(...params) as any[]));
 });
 
 app.get('/api/sales/transactions/:id/receipt', (req, res) => {
@@ -1643,6 +1678,25 @@ app.get('/api/sales/transactions/:id/receipt', (req, res) => {
   const receipt = getTransactionReceipt(id);
   if (!receipt) return res.status(404).json({ error: 'Transaction not found' });
   res.json({ receipt });
+});
+
+app.post('/api/sales/transactions/:id/reverse', async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ error: 'Invalid transaction id' });
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'A reason is required to reverse a payment' });
+  try {
+    const result = await reversePostedPayment(id, {
+      reason,
+      reversedBy: req.user?.username || 'staff',
+      cashierUserId: req.user?.id ?? null,
+    });
+    res.json(result);
+  } catch (e: any) {
+    const msg = e?.message || 'Reversal failed';
+    const code = /not found/i.test(msg) ? 404 : 400;
+    res.status(code).json({ error: msg });
+  }
 });
 
 app.delete('/api/sales/transactions', (req, res) => {
@@ -1945,7 +1999,7 @@ async function createPppoeUserRecord(b: Record<string, any>): Promise<{ ok: true
     return {
       ok: false,
       status: 400,
-      error: 'Router API credentials are not configured. Open Router Management, set Host + API user/password, then try again.',
+      error: 'Router API credentials are not configured. Open Network → Routers, set Host + API user/password, then try again.',
     };
   }
 
@@ -2395,7 +2449,7 @@ app.post('/api/pppoe/users/bulk-delete', async (req, res) => {
 // Execute a payment: extends the subscription by whole month(s) from the
 // existing expiration date (preserving day-of-month, never re-anchored to the
 // payment day) and records the transaction.
-app.post('/api/pppoe/users/:id/payment', async (req, res) => {
+app.post('/api/pppoe/users/:id/payment', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const b = req.body || {};
   try {
@@ -2431,7 +2485,12 @@ app.post('/api/pppoe/users/:id/payment', async (req, res) => {
       payment_date: b.payment_date,
       discount_days: b.discount_days,
       amount,
-      source: 'admin',
+      channel: 'counter',
+      method: b.method || 'cash',
+      note: b.note || null,
+      source: 'counter',
+      cashierUserId: req.user?.id ?? null,
+      cashierUsername: req.user?.username ?? null,
     });
     // Email/SMS are notifications, not part of the transaction, so they must
     // never hold up the response — a slow gateway here previously stacked a
@@ -2495,7 +2554,7 @@ app.post('/api/pppoe/users/:id/billing-correction', (req, res) => {
 app.get('/api/payment-links', (_req, res) => {
   const resolved = resolvePublicBaseUrl();
   res.json({
-    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled'] }),
+    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled', 'reversed'] }),
     paid: listPaymentLinks(500, { status: 'paid' }),
     cancelled: listPaymentLinks(200, { status: 'cancelled', payChannel: 'cash' }),
     publicBaseUrl: resolved.baseUrl || null,
@@ -3056,7 +3115,7 @@ app.post('/api/pppoe/fetch-mikrotik', async (req, res) => {
   } catch {
     return res.status(502).json({
       error:
-        'Could not reach the router API. Check the host, API port and credentials in Router Management, and make sure the RouterOS API service is enabled.',
+        'Could not reach the router API. Check the host, API port and credentials under Network → Routers, and make sure the RouterOS API service is enabled.',
     });
   }
 
@@ -3705,6 +3764,193 @@ function formatSpeedMbps(down: number, up: number): string {
   return `${d}↓ / ${u}↑ Mbps`;
 }
 
+function csvEscape(v: unknown): string {
+  const s = v == null ? '' : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function pickRow(row: Record<string, unknown>, ...keys: string[]): string | null {
+  const map = new Map(Object.entries(row).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const key of keys) {
+    const v = map.get(key.toLowerCase());
+    if (v == null) continue;
+    const s = String(v).trim();
+    if (s) return s;
+  }
+  return null;
+}
+
+/** Calendar day for an IPoE due string (ISO or a locale datetime from the lease form). */
+function dueDayFromIpoe(due: string | null | undefined): string | null {
+  const raw = String(due || '').trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const t = Date.parse(raw);
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function statusFromIpoePayment(payment: string | null | undefined): string {
+  const p = String(payment || '').toLowerCase();
+  if (/non.?pay/.test(p)) return 'non-payment';
+  if (/expir/.test(p)) return 'expired';
+  if (/overdue/.test(p)) return 'overdue';
+  if (/disabled|blocked/.test(p)) return 'disabled';
+  return 'Active';
+}
+
+function upsertIpoeLeaseMeta(mac: string, b: Record<string, any>) {
+  db.prepare(
+    `INSERT INTO ipoe_lease_meta (mac, name, plan_name, due_at, payment_status, comment, email, contact)
+     VALUES (@mac, @name, @plan_name, @due_at, @payment_status, @comment, @email, @contact)
+     ON CONFLICT(mac) DO UPDATE SET
+       name=COALESCE(@name, name),
+       plan_name=COALESCE(@plan_name, plan_name),
+       due_at=COALESCE(@due_at, due_at),
+       payment_status=COALESCE(@payment_status, payment_status),
+       comment=COALESCE(@comment, comment),
+       email=COALESCE(@email, email),
+       contact=COALESCE(@contact, contact)`
+  ).run({
+    mac,
+    name: b.name ?? null,
+    plan_name: b.plan ?? b.plan_name ?? null,
+    due_at: b.due ?? b.due_at ?? null,
+    payment_status: b.payment ?? b.payment_status ?? null,
+    comment: b.comment ?? null,
+    email: b.email ?? null,
+    contact: b.contact ?? null,
+  });
+}
+
+function leaseSubscriberIndex() {
+  const rows = db.prepare('SELECT id, cpe_mac FROM pppoe_users').all() as { id: number; cpe_mac: string | null }[];
+  const ids = new Set<number>();
+  const byMac = new Map<string, number>();
+  for (const row of rows) {
+    ids.add(row.id);
+    const mac = normalizeMac(row.cpe_mac || '');
+    if (mac && !byMac.has(mac)) byMac.set(mac, row.id);
+  }
+  return { ids, byMac };
+}
+
+function subscriberIdForLease(
+  mac: string,
+  meta: { pppoe_user_id?: number | null } | undefined,
+  index: { ids: Set<number>; byMac: Map<string, number> }
+): number | null {
+  const linked = Number(meta?.pppoe_user_id || 0);
+  if (linked && index.ids.has(linked)) return linked;
+  return index.byMac.get(mac) || null;
+}
+
+/**
+ * Billing record behind an IPoE lease. Reuses a subscriber already tied to the
+ * MAC. Creates an IPoE-only row (no PPP secret) when the lease has no record yet.
+ */
+function ensureIpoeSubscriber(mac: string, routerId?: number | null) {
+  const norm = normalizeMac(mac);
+  if (!norm || norm.replace(/:/g, '').length < 12) {
+    throw new Error('A valid MAC address is required');
+  }
+  const meta = db.prepare('SELECT * FROM ipoe_lease_meta WHERE mac = ?').get(norm) as any;
+  let user: any = null;
+  if (meta?.pppoe_user_id) {
+    user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(Number(meta.pppoe_user_id));
+  }
+  if (!user) {
+    const candidates = db
+      .prepare(`SELECT * FROM pppoe_users WHERE cpe_mac IS NOT NULL AND trim(cpe_mac) != ''`)
+      .all() as any[];
+    user = candidates.find((u) => normalizeMac(u.cpe_mac) === norm) || null;
+  }
+  const planName = meta?.plan_name || null;
+  const plan = planName
+    ? (db.prepare('SELECT price FROM ipoe_plans WHERE name = ?').get(planName) as { price: number } | undefined)
+    : undefined;
+  const due = dueDayFromIpoe(meta?.due_at);
+  const status = statusFromIpoePayment(meta?.payment_status);
+  const name = meta?.name || `IPoE ${norm}`;
+  const email = meta?.email || null;
+  const contact = meta?.contact || null;
+
+  if (!user) {
+    const username = `ipoe-${norm.replace(/:/g, '').toLowerCase()}`;
+    user = db.prepare('SELECT * FROM pppoe_users WHERE username = ?').get(username) as any;
+    if (!user) {
+      const account = generateAccountNumber();
+      const info = db
+        .prepare(
+          `INSERT INTO pppoe_users
+            (username, password, customer_name, account_number, profile, status, subscription_due, price,
+             router_id, service, contact, email, cpe_mac, online)
+           VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, 'ipoe', ?, ?, ?, 0)`
+        )
+        .run(
+          username,
+          name,
+          account,
+          planName || 'ipoe',
+          status,
+          due,
+          plan?.price ?? 0,
+          routerId || null,
+          contact,
+          email,
+          norm
+        );
+      user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(info.lastInsertRowid);
+    }
+  } else if (String(user.service || '') === 'ipoe') {
+    db.prepare(
+      `UPDATE pppoe_users SET
+         customer_name = COALESCE(?, customer_name),
+         profile = COALESCE(?, profile),
+         status = ?,
+         subscription_due = COALESCE(?, subscription_due),
+         price = CASE WHEN ? IS NULL THEN price ELSE ? END,
+         contact = COALESCE(?, contact),
+         email = COALESCE(?, email),
+         cpe_mac = ?
+       WHERE id = ?`
+    ).run(
+      meta?.name || null,
+      planName,
+      status,
+      due,
+      plan ? plan.price : null,
+      plan ? plan.price : null,
+      contact,
+      email,
+      norm,
+      user.id
+    );
+    user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(user.id);
+  }
+
+  db.prepare(
+    `INSERT INTO ipoe_lease_meta (mac, name, plan_name, due_at, payment_status, comment, email, contact, pppoe_user_id)
+     VALUES (@mac, @name, @plan_name, @due_at, @payment_status, @comment, @email, @contact, @pppoe_user_id)
+     ON CONFLICT(mac) DO UPDATE SET pppoe_user_id = @pppoe_user_id`
+  ).run({
+    mac: norm,
+    name: meta?.name || name,
+    plan_name: meta?.plan_name || null,
+    due_at: meta?.due_at || null,
+    payment_status: meta?.payment_status || 'Active',
+    comment: meta?.comment || null,
+    email,
+    contact,
+    pppoe_user_id: user.id,
+  });
+  return user;
+}
+
 type IpoeBillingCandidate = {
   mac: string;
   name: string;
@@ -3894,6 +4140,7 @@ app.get('/api/ipoe/leases', async (req, res) => {
     const metaByMac = new Map(metaRows.map((m) => [normalizeMac(m.mac), m]));
     const planByName = new Map(plans.map((p) => [p.name, p]));
     const profileByName = new Map(profiles.map((p) => [p.name, p]));
+    const subscribers = leaseSubscriberIndex();
 
     const mapped = leases.map((l) => {
       const mac = normalizeMac(l.macAddress || l.activeMac);
@@ -3925,6 +4172,9 @@ app.get('/api/ipoe/leases', async (req, res) => {
         lastSeen: l.lastSeen || '—',
         blocked: l.blocked,
         comment: l.comment || meta?.comment || '',
+        email: meta?.email || '',
+        contact: meta?.contact || '',
+        subscriberId: subscriberIdForLease(mac, meta, subscribers),
       };
     });
 
@@ -3970,23 +4220,7 @@ app.put('/api/ipoe/leases/:mac', async (req, res) => {
     : false;
   const wasRestricted = /non.?pay|disabled|blocked/i.test(prevPayment);
 
-  db.prepare(
-    `INSERT INTO ipoe_lease_meta (mac, name, plan_name, due_at, payment_status, comment)
-     VALUES (@mac, @name, @plan_name, @due_at, @payment_status, @comment)
-     ON CONFLICT(mac) DO UPDATE SET
-       name=COALESCE(@name, name),
-       plan_name=COALESCE(@plan_name, plan_name),
-       due_at=COALESCE(@due_at, due_at),
-       payment_status=COALESCE(@payment_status, payment_status),
-       comment=COALESCE(@comment, comment)`
-  ).run({
-    mac,
-    name: b.name ?? null,
-    plan_name: b.plan ?? b.plan_name ?? null,
-    due_at: b.due ?? b.due_at ?? null,
-    payment_status: b.payment ?? b.payment_status ?? null,
-    comment: b.comment ?? null,
-  });
+  upsertIpoeLeaseMeta(mac, b);
 
   let sessionRefresh: { bounced: boolean; waitMs: number; error?: string } | null = null;
   const router = getRouterById(routerId);
@@ -4017,6 +4251,159 @@ app.put('/api/ipoe/leases/:mac', async (req, res) => {
     }
   }
   res.json({ ok: true, mac, sessionRefresh });
+});
+
+app.get('/api/ipoe/leases/export.csv', async (req, res) => {
+  const routerId = req.query.routerId ? Number(req.query.routerId) : null;
+  const metaRows = db.prepare('SELECT * FROM ipoe_lease_meta').all() as any[];
+  const metaByMac = new Map(metaRows.map((m) => [normalizeMac(m.mac), m]));
+  const subscribers = leaseSubscriberIndex();
+  const seen = new Set<string>();
+  const rows: Record<string, string>[] = [];
+
+  const push = (mac: string, extra: { address?: string; host?: string }) => {
+    const norm = normalizeMac(mac);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    const meta = metaByMac.get(norm);
+    rows.push({
+      mac: norm,
+      name: meta?.name || extra.host || '',
+      plan: meta?.plan_name || '',
+      due: meta?.due_at || '',
+      payment: meta?.payment_status || '',
+      email: meta?.email || '',
+      contact: meta?.contact || '',
+      address: extra.address || '',
+      host: extra.host || '',
+      comment: meta?.comment || '',
+      subscriber_id: String(subscriberIdForLease(norm, meta, subscribers) || ''),
+    });
+  };
+
+  const router = getRouterById(routerId);
+  if (router?.host && router?.api_user) {
+    try {
+      const leases = await withTimeout(fetchDhcpLeases(router), LIVE_READ_BUDGET_MS, null);
+      if (leases) {
+        for (const l of leases) {
+          push(l.macAddress || l.activeMac || '', {
+            address: l.activeAddress || l.address || '',
+            host: l.hostName || '',
+          });
+        }
+      }
+    } catch {
+      /* Meta rows still export when the router is unreachable. */
+    }
+  }
+  for (const meta of metaRows) push(meta.mac, {});
+
+  const columns = ['mac', 'name', 'plan', 'due', 'payment', 'email', 'contact', 'address', 'host', 'comment', 'subscriber_id'];
+  const lines = [columns.join(',')];
+  for (const row of rows) lines.push(columns.map((c) => csvEscape(row[c])).join(','));
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="ipoe-leases-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.send(lines.join('\r\n'));
+});
+
+app.post('/api/ipoe/leases/import-batch', (req, res) => {
+  const rows: Record<string, any>[] = Array.isArray(req.body?.leases) ? req.body.leases : [];
+  if (!rows.length) return res.status(400).json({ error: 'No rows to import' });
+  if (rows.length > 500) return res.status(400).json({ error: 'Import is limited to 500 rows at a time' });
+  const created: string[] = [];
+  const failed: { row: number; mac: string; error: string }[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] || {};
+    const mac = normalizeMac(pickRow(r, 'mac', 'mac_address', 'macaddress') || '');
+    if (!mac || mac.replace(/:/g, '').length < 12) {
+      failed.push({ row: i + 1, mac: String(r.mac || ''), error: 'MAC address is required' });
+      continue;
+    }
+    try {
+      upsertIpoeLeaseMeta(mac, {
+        name: pickRow(r, 'name', 'customer', 'customer_name'),
+        plan: pickRow(r, 'plan', 'plan_name', 'profile'),
+        due: pickRow(r, 'due', 'due_at', 'subscription_due'),
+        payment: pickRow(r, 'payment', 'payment_status', 'status'),
+        comment: pickRow(r, 'comment'),
+        email: pickRow(r, 'email'),
+        contact: pickRow(r, 'contact', 'phone', 'mobile'),
+      });
+      created.push(mac);
+    } catch (e: any) {
+      failed.push({ row: i + 1, mac, error: e?.message || 'Unexpected error' });
+    }
+  }
+  db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+    failed.length ? 'warning' : 'info',
+    'ipoe',
+    `CSV import: ${created.length} leases updated, ${failed.length} failed`
+  );
+  res.json({ updated: created.length, failed });
+});
+
+app.post('/api/ipoe/leases/:mac/ensure-subscriber', (req, res) => {
+  try {
+    const mac = normalizeMac(decodeURIComponent(req.params.mac));
+    const user = ensureIpoeSubscriber(mac, Number(req.body?.routerId) || null);
+    res.json({
+      id: user.id,
+      username: user.username,
+      customer: user.customer_name,
+      account: user.account_number,
+    });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Could not open subscriber record' });
+  }
+});
+
+app.post('/api/ipoe/leases/:mac/payment-link', async (req, res) => {
+  try {
+    const mac = normalizeMac(decodeURIComponent(req.params.mac));
+    const user = ensureIpoeSubscriber(mac, Number(req.body?.routerId) || null);
+    const withinDays = Math.max(0, Math.floor(Number(req.body?.withinDays) || 10));
+    if (!isPayLinkResendEligible(user, withinDays)) {
+      return res.status(400).json({
+        error: `Pay links can only be sent for expired leases or those due within ${withinDays} days.`,
+        daysUntilDue: daysUntilSubscriptionDue(user.subscription_due),
+        subscriptionDue: user.subscription_due || null,
+        subscriberId: user.id,
+      });
+    }
+    const baseUrl = req.body?.baseUrl || req.body?.fallbackOrigin || undefined;
+    const link = resendPaymentLink({ pppoeUserId: user.id, months: Number(req.body?.months) || 1, baseUrl });
+    const channelsRaw = req.body?.channels ?? req.body?.channel;
+    const channels: ('email' | 'sms')[] = [];
+    if (channelsRaw === 'email' || channelsRaw === 'sms') channels.push(channelsRaw);
+    else if (Array.isArray(channelsRaw)) {
+      for (const c of channelsRaw) {
+        if (c === 'email' || c === 'sms') channels.push(c);
+      }
+    }
+    let notified: string[] = [];
+    if (channels.length) {
+      const url = link.url?.startsWith('http')
+        ? link.url
+        : link.baseUrl
+          ? `${String(link.baseUrl).replace(/\/$/, '')}${link.path}`
+          : link.path;
+      const due = user.subscription_due || 'soon';
+      const subject = 'Payment link for your internet plan';
+      const msg = `Hi ${user.customer_name || user.username}, please renew your ${user.profile || 'plan'} (due ${due}). Pay online: ${url}`;
+      notified = await notifyClientChannels(user, channels, subject, msg, 'pay_link_resend');
+    }
+    res.json({
+      ...link,
+      notified,
+      subscriberId: user.id,
+      daysUntilDue: daysUntilSubscriptionDue(user.subscription_due),
+      username: user.username,
+      customer: user.customer_name,
+    });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Could not create link' });
+  }
 });
 
 app.post('/api/ipoe/leases/:mac/toggle-block', async (req, res) => {
@@ -4279,13 +4666,26 @@ function attachNapPortUsage(naps: any[]) {
 app.get('/api/map', async (req, res) => {
   const routerId = req.query.routerId ? Number(req.query.routerId) : null;
   const naps = db.prepare(
-    `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
-            code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-            fbtc_leg AS fbtcLeg, origin_splitter_id AS originSplitterId, origin_port AS originPort,
-            tx_dbm AS txDbm, pon_port AS ponPort,
-            host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
-            vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
-     FROM naps`
+    `SELECT n.id, n.name, n.kind, n.lat, n.lng,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.ports, n.ports) ELSE n.ports END AS ports,
+            n.parent_id AS parentId,
+            n.code,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.status, n.status) ELSE n.status END AS status,
+            n.address, n.splitter_ratio AS splitterRatio, n.splitter_type AS splitterType,
+            n.fbtc_leg AS fbtcLeg, n.origin_splitter_id AS originSplitterId, n.origin_port AS originPort,
+            COALESCE(n.tx_dbm, o.tx_dbm) AS txDbm, n.pon_port AS ponPort,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.host, n.host) ELSE n.host END AS host,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_port, n.snmp_port) ELSE n.snmp_port END AS snmpPort,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_community, n.snmp_community) ELSE n.snmp_community END AS snmpCommunity,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.vendor, n.vendor) ELSE n.vendor END AS vendor,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.model, n.model) ELSE n.model END AS model,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.sys_name, n.sys_name) ELSE n.sys_name END AS sysName,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.firmware, n.firmware) ELSE n.firmware END AS firmware,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.last_probe_at, n.last_probe_at) ELSE n.last_probe_at END AS lastProbeAt,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.probe_error, n.probe_error) ELSE n.probe_error END AS probeError,
+            n.olt_id AS oltId
+     FROM naps n
+     LEFT JOIN olts o ON o.id = n.olt_id`
   ).all() as any[];
   attachNapPortUsage(naps);
   const clientSql = `
@@ -4377,7 +4777,9 @@ app.get('/api/map', async (req, res) => {
   };
   const totalClients = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users').get() as any).c;
   const withoutLocation = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users WHERE lat IS NULL').get() as any).c;
-  const olts = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'olt'").get() as any).c;
+  const olts = (
+    db.prepare(`SELECT COUNT(DISTINCT COALESCE(olt_id, id)) AS c FROM naps WHERE kind = 'olt'`).get() as any
+  ).c;
   const napCount = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'nap'").get() as any).c;
   const onlineOnu = clients.filter((c) => c.online && isActive(c)).length;
   const offlineOnu = clients.filter((c) => isActive(c) && !c.online).length;
@@ -4411,36 +4813,16 @@ app.put('/api/map/default-center', (req, res) => {
   res.json(getMapDefaultCenter());
 });
 
-// ---- OLTs (Network tab: device by IP + probe) ----
-const OLT_SELECT = `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
-  code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-  tx_dbm AS txDbm, pon_port AS ponPort,
-  host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
-  web_base_url AS webBaseUrl,
-  vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
-  FROM naps WHERE kind = 'olt'`;
-
-function applyOltProbe(id: number, probe: Awaited<ReturnType<typeof probeOlt>>) {
-  const status = probe.online ? 'online' : 'offline';
-  db.prepare(
-    `UPDATE naps SET status=?, vendor=COALESCE(?, vendor), model=COALESCE(?, model),
-      sys_name=COALESCE(?, sys_name), firmware=COALESCE(?, firmware),
-      last_probe_at=?, probe_error=? WHERE id=?`
-  ).run(
-    status,
-    probe.vendor,
-    probe.model,
-    probe.sysName,
-    probe.firmware,
-    new Date().toISOString(),
-    probe.error || null,
-    id
-  );
-  return status;
-}
-
-app.get('/api/olts', async (_req, res) => {
-  const rows = db.prepare(`${OLT_SELECT} ORDER BY id`).all() as any[];
+// ---- OLTs (Network tab: one inventory row, shared with Topology pins) ----
+// The list itself is the saved inventory. Probing every host inline made the
+// page miss its timeout and look empty whenever an OLT was slow or down.
+// `?live=1` (the Refresh button) still probes and writes the result back.
+app.get('/api/olts', async (req, res) => {
+  const rows = listLinkedOlts(db);
+  const live = req.query.live === '1' || req.query.live === 'true';
+  if (!live) {
+    return res.json(rows.map((row) => ({ ...row, online: row.status === 'online', live: false })));
+  }
   const out = [];
   for (const row of rows) {
     if (row.host) {
@@ -4450,7 +4832,7 @@ app.get('/api/olts', async (_req, res) => {
           snmpPort: row.snmpPort || 161,
           snmpCommunity: row.snmpCommunity || 'public',
         });
-        applyOltProbe(row.id, probe);
+        persistOltProbe(db, row.id, probe);
         out.push({
           ...row,
           status: probe.online ? 'online' : 'offline',
@@ -4500,13 +4882,11 @@ app.post('/api/olts/discover', async (req, res) => {
   let snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
   let snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity) : 'public';
   if (!host && b.id != null) {
-    const row = db
-      .prepare("SELECT host, snmp_port, snmp_community FROM naps WHERE id = ? AND kind = 'olt'")
-      .get(Number(b.id)) as { host?: string; snmp_port?: number; snmp_community?: string } | undefined;
+    const row = readOltAccess(db, Number(b.id));
     if (!row) return res.status(404).json({ error: 'OLT not found' });
     host = String(row.host || '').trim();
-    snmpPort = Number(row.snmp_port) || 161;
-    snmpCommunity = row.snmp_community || 'public';
+    snmpPort = Number(row.snmpPort) || 161;
+    snmpCommunity = row.snmpCommunity || 'public';
   }
   if (!host) return res.status(400).json({ error: 'host / IP is required' });
   try {
@@ -4543,26 +4923,10 @@ const ONU_CACHE_TTL_MS = 60_000;
 const onuCache = new TtlCache<number, any>(ONU_CACHE_TTL_MS);
 
 app.get('/api/olts/:id/onus', async (req, res) => {
-  const row = db
-    .prepare(
-      `SELECT host, web_base_url, web_cookie, web_cf_client_id, web_cf_client_secret,
-              web_basic_user, web_basic_pass
-       FROM naps WHERE id = ? AND kind = 'olt'`
-    )
-    .get(Number(req.params.id)) as
-    | {
-        host?: string;
-        web_base_url?: string;
-        web_cookie?: string;
-        web_cf_client_id?: string;
-        web_cf_client_secret?: string;
-        web_basic_user?: string;
-        web_basic_pass?: string;
-      }
-    | undefined;
+  const row = readOltAccess(db, Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'OLT not found' });
   // Fall back to the management host when no separate web address is set.
-  const baseUrl = String(row.web_base_url || row.host || '').trim();
+  const baseUrl = String(row.webBaseUrl || row.host || '').trim();
   if (!baseUrl) {
     return res.status(400).json({ error: 'Set the OLT web address (or host) before reading ONUs.' });
   }
@@ -4591,11 +4955,11 @@ app.get('/api/olts/:id/onus', async (req, res) => {
       return pollOltOnus(
         {
           baseUrl,
-          cookie: row.web_cookie || null,
-          cfAccessClientId: row.web_cf_client_id || null,
-          cfAccessClientSecret: row.web_cf_client_secret || null,
-          basicUser: row.web_basic_user || null,
-          basicPass: row.web_basic_pass || null,
+          cookie: row.webCookie || null,
+          cfAccessClientId: row.webCfClientId || null,
+          cfAccessClientSecret: row.webCfClientSecret || null,
+          basicUser: row.webBasicUser || null,
+          basicPass: row.webBasicPass || null,
         },
         {
           limit,
@@ -4620,120 +4984,61 @@ app.post('/api/olts', async (req, res) => {
   if (!name) return res.status(400).json({ error: 'name is required' });
   if (!host) return res.status(400).json({ error: 'IP address / host is required' });
 
-  const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
-  const snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity).trim() : 'public';
-  // Several OLTs expose ONU data only through their web UI, which may live
-  // on a different hostname than the SNMP/management address.
-  const webBaseUrl = b.webBaseUrl != null ? String(b.webBaseUrl).trim() || null : null;
-  const webAuth = {
-    cf_id: b.webCfClientId != null ? String(b.webCfClientId).trim() || null : null,
-    cf_secret: b.webCfClientSecret != null ? String(b.webCfClientSecret).trim() || null : null,
-    basic_user: b.webBasicUser != null ? String(b.webBasicUser).trim() || null : null,
-    basic_pass: b.webBasicPass != null ? String(b.webBasicPass) || null : null,
-    cookie: b.webCookie != null ? String(b.webCookie).trim() || null : null,
-  };
-  const ports = Number(b.ports) || 8;
+  const patch = oltWriteFromBody({ ...b, name, host });
+  const snmpPort = patch.snmpPort ?? 161;
+  const snmpCommunity = patch.snmpCommunity || 'public';
   const mapDefault = getMapDefaultCenter();
-  const lat = b.lat != null ? Number(b.lat) : mapDefault.lat;
-  const lng = b.lng != null ? Number(b.lng) : mapDefault.lng;
-
   const probe = await probeOlt({ host, snmpPort, snmpCommunity });
-  const status = probe.online ? 'online' : 'offline';
-  const info = db
-    .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community, web_base_url, web_cf_client_id, web_cf_client_secret, web_basic_user, web_basic_pass, web_cookie,
-        vendor, model, sys_name, firmware, last_probe_at, probe_error)
-       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      name,
-      lat,
-      lng,
-      ports,
-      b.code ? String(b.code).trim() : null,
-      status,
-      b.address ? String(b.address).trim() : null,
-      host,
-      snmpPort,
-      snmpCommunity,
-      webBaseUrl,
-      webAuth.cf_id,
-      webAuth.cf_secret,
-      webAuth.basic_user,
-      webAuth.basic_pass,
-      webAuth.cookie,
-      probe.vendor || (b.vendor ? String(b.vendor) : null),
-      probe.model || (b.model ? String(b.model) : null),
-      probe.sysName,
-      probe.firmware,
-      new Date().toISOString(),
-      probe.error || null
-    );
-
-  const row = db.prepare(`${OLT_SELECT} AND id = ?`).get(info.lastInsertRowid) as any;
+  const created = createLinkedOlt(db, {
+    ...patch,
+    name,
+    host,
+    lat: patch.lat ?? mapDefault.lat,
+    lng: patch.lng ?? mapDefault.lng,
+    status: probe.online ? 'online' : 'offline',
+    vendor: probe.vendor || patch.vendor || null,
+    model: probe.model || patch.model || null,
+    sysName: probe.sysName,
+    firmware: probe.firmware,
+    lastProbeAt: new Date().toISOString(),
+    probeError: probe.error || null,
+  });
+  const row = readOltPublic(db, created.oltId);
   res.status(201).json({ ...row, online: probe.online, live: true, probe });
 });
 
 app.put('/api/olts/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const ex = db.prepare("SELECT * FROM naps WHERE id = ? AND kind = 'olt'").get(id) as any;
+  const ex = readOltPublic(db, id);
   if (!ex) return res.status(404).json({ error: 'not found' });
-  const b = req.body || {};
-  const host = b.host !== undefined ? String(b.host || '').trim() : ex.host;
-  const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : ex.snmp_port || 161;
-  const snmpCommunity =
-    b.snmpCommunity !== undefined ? String(b.snmpCommunity || 'public').trim() : ex.snmp_community || 'public';
+  const patch = oltWriteFromBody(req.body || {});
+  const host = patch.host !== undefined ? patch.host : ex.host;
+  const snmpPort = patch.snmpPort !== undefined ? patch.snmpPort : ex.snmpPort || 161;
+  const snmpCommunity = patch.snmpCommunity !== undefined ? patch.snmpCommunity : ex.snmpCommunity || 'public';
 
   let probe: Awaited<ReturnType<typeof probeOlt>> | null = null;
   let status = ex.status || 'offline';
   if (host) {
-    probe = await probeOlt({ host, snmpPort, snmpCommunity });
+    probe = await probeOlt({ host, snmpPort: snmpPort || 161, snmpCommunity: snmpCommunity || 'public' });
     status = probe.online ? 'online' : 'offline';
+    patch.status = status;
+    if (probe.vendor) patch.vendor = probe.vendor;
+    if (probe.model) patch.model = probe.model;
+    if (probe.sysName) patch.sysName = probe.sysName;
+    if (probe.firmware) patch.firmware = probe.firmware;
+    patch.lastProbeAt = new Date().toISOString();
+    patch.probeError = probe.error || null;
   }
 
-  db.prepare(
-    `UPDATE naps SET name=?, lat=?, lng=?, ports=?, code=?, status=?, address=?, host=?, snmp_port=?, snmp_community=?,
-      web_base_url=?, web_cf_client_id=?, web_cf_client_secret=?, web_basic_user=?, web_basic_pass=?, web_cookie=?,
-      vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
-  ).run(
-    b.name != null ? String(b.name).trim() : ex.name,
-    b.lat != null ? Number(b.lat) : ex.lat,
-    b.lng != null ? Number(b.lng) : ex.lng,
-    b.ports != null ? Number(b.ports) : ex.ports,
-    b.code !== undefined ? (b.code ? String(b.code).trim() : null) : ex.code,
-    status,
-    b.address !== undefined ? (b.address ? String(b.address).trim() : null) : ex.address,
-    host || null,
-    snmpPort,
-    snmpCommunity,
-    b.webBaseUrl !== undefined ? String(b.webBaseUrl || '').trim() || null : ex.web_base_url || null,
-    b.webCfClientId !== undefined ? String(b.webCfClientId || '').trim() || null : ex.web_cf_client_id || null,
-    b.webCfClientSecret !== undefined ? String(b.webCfClientSecret || '').trim() || null : ex.web_cf_client_secret || null,
-    b.webBasicUser !== undefined ? String(b.webBasicUser || '').trim() || null : ex.web_basic_user || null,
-    b.webBasicPass !== undefined ? String(b.webBasicPass || '') || null : ex.web_basic_pass || null,
-    b.webCookie !== undefined ? String(b.webCookie || '').trim() || null : ex.web_cookie || null,
-    probe?.vendor || (b.vendor !== undefined ? b.vendor || null : ex.vendor),
-    probe?.model || (b.model !== undefined ? b.model || null : ex.model),
-    probe?.sysName || ex.sys_name,
-    probe?.firmware || ex.firmware,
-    probe ? new Date().toISOString() : ex.last_probe_at,
-    probe?.error || null,
-    id
-  );
-
-  const row = db.prepare(`${OLT_SELECT} AND id = ?`).get(id) as any;
+  const updated = updateLinkedOlt(db, id, patch);
+  if (!updated) return res.status(404).json({ error: 'not found' });
+  const row = readOltPublic(db, updated.oltId);
   res.json({ ...row, online: status === 'online', live: !!probe, probe });
 });
 
 app.delete('/api/olts/:id', (req, res) => {
-  const id = Number(req.params.id);
-  const ex = db.prepare("SELECT * FROM naps WHERE id = ? AND kind = 'olt'").get(id) as any;
-  if (!ex) return res.status(404).json({ error: 'not found' });
-  const children = (db.prepare('SELECT COUNT(*) AS c FROM naps WHERE parent_id = ?').get(id) as any).c;
-  if (children > 0) return res.status(400).json({ error: 'Remove child NAPs first.' });
-  db.prepare('DELETE FROM naps WHERE id = ?').run(id);
-  db.prepare('DELETE FROM map_connectors WHERE kind = ? AND (from_id = ? OR to_id = ?)').run('server-olt', id, id);
-  db.prepare('DELETE FROM map_connectors WHERE kind = ? AND (from_id = ? OR to_id = ?)').run('olt-nap', id, id);
+  const result = deleteOltInventory(db, Number(req.params.id));
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
   res.json({ ok: true });
 });
 
@@ -4762,6 +5067,10 @@ app.get('/api/naps', (req, res) => {
 app.post('/api/naps', (req, res) => {
   const b = req.body || {};
   if (!b.name?.trim()) return res.status(400).json({ error: 'name is required' });
+  if (String(b.kind || 'nap') === 'olt') {
+    const created = createLinkedOlt(db, { ...oltWriteFromBody(b), name: String(b.name).trim() });
+    return res.status(201).json(readNapJoined(db, created.napId));
+  }
   // One output line of a splitter carries one unit, so refuse a port another
   // box, splitter or subscriber already holds.
   const napOriginKind = b.originSplitterId ? 'splitter' : 'nap';
@@ -4821,6 +5130,11 @@ app.put('/api/naps/:id', (req, res) => {
   const ex = db.prepare('SELECT * FROM naps WHERE id = ?').get(id) as any;
   if (!ex) return res.status(404).json({ error: 'not found' });
   const b = req.body || {};
+  if (ex.kind === 'olt') {
+    const updated = updateLinkedOlt(db, id, oltWriteFromBody(b));
+    if (!updated) return res.status(404).json({ error: 'not found' });
+    return res.json(readNapJoined(db, updated.napId));
+  }
   const originSplitterId =
     b.originSplitterId !== undefined
       ? b.originSplitterId != null && b.originSplitterId !== ''
@@ -4962,6 +5276,12 @@ app.get('/api/naps/:id/subscribers', (req, res) => {
 
 app.delete('/api/naps/:id', (req, res) => {
   const id = Number(req.params.id);
+  const kind = (db.prepare('SELECT kind FROM naps WHERE id = ?').get(id) as { kind?: string } | undefined)?.kind;
+  if (kind === 'olt') {
+    const result = deleteOltMapNode(db, id);
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    return res.json({ ok: true });
+  }
   const used = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users WHERE nap_id = ?').get(id) as any).c;
   if (used > 0) return res.status(400).json({ error: 'NAP is assigned to clients. Reassign them first.' });
   const children = (db.prepare('SELECT COUNT(*) AS c FROM naps WHERE parent_id = ?').get(id) as any).c;
@@ -5590,6 +5910,7 @@ app.post('/api/notifications/send', async (req, res) => {
   const b = req.body || {};
   if (!b.message) return res.status(400).json({ error: 'message is required' });
   const target = b.target === 'client' ? 'client' : b.target === 'selected' ? 'selected' : 'all';
+  const type = typeof b.type === 'string' && /^[a-z_][a-z0-9_]{0,40}$/.test(b.type) ? b.type : undefined;
   const result = await sendManual({
     channel: b.channel || 'email',
     target,
@@ -5597,8 +5918,63 @@ app.post('/api/notifications/send', async (req, res) => {
     clientIds: Array.isArray(b.clientIds) ? b.clientIds.map((x: any) => Number(x)) : undefined,
     subject: b.subject,
     message: b.message,
+    type,
   });
   res.json(result);
+});
+
+app.get('/api/notifications/templates', (_req, res) => {
+  res.json({
+    templates: listReminderTemplates(),
+    tokens: REMINDER_TOKENS,
+    moreTokens: EXTRA_REMINDER_TOKENS,
+  });
+});
+
+app.post('/api/notifications/templates', (req, res) => {
+  try {
+    res.status(201).json(createReminderTemplate(req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not save template' });
+  }
+});
+
+app.put('/api/notifications/templates/:id', (req, res) => {
+  try {
+    res.json(updateReminderTemplate(Number(req.params.id), req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not update template' });
+  }
+});
+
+app.delete('/api/notifications/templates/:id', (req, res) => {
+  try {
+    deleteReminderTemplate(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not delete template' });
+  }
+});
+
+app.post('/api/notifications/templates/:id/reset', (req, res) => {
+  try {
+    res.json(resetReminderTemplate(Number(req.params.id)));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not reset template' });
+  }
+});
+
+app.get('/api/notifications/merge-fields', (req, res) => {
+  const raw = req.query.clientId;
+  const clientId = raw != null && String(raw) !== '' ? Number(raw) : null;
+  if (clientId != null && !Number.isFinite(clientId)) return res.status(400).json({ error: 'Invalid subscriber' });
+  const fields = mergeFieldsFor(clientId);
+  if (!fields) return res.status(404).json({ error: 'Subscriber not found' });
+  res.json(fields);
+});
+
+app.get('/api/notifications/audience', (_req, res) => {
+  res.json(listNotifyAudience());
 });
 
 // Run the reminder + auto-disable automations immediately (also runs on a timer).
@@ -5823,7 +6199,7 @@ server.listen(PORT, () => {
   console.log(`MT-Billing API listening on http://localhost:${PORT}`);
   logApplianceProfile();
   const ap = getApplianceProfile();
-  // startUptime/startNotifyScheduler/startUsageScheduler/startRouterSyncScheduler
+  // startUptime/startBillingPolicyScheduler/startUsageScheduler/startRouterSyncScheduler
   // each run a full-table-scanning pass immediately on call (unlike
   // startStatusHub/startOutageMonitor, which already defer their first run a
   // few seconds). Kicking off four such passes in the same tick spikes memory
@@ -5831,14 +6207,14 @@ server.listen(PORT, () => {
   // restart, when the box is already under pressure and the dataset just got
   // bigger. Stagger them instead of firing the whole burst at once.
   // On RPi/thin PC, intervals stretch so Cloudflare + panel API stay responsive.
+  // Reminders, grace/disable and dunning SMS share this one timer.
   startStatusHub(ap.intervals.statusHub);
   startOutageMonitor(ap.intervals.outage);
   startUptime(ap.intervals.uptime);
   startNocMonitor(ap.intervals.noc);
   setTimeout(() => startUsageScheduler(ap.intervals.usage), ap.appliance ? 45_000 : 15_000);
   setTimeout(() => startRouterSyncScheduler(ap.intervals.routerSync), ap.appliance ? 60_000 : 30_000);
-  setTimeout(() => startNotifyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
-  setTimeout(() => startIspDunningScheduler(), ap.appliance ? 120_000 : 60_000);
+  setTimeout(() => startBillingPolicyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
   setTimeout(() => startDbSyncScheduler(ap.intervals.dbSync ?? ap.intervals.routerSync), ap.appliance ? 75_000 : 40_000);
   setTimeout(() => startAutoBackupScheduler(15 * 60 * 1000), ap.appliance ? 150_000 : 90_000);
   setTimeout(() => startAcsAutolinkScheduler(), ap.appliance ? 120_000 : 60_000);

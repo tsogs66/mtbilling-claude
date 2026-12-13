@@ -6,7 +6,7 @@ import { Router, type Request, type Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db } from './db.js';
-import { finalizeJobOrder } from './ispDesk.js';
+import { applyMaterialStockDelta, finalizeJobOrder, normalizeMaterialsJson } from './ispDesk.js';
 import { fetchDhcpLeases, removeHotspotActive, type RouterConn } from './mikrotik.js';
 import {
   listOutageServiceCatalog,
@@ -18,6 +18,7 @@ import {
   changePppoeUserPlan,
   ensureFreshPayLink,
   openInvoiceBalanceForUser,
+  recordInvoicePayment,
   refreshInvoiceStatus,
   syncPendingPaymentLinkAmount,
 } from './billing.js';
@@ -585,12 +586,21 @@ ispOpsRouter.get('/job-orders', (req, res) => {
 
 ispOpsRouter.post('/job-orders', (req, res) => {
   const b = req.body || {};
+  let materialsJson: string | null = null;
+  try {
+    materialsJson = normalizeMaterialsJson(b.materials_json);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : 'materials-json-invalid';
+    return res.status(400).json({ error: msg });
+  }
   const number = nextNumber('JO', 'job_orders', 'number');
+  const status = b.status || 'open';
   const info = db
     .prepare(
       `INSERT INTO job_orders
-       (number, pppoe_user_id, customer_name, contact, address, lat, lng, type, status, priority, assigned_to, description, notes, scheduled_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (number, pppoe_user_id, customer_name, contact, address, lat, lng, type, status, priority, assigned_to, description, notes, scheduled_at,
+        due_at, onu_serial, photo_note, materials_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       number,
@@ -601,14 +611,25 @@ ispOpsRouter.post('/job-orders', (req, res) => {
       b.lat ?? null,
       b.lng ?? null,
       b.type || 'repair',
-      b.status || 'open',
+      status,
       b.priority || 'normal',
       b.assigned_to || null,
       b.description || null,
       b.notes || null,
-      b.scheduled_at || null
+      b.scheduled_at || null,
+      b.due_at || null,
+      b.onu_serial || null,
+      b.photo_note || null,
+      materialsJson
     );
-  res.status(201).json(db.prepare('SELECT * FROM job_orders WHERE id = ?').get(info.lastInsertRowid));
+  const id = Number(info.lastInsertRowid);
+  try {
+    finalizeJobOrder(id, 'open');
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : 'job-finalize-failed';
+    return res.status(400).json({ error: msg });
+  }
+  res.status(201).json(db.prepare('SELECT * FROM job_orders WHERE id = ?').get(id));
 });
 
 ispOpsRouter.put('/job-orders/:id', (req, res) => {
@@ -616,15 +637,16 @@ ispOpsRouter.put('/job-orders/:id', (req, res) => {
   const ex = db.prepare('SELECT * FROM job_orders WHERE id = ?').get(id) as any;
   if (!ex) return res.status(404).json({ error: 'not found' });
   const b = req.body || {};
-if (b.materials_json != null && String(b.materials_json).trim()) {
+  let materialsJson = ex.materials_json as string | null;
+  if (b.materials_json !== undefined) {
     try {
-      const parsed = JSON.parse(String(b.materials_json));
-      if (!Array.isArray(parsed)) return res.status(400).json({ error: 'materials-json-invalid' });
-    } catch {
-      return res.status(400).json({ error: 'materials-json-invalid' });
+      materialsJson = normalizeMaterialsJson(b.materials_json);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'materials-json-invalid';
+      return res.status(400).json({ error: msg });
     }
   }
-    const status = b.status !== undefined ? b.status : ex.status;
+  const status = b.status !== undefined ? b.status : ex.status;
   const type = b.type !== undefined ? b.type : ex.type;
   const completed_at =
     status === 'completed' ? b.completed_at || ex.completed_at || new Date().toISOString() : status !== 'completed' ? null : ex.completed_at;
@@ -654,11 +676,17 @@ if (b.materials_json != null && String(b.materials_json).trim()) {
     b.due_at !== undefined ? b.due_at || null : ex.due_at,
     b.onu_serial !== undefined ? b.onu_serial || null : ex.onu_serial,
     b.photo_note !== undefined ? b.photo_note || null : ex.photo_note,
-    b.materials_json !== undefined ? b.materials_json || null : ex.materials_json,
+    materialsJson,
     id
   );
   try {
+    const wasApplied = !!ex.stock_applied;
     finalizeJobOrder(id, String(ex.status || ''));
+    // Stock already taken: later edits adjust by the difference so a qty change
+    // does not deduct the whole list a second time.
+    if (wasCompleted && wasApplied && String(status) === 'completed' && String(ex.materials_json || '') !== String(materialsJson || '')) {
+      applyMaterialStockDelta(ex.materials_json, materialsJson);
+    }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : 'job-finalize-failed';
     return res.status(400).json({ error: msg });
@@ -800,29 +828,22 @@ ispOpsRouter.post('/invoices/batch', (req, res) => {
   res.json({ ok: true, created });
 });
 
-ispOpsRouter.post('/invoices/:id/pay', (req, res) => {
+ispOpsRouter.post('/invoices/:id/pay', async (req, res) => {
   const id = Number(req.params.id);
-  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as any;
-  if (!inv) return res.status(404).json({ error: 'not found' });
-  if (inv.status === 'void') return res.status(400).json({ error: 'Invoice is void' });
-  const amount = Number(req.body?.amount ?? inv.amount - inv.amount_paid);
-  if (!(amount > 0)) return res.status(400).json({ error: 'Invalid amount' });
-  db.prepare(
-    `INSERT INTO invoice_payments (invoice_id, amount, method, transaction_id, note) VALUES (?, ?, ?, ?, ?)`
-  ).run(id, amount, req.body?.method || 'cash', req.body?.transaction_id || null, req.body?.note || null);
-  db.prepare('UPDATE invoices SET amount_paid = amount_paid + ? WHERE id = ?').run(amount, id);
-  refreshInvoiceStatus(id);
-  // Mirror into sales transactions for reports
-  db.prepare(
-    `INSERT INTO transactions (pppoe_user_id, customer_name, amount, type, receipt_json)
-     VALUES (?, ?, ?, 'payment', ?)`
-  ).run(
-    inv.pppoe_user_id,
-    inv.customer_name,
-    amount,
-    JSON.stringify({ invoice: inv.number, method: req.body?.method || 'cash' })
-  );
-  res.json(db.prepare('SELECT * FROM invoices WHERE id = ?').get(id));
+  try {
+    const result = await recordInvoicePayment(id, {
+      amount: req.body?.amount,
+      method: req.body?.method,
+      note: req.body?.note,
+      months: req.body?.months,
+      extendMonths: req.body?.extendMonths,
+    });
+    res.json({ ...(result.invoice as object), receipt: result.receipt, transactionId: result.transactionId, payment: result });
+  } catch (e: any) {
+    const msg = e?.message || 'payment-failed';
+    const code = /not found/i.test(msg) ? 404 : 400;
+    res.status(code).json({ error: msg });
+  }
 });
 
 ispOpsRouter.post('/invoices/:id/void', (req, res) => {

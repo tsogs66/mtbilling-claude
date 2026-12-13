@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Mail, MessageSquare, Send, PlayCircle, Bell, Clock, PowerOff } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, StatusBadge, Toggle, TabBar, Flash, DataTable, FormField } from '../components/ui';
+import { ReminderComposer } from '../components/ReminderComposer';
+import { NapSubscriberPicker } from '../components/NapSubscriberPicker';
 import { api } from '../api';
+import { useMergeFields, useNotifyAudience, useReminderCatalog } from '../lib/reminders';
 
 const TYPE_LABEL: Record<string, string> = {
   manual: 'Manual',
@@ -16,66 +20,10 @@ const TYPE_LABEL: Record<string, string> = {
   portal_activation: 'Portal activation',
   installation_success: 'Successful installation',
   fair_use_alert: 'Fair-use alert',
+  dunning: 'Dunning SMS',
+  bulk_reminder: 'Bulk reminder',
+  outage_notice: 'Outage notice',
 };
-
-const TEMPLATES = [
-  {
-    key: 'maintenance',
-    label: 'Scheduled Maintenance',
-    subject: 'Scheduled Network Maintenance',
-    message:
-      'Dear valued subscriber, we will be performing scheduled network maintenance in your area. A brief service interruption may occur during this window. We apologize for any inconvenience and thank you for your patience.',
-  },
-  {
-    key: 'repair',
-    label: 'Repair in Progress',
-    subject: 'Network Repair in Progress',
-    message:
-      'Dear subscriber, our technical team is currently repairing a network issue affecting your area. We are working to restore normal service as quickly as possible and will keep you updated. Thank you for your understanding.',
-  },
-  {
-    key: 'commissioning',
-    label: 'Commissioning / Activation',
-    subject: 'Service Commissioning',
-    message:
-      'Hello! Your connection is scheduled for commissioning and activation. Kindly ensure your equipment is powered on and accessible. Please contact our support team if you need any assistance.',
-  },
-  {
-    key: 'successful_installation',
-    label: 'Successful Installation',
-    subject: 'Installation Complete',
-    message:
-      'Hi {name}, your internet installation is complete! Account #{account} ({plan}) is ready. Welcome aboard — enjoy your connection. For billing and support, open your subscriber portal: {portal_url}',
-  },
-  {
-    key: 'portal_activation',
-    label: 'Portal Account Activation',
-    subject: 'Subscriber Portal Access',
-    message:
-      'Hi {name}, your subscriber portal is now active. Account number: {account}. Default password: {password} (your registered mobile number). Sign in here: {portal_url}. Please change your password after the first login.',
-  },
-  {
-    key: 'outage',
-    label: 'Internet Outage',
-    subject: 'Internet Outage Notice',
-    message:
-      'Dear subscriber, we are aware of an internet outage affecting your area and are coordinating with our upstream provider to restore service at the earliest time. We appreciate your patience and apologize for the inconvenience.',
-  },
-  {
-    key: 'payment_reminder',
-    label: 'Payment Reminder',
-    subject: 'Payment Reminder',
-    message:
-      'Hi {name}, this is a friendly reminder that your {plan} plan (Account #{account}) is due on {due}. Amount due: {amount}. Please settle on or before the due date to avoid interruption of service. Thank you!',
-  },
-  {
-    key: 'payment_confirmation',
-    label: 'Payment Confirmation',
-    subject: 'Payment Confirmation',
-    message:
-      'Hi {name}, we have received your payment of {amount} for your {plan} plan (Account #{account}). Your service is active until {due}. Thank you for your payment!',
-  },
-];
 
 const TABS = [
   { key: 'send', label: 'Send' },
@@ -98,19 +46,22 @@ const SMS_PROVIDER_DEFAULTS: Record<string, { sms_api_url: string }> = {
 };
 
 export default function Notifications() {
+  const [params] = useSearchParams();
+  const requestedTab = params.get('tab') || '';
   const [settings, setSettings] = useState<any>(null);
   const [logs, setLogs] = useState<any[]>([]);
-  const [clients, setClients] = useState<any[]>([]);
   const [channel, setChannel] = useState<'email' | 'sms' | 'both'>('email');
   const [target, setTarget] = useState<'all' | 'selected'>('all');
   const [selected, setSelected] = useState<number[]>([]);
-  const [clientSearch, setClientSearch] = useState('');
+  const [napIds, setNapIds] = useState<number[]>([]);
   const [subject, setSubject] = useState('Notice');
   const [message, setMessage] = useState('');
+  const catalog = useReminderCatalog();
+  const audience = useNotifyAudience();
   const [banner, setBanner] = useState('');
   const [bannerType, setBannerType] = useState<'success' | 'error' | 'info'>('success');
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState('send');
+  const [tab, setTab] = useState(TABS.some((t) => t.key === requestedTab) ? requestedTab : 'send');
   const [smtpPass, setSmtpPass] = useState('');
   const [smsPass, setSmsPass] = useState('');
 
@@ -118,26 +69,15 @@ export default function Notifications() {
 
   useEffect(() => {
     api.get('/notifications/settings').then((r) => setSettings(r.data));
-    api.get('/clients').then((r) => setClients(r.data));
     loadLogs();
   }, []);
 
-  const applyTemplate = (key: string) => {
-    const t = TEMPLATES.find((x) => x.key === key);
-    if (!t) return;
-    setSubject(t.subject);
-    setMessage(t.message);
-  };
-
-  const toggleClient = (id: number) =>
-    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
-
-  const filteredClients = clients.filter(
-    (c) =>
-      !clientSearch ||
-      (c.customer || '').toLowerCase().includes(clientSearch.toLowerCase()) ||
-      (c.username || '').toLowerCase().includes(clientSearch.toLowerCase())
-  );
+  useEffect(() => {
+    if (!napIds.length) return;
+    const allow = new Set(napIds);
+    setSelected(audience.subscribers.filter((s) => s.napId != null && allow.has(s.napId)).map((s) => s.id));
+    setTarget('selected');
+  }, [napIds, audience.subscribers]);
 
   const saveSettings = async (patch: any) => {
     const next = { ...settings, ...patch };
@@ -172,6 +112,8 @@ export default function Notifications() {
       });
       flash(`Sent to ${r.data.sent} client(s) via ${channel.toUpperCase()} (${r.data.skipped} skipped — no address on file).`);
       loadLogs();
+    } catch (e: any) {
+      flash(e?.response?.data?.error || e?.message || 'Send failed.', 'error');
     } finally {
       setBusy(false);
     }
@@ -181,7 +123,9 @@ export default function Notifications() {
     setBusy(true);
     try {
       const r = await api.post('/notifications/run');
-      flash(`Automations run: ${r.data.remindersSent} reminder(s) sent, ${r.data.marked} marked non-payment, ${r.data.disabled} auto-disabled.`);
+      flash(
+        `Policy run: ${r.data.remindersSent} reminder(s) sent, ${r.data.marked} marked non-payment, ${r.data.disabled} auto-disabled, ${r.data.dunningSent ?? 0} dunning SMS.`
+      );
       loadLogs();
     } finally {
       setBusy(false);
@@ -190,18 +134,8 @@ export default function Notifications() {
 
   const setS = (patch: any) => setSettings((s: any) => ({ ...s, ...patch }));
 
-  const previewFill = (text: string) =>
-    String(text || '')
-      .replace(/\{name\}/gi, 'Juan Dela Cruz')
-      .replace(/\{account\}/gi, '1001')
-      .replace(/\{plan\}/gi, 'Fiber 25')
-      .replace(/\{amount\}/gi, '₱1,500.00')
-      .replace(/\{due\}/gi, '2026-08-15')
-      .replace(/\{username\}/gi, 'juan.d')
-      .replace(/\{password\}/gi, '09171234567')
-      .replace(/\{default_password\}/gi, '09171234567')
-      .replace(/\{portal_url\}/gi, 'billing.example.com/portal')
-      .replace(/\{portal_link\}/gi, 'billing.example.com/portal');
+  const previewId = target === 'all' ? null : (selected[0] ?? null);
+  const { fields, caption } = useMergeFields(previewId, target === 'all' || selected.length > 0);
 
   const smsProvider = String(settings?.sms_provider || 'isms').toLowerCase();
   const setSmsProvider = (provider: string) => {
@@ -235,23 +169,8 @@ export default function Notifications() {
       {tab === 'send' && (
         <Card title="Send Notification">
           <div className="space-y-3">
-            <FormField label="Channel" hint="Uses each client's saved email and/or SMS contact number.">
-              <div className="flex flex-wrap gap-2">
-                {([['email', 'Email', Mail], ['sms', 'SMS', MessageSquare], ['both', 'Both', Send]] as const).map(([key, label, Icon]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setChannel(key)}
-                    className={`flex items-center gap-2 px-3 py-2 sm:py-1.5 rounded-lg text-sm border min-h-[40px] ${channel === key ? 'bg-brand-500 text-white border-brand-500' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
-                  >
-                    <Icon size={15} /> {label}
-                  </button>
-                ))}
-              </div>
-            </FormField>
-
-            <FormField label="Recipients">
-              <div className="flex flex-wrap gap-2 mb-2">
+            <FormField label="Recipients" hint="Tick NAP boxes to select everyone on them, then untick anyone who should be skipped.">
+              <div className="flex flex-wrap gap-2 mb-3">
                 {(['all', 'selected'] as const).map((t) => (
                   <button
                     key={t}
@@ -259,96 +178,41 @@ export default function Notifications() {
                     onClick={() => setTarget(t)}
                     className={`px-3 py-2 sm:py-1.5 rounded-lg text-sm border min-h-[40px] ${target === t ? 'bg-brand-500 text-white border-brand-500' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
                   >
-                    {t === 'all' ? 'All clients' : `Selected (${selected.length})`}
+                    {t === 'all' ? 'All clients' : `Choose subscribers (${selected.length})`}
                   </button>
                 ))}
               </div>
               {target === 'selected' && (
-                <div className="border border-slate-200 rounded-lg">
-                  <input
-                    value={clientSearch}
-                    onChange={(e) => setClientSearch(e.target.value)}
-                    placeholder="Search clients..."
-                    className="w-full text-sm px-3 py-2.5 border-b border-slate-100 focus:outline-none"
-                  />
-                  <div className="max-h-40 overflow-y-auto">
-                    {filteredClients.map((c) => (
-                      <label key={c.id} className="flex items-start sm:items-center gap-2 px-3 py-2 text-sm hover:bg-slate-50 cursor-pointer">
-                        <input type="checkbox" className="mt-1 sm:mt-0 shrink-0" checked={selected.includes(c.id)} onChange={() => toggleClient(c.id)} />
-                        <span className="text-slate-700 min-w-0 flex-1 break-words">{c.customer || c.username}</span>
-                        <span className="text-slate-400 text-xs shrink-0 max-w-[40%] truncate text-right">{c.email || c.contact || 'no contact'}</span>
-                      </label>
-                    ))}
-                    {filteredClients.length === 0 && <div className="px-3 py-3 text-sm text-slate-400">No clients found.</div>}
-                  </div>
-                </div>
+                <NapSubscriberPicker
+                  naps={audience.naps}
+                  subscribers={audience.subscribers}
+                  selectedNapIds={napIds}
+                  onNapIds={setNapIds}
+                  selectedIds={selected}
+                  onSelectedIds={setSelected}
+                  loading={audience.loading}
+                />
               )}
             </FormField>
 
-            <FormField label="Message template">
-              <select className="input" defaultValue="" onChange={(e) => applyTemplate(e.target.value)}>
-                <option value="">— Choose a preformatted template —</option>
-                {TEMPLATES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
-              </select>
-              <p className="text-xs text-slate-400 mt-1">
-                Tokens: <code>{'{name}'}</code>, <code>{'{account}'}</code>, <code>{'{plan}'}</code>,{' '}
-                <code>{'{amount}'}</code>, <code>{'{due}'}</code>, <code>{'{password}'}</code> (default = mobile),{' '}
-                <code>{'{portal_url}'}</code>. Edit the portal link under{' '}
-                <a href="/subscriber-portal" className="text-brand-600 hover:underline">
-                  Subscriber Portal → Portal page
-                </a>
-                .
-              </p>
-            </FormField>
-
-            {channel !== 'sms' && (
-              <FormField label="Subject (email)">
-                <input className="input" value={subject} onChange={(e) => setSubject(e.target.value)} />
-              </FormField>
-            )}
-            <FormField label="Message">
-              <textarea className="input min-h-[110px]" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Type your announcement or reminder…" />
-            </FormField>
-
-            {/* Live preview of what subscribers will receive */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Preview</div>
-              <p className="text-xs text-slate-400">
-                Sample fill:{' '}
-                <code className="text-slate-600">
-                  {'{name}=Juan · {account}=1001 · {plan}=Fiber 25 · {password}=0917… · {portal_url}=…/portal'}
-                </code>
-              </p>
-              {(channel === 'email' || channel === 'both') && (
-                <div className="rounded-lg border border-slate-200 bg-white overflow-hidden shadow-sm">
-                  <div className="px-3 py-2 bg-slate-800 text-white text-xs flex items-center gap-2">
-                    <Mail size={14} /> Email preview
-                  </div>
-                  <div className="px-4 py-3 space-y-2 text-sm">
-                    <div>
-                      <span className="text-xs text-slate-400">Subject</span>
-                      <div className="font-medium text-slate-800">{previewFill(subject) || '(no subject)'}</div>
-                    </div>
-                    <div className="border-t border-slate-100 pt-2 whitespace-pre-wrap text-slate-700 leading-relaxed">
-                      {previewFill(message) || <span className="text-slate-400 italic">Message body…</span>}
-                    </div>
-                  </div>
-                </div>
-              )}
-              {(channel === 'sms' || channel === 'both') && (
-                <div className="max-w-sm rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3 shadow-sm">
-                  <div className="text-xs text-emerald-700 font-semibold mb-2 flex items-center gap-1.5">
-                    <MessageSquare size={14} /> SMS preview
-                  </div>
-                  <div className="rounded-2xl rounded-bl-md bg-white border border-emerald-100 px-3 py-2 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                    {previewFill(message) || <span className="text-slate-400 italic">SMS text…</span>}
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-2 text-right">
-                    ~{previewFill(message).length} chars
-                  </div>
-                </div>
-              )}
-            </div>
+            <ReminderComposer
+              templates={catalog.templates}
+              tokens={catalog.tokens}
+              moreTokens={catalog.moreTokens}
+              channel={channel}
+              onChannel={setChannel}
+              subject={subject}
+              onSubject={setSubject}
+              message={message}
+              onMessage={setMessage}
+              fields={fields}
+              previewCaption={caption}
+              allowManage
+              onCreate={async (label) => { await catalog.save({ label, subject, message }); }}
+              onUpdate={async (t) => { await catalog.update(t.id, { label: t.label, subject, message }); }}
+              onReset={(t) => catalog.reset(t.id)}
+              onDelete={async (t) => { await catalog.remove(t.id); }}
+            />
 
             <button type="button" className="btn-primary w-full sm:w-auto justify-center" onClick={send} disabled={busy}>
               <Send size={16} /> {busy ? 'Sending…' : target === 'all' ? 'Send to all clients' : `Send to ${selected.length} selected`}
@@ -358,8 +222,12 @@ export default function Notifications() {
       )}
 
       {tab === 'automation' && (
-        <Card title="Reminder & Auto-disable Settings">
+        <Card title="Enforcement & dunning policy">
           <div className="space-y-4">
+            <p className="text-sm text-slate-500">
+              One policy for expiry reminders, the non-payment grace window, auto-disable, and past-due dunning SMS.
+              Reminders, profile changes, disconnection, and dunning texts run on the same schedule.
+            </p>
             <Row icon={<Bell size={16} className="text-brand-500" />} label="Expiry reminders" desc="Notify clients before their plan expires">
               <Toggle label="Expiry reminders" on={!!settings.reminder_enabled} onChange={() => saveSettings({ reminder_enabled: settings.reminder_enabled ? 0 : 1 })} />
             </Row>
@@ -389,7 +257,7 @@ export default function Notifications() {
               <Toggle label="Auto-disable on non-payment" on={!!settings.autodisable_enabled} onChange={() => saveSettings({ autodisable_enabled: settings.autodisable_enabled ? 0 : 1 })} />
             </Row>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
-              <span className="text-slate-500">Grace hours after due date (within grace → non-payment profile)</span>
+              <span className="text-slate-500">Grace hours after due date (within grace → non-payment profile, then disable)</span>
               <input
                 type="number"
                 min={1}
@@ -398,9 +266,59 @@ export default function Notifications() {
                 onChange={(e) => saveSettings({ autodisable_hours: Number(e.target.value) })}
               />
             </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
+              <span className="text-slate-500">Non-payment profile used when the subscriber has no expiration profile of their own</span>
+              <input
+                className="input w-full sm:w-48"
+                value={settings.non_payment_profile || 'non-payments'}
+                onChange={(e) => setS({ non_payment_profile: e.target.value })}
+                onBlur={(e) => saveSettings({ non_payment_profile: e.target.value.trim() || 'non-payments' })}
+              />
+            </div>
+
+            <div className="border-t border-slate-100 pt-3" />
+
+            <Row
+              icon={<MessageSquare size={16} className="text-amber-600" />}
+              label="Automatic dunning SMS"
+              desc="Text subscribers on the warn days below, using the template. The same pass that enforces grace and disable sends these — there is no second dunning clock. Send a batch immediately from Operations Desk → Aging."
+            >
+              <Toggle label="Automatic dunning SMS" on={!!settings.dunning_enabled} onChange={() => saveSettings({ dunning_enabled: settings.dunning_enabled ? 0 : 1 })} />
+            </Row>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
+              <span className="text-slate-500">Warn on these days past due (comma-separated, 0 = due today)</span>
+              <input
+                className="input w-full sm:w-40"
+                value={settings.dunning_warn_days ?? '0,3'}
+                onChange={(e) => setS({ dunning_warn_days: e.target.value })}
+                onBlur={(e) => saveSettings({ dunning_warn_days: e.target.value.trim() })}
+              />
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
+              <span className="text-slate-500">Disconnect day named in the SMS ({'{disconnect}'}). Grace hours above is when the account is actually disabled.</span>
+              <input
+                type="number"
+                min={0}
+                className="input w-full sm:w-20 text-center"
+                value={settings.dunning_disconnect_day ?? 7}
+                onChange={(e) => saveSettings({ dunning_disconnect_day: Number(e.target.value) })}
+              />
+            </div>
+            <div className="pl-0 sm:pl-7 space-y-1">
+              <label className="text-sm text-slate-500 block">Dunning SMS template</label>
+              <textarea
+                className="input min-h-[80px]"
+                value={settings.dunning_message || ''}
+                onChange={(e) => setS({ dunning_message: e.target.value })}
+                onBlur={(e) => saveSettings({ dunning_message: e.target.value })}
+              />
+              <p className="text-xs text-slate-400">
+                Tokens: <code>{'{name}'}</code>, <code>{'{username}'}</code>, <code>{'{days}'}</code>, <code>{'{disconnect}'}</code>.
+              </p>
+            </div>
 
             <div className="border-t border-slate-100 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-slate-400 flex items-center gap-1.5"><Clock size={14} /> Runs automatically every 5 minutes.</div>
+              <div className="text-xs text-slate-400 flex items-center gap-1.5"><Clock size={14} /> One scheduler runs reminders, grace/disable, and dunning SMS together (about every 5 minutes).</div>
               <button type="button" className="inline-flex items-center gap-2 text-sm border border-slate-200 rounded-lg px-3 py-1.5 hover:bg-slate-50 text-slate-600" onClick={runNow} disabled={busy}>
                 <PlayCircle size={15} /> Run checks now
               </button>

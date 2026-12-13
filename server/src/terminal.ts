@@ -73,7 +73,7 @@ const DEMO_RESPONSES: Record<string, string> = {
     '     /ip address print',
     '     /interface print',
     '',
-    'Configure router API/SSH credentials under System Settings → Router Management.',
+    'Configure router API/SSH credentials under Network → Routers.',
   ].join('\r\n'),
 };
 
@@ -369,7 +369,7 @@ export function initTerminalWs(server: Server) {
           return;
         }
         if (!router.api_user) {
-          ws.send(JSON.stringify({ type: 'status', mode: 'error', message: 'Set API user/password in Router Management.' }));
+          ws.send(JSON.stringify({ type: 'status', mode: 'error', message: 'Set API user/password under Network → Routers.' }));
           startLineMode();
           return;
         }

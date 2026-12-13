@@ -1,7 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
-import Layout from './components/Layout';
-import { PageStub } from './components/ui';
 import { permissionForPath } from './navConfig';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
@@ -13,7 +11,6 @@ import Inventory from './pages/Inventory';
 import Hotspot from './pages/Hotspot';
 import Logs from './pages/Logs';
 import Company from './pages/Company';
-import Uptime from './pages/Uptime';
 import StatusHub from './pages/StatusHub';
 import OutageMonitor from './pages/OutageMonitor';
 import Notifications from './pages/Notifications';
@@ -29,8 +26,6 @@ import AiScripting from './pages/AiScripting';
 import TerminalPage from './pages/Terminal';
 import SubscriberPay from './pages/SubscriberPay';
 import PayPortal from './pages/PayPortal';
-import UsageStats from './pages/UsageStats';
-import FairUseAlerts from './pages/FairUseAlerts';
 import TechTools from './pages/TechTools';
 import JobOrders from './pages/JobOrders';
 import Invoices from './pages/Invoices';
@@ -38,7 +33,6 @@ import Finance from './pages/Finance';
 import ClientPortal from './pages/ClientPortal';
 import PortalAdmin from './pages/PortalAdmin';
 import MerchantPortal from './pages/MerchantPortal';
-import RogueMacs from './pages/RogueMacs';
 import Twingate from './pages/Twingate';
 import Noc from './pages/Noc';
 import CpeTr069 from './pages/CpeTr069';
@@ -90,19 +84,16 @@ function RequireAccess({ children }: { children: React.ReactNode }) {
   const { canAccess } = useAuth();
   const loc = useLocation();
   const perm = permissionForPath(loc.pathname);
-  if (!canAccess(perm)) {
+  // Area-outage publishing moved here from Operations Desk (pppoe). Staff who
+  // could publish before can still open this page from the desk pointer.
+  const allowed = canAccess(perm) || (loc.pathname === '/outage-monitor' && canAccess('pppoe'));
+  if (!allowed) {
     if (canAccess('dashboard') && loc.pathname !== '/') return <Navigate to="/" replace />;
     if (canAccess('license') && loc.pathname !== '/license') return <Navigate to="/license" replace />;
     return <Navigate to="/" replace />;
   }
   return <>{children}</>;
 }
-
-const stub = (title: string, description: string) => (
-  <Layout title={title}>
-    <PageStub title={title} description={description} />
-  </Layout>
-);
 
 export default function App() {
   const { user } = useAuth();
@@ -141,16 +132,16 @@ export default function App() {
                 <Route path="/invoices" element={<Invoices />} />
                 <Route path="/finance" element={<Finance />} />
                 <Route path="/job-orders" element={<JobOrders />} />
-                <Route path="/rogue-macs" element={<RogueMacs />} />
+                <Route path="/rogue-macs" element={<Navigate to="/ipoe?tab=rogue" replace />} />
                 <Route path="/noc" element={<Noc />} />
                 <Route path="/pay-portal" element={<PayPortal />} />
                 <Route path="/subscriber-portal" element={<PortalAdmin />} />
-                <Route path="/usage" element={<UsageStats />} />
-                <Route path="/fair-use" element={<FairUseAlerts />} />
+                <Route path="/usage" element={<Navigate to="/pppoe?tab=usage" replace />} />
+                <Route path="/fair-use" element={<Navigate to="/pppoe?tab=fair-use" replace />} />
                 <Route path="/routers" element={<Navigate to="/network?tab=routers" replace />} />
                 <Route path="/inventory" element={<Inventory />} />
                 <Route path="/hotspot" element={<Hotspot />} />
-                <Route path="/uptime" element={<Uptime />} />
+                <Route path="/uptime" element={<Navigate to="/status-hub?tab=uptime" replace />} />
                 <Route path="/status-hub" element={<StatusHub />} />
                 <Route path="/outage-monitor" element={<OutageMonitor />} />
                 <Route path="/notifications" element={<Notifications />} />

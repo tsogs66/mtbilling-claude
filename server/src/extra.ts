@@ -32,7 +32,7 @@ export const extraRouter = express.Router();
 /** All panel menu permission keys (must match client Sidebar). */
 export const ALL_PERMISSIONS = [
   'dashboard', 'terminal', 'ai', 'routers', 'network', 'pppoe', 'ipoe', 'map',
-  'zerotier', 'super-router', 'files', 'sales', 'inventory', 'hotspot',
+  'zerotier', 'files', 'sales', 'inventory', 'hotspot',
   'notifications', 'uptime', 'logs', 'company', 'settings', 'roles', 'updater', 'license',
   'tech-tools', 'job-orders', 'invoices', 'finance', 'portal', 'rogue', 'twingate', 'noc',
 ] as const;
@@ -138,7 +138,28 @@ export function initExtra() {
 
   ensureReadOnlyRoleViewsAll();
   ensureTechnicianNocTwingate();
+  ensureSuperRouterGrantsNetwork();
   seedDefaultPanelUsers();
+}
+
+/**
+ * Roles that could open Super Router (or the retired Routers menu) keep Network,
+ * which is where those screens live now. The old key is left in place so a
+ * downgrade still grants something, and role checks also alias it.
+ */
+function ensureSuperRouterGrantsNetwork() {
+  const rows = db.prepare('SELECT id, permissions FROM roles').all() as { id: number; permissions: string }[];
+  for (const row of rows) {
+    let perms: string[] = [];
+    try {
+      perms = JSON.parse(row.permissions || '[]');
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(perms) || perms.includes('*') || perms.includes('network')) continue;
+    if (!perms.includes('super-router') && !perms.includes('routers')) continue;
+    db.prepare('UPDATE roles SET permissions = ? WHERE id = ?').run(JSON.stringify([...perms, 'network']), row.id);
+  }
 }
 
 /** Keep Technician role able to open Twingate + NOC on upgrades. */

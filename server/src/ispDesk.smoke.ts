@@ -142,6 +142,19 @@ const job = db
 desk.finalizeJobOrder(Number(job.lastInsertRowid), 'open');
 const qty = db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(inv.id) as { quantity: number };
 if (qty.quantity !== 3) throw new Error('stock not deducted: ' + qty.quantity);
+desk.finalizeJobOrder(Number(job.lastInsertRowid), 'completed');
+const qtyAgain = db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(inv.id) as { quantity: number };
+if (qtyAgain.quantity !== 3) throw new Error('stock deducted twice: ' + qtyAgain.quantity);
+const aliased = desk.parseJobMaterials(JSON.stringify([{ inventory_id: inv.id, quantity: 1 }, { id: inv.id, qty: 1 }]));
+if (aliased.length !== 1 || aliased[0].inventoryId !== inv.id || aliased[0].qty !== 2) {
+  throw new Error('materials aliases not merged: ' + JSON.stringify(aliased));
+}
+desk.applyMaterialStockDelta(
+  JSON.stringify([{ inventoryId: inv.id, qty: 2 }]),
+  JSON.stringify([{ inventoryId: inv.id, qty: 3 }])
+);
+const qtyDelta = db.prepare('SELECT quantity FROM inventory WHERE id = ?').get(inv.id) as { quantity: number };
+if (qtyDelta.quantity !== 2) throw new Error('stock delta: ' + qtyDelta.quantity);
 const onu = db.prepare('SELECT onu_serial, online FROM pppoe_users WHERE id = ?').get(jobUser.lastInsertRowid) as {
   onu_serial: string;
   online: number;

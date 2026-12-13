@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, Check, RefreshCw, ShieldAlert } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, FormField } from '../components/ui';
 import { api } from '../api';
 import { formatBps } from '../lib/traffic';
 
-export default function FairUseAlerts() {
+export default function FairUseAlerts({ embedded = false }: { embedded?: boolean }) {
   const [alerts, setAlerts] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>({
     enabled: 1,
@@ -17,6 +18,7 @@ export default function FairUseAlerts() {
   const [throttle, setThrottle] = useState({ autoThrottle: false, throttleProfile: '' });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
+  const [saveError, setSaveError] = useState('');
 
   const load = () =>
     api.get('/usage/alerts').then((r) => {
@@ -42,23 +44,34 @@ export default function FairUseAlerts() {
 
   const save = async () => {
     setBusy(true);
+    setSaveError('');
+    setToast('');
     try {
       const r = await api.put('/usage/settings', settings);
       setSettings(r.data);
-      try {
-        const t = await api.put('/usage/fair-use-throttle', {
-          autoThrottle: throttle.autoThrottle,
-          throttleProfile: throttle.throttleProfile,
-        });
-        setThrottle({
-          autoThrottle: !!t.data.autoThrottle,
-          throttleProfile: t.data.throttleProfile || '',
-        });
-      } catch {
-        /* parent may add route — thresholds still saved */
-      }
+    } catch (e: any) {
+      setSaveError(e?.response?.data?.error || 'Could not save fair-use thresholds.');
+      setBusy(false);
+      return;
+    }
+    try {
+      const t = await api.put('/usage/fair-use-throttle', {
+        autoThrottle: throttle.autoThrottle,
+        throttleProfile: throttle.throttleProfile,
+      });
+      setThrottle({
+        autoThrottle: !!t.data.autoThrottle,
+        throttleProfile: t.data.throttleProfile || '',
+      });
       setToast('Fair-use settings saved.');
       setTimeout(() => setToast(''), 3000);
+    } catch (e: any) {
+      const detail = e?.response?.data?.error;
+      setSaveError(
+        detail
+          ? `Thresholds were saved, but the throttle settings could not be saved: ${detail}`
+          : 'Thresholds were saved, but the throttle settings could not be saved. Try again.'
+      );
     } finally {
       setBusy(false);
     }
@@ -69,10 +82,15 @@ export default function FairUseAlerts() {
     load();
   };
 
-  return (
-    <Layout title="Fair Use Alerts">
+  const body = (
+    <>
       {toast && (
         <div className="mb-4 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{toast}</div>
+      )}
+      {saveError && (
+        <div className="mb-4 text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2" role="alert">
+          {saveError}
+        </div>
       )}
 
       <div className="grid lg:grid-cols-3 gap-4 mb-6">
@@ -157,11 +175,27 @@ export default function FairUseAlerts() {
                 <AlertTriangle size={16} className={`mt-1 shrink-0 ${a.acknowledged ? 'text-slate-300' : 'text-amber-500'}`} />
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-slate-800">
-                    {a.username || 'Unknown'} <span className="text-slate-400 font-normal">· {a.customer}</span>
+                    {a.pppoe_user_id ? (
+                      <Link to={`/ops?subscriber=${a.pppoe_user_id}`} className="text-brand-700 hover:underline">
+                        {a.username || 'Subscriber'}
+                      </Link>
+                    ) : (
+                      a.username || 'Unknown'
+                    )}{' '}
+                    <span className="text-slate-400 font-normal">· {a.customer}</span>
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">
                     Sustained {formatBps(a.observed_bps)} (cap {formatBps(a.threshold_bps)}) on plan {a.profile} ·{' '}
                     {a.created_at}
+                    {a.pppoe_user_id ? (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <Link to={`/ops?subscriber=${a.pppoe_user_id}`} className="text-brand-700 hover:underline">
+                          Subscriber record
+                        </Link>
+                      </>
+                    ) : null}
                   </div>
                 </div>
                 {!a.acknowledged && (
@@ -177,6 +211,8 @@ export default function FairUseAlerts() {
           </div>
         </Card>
       </div>
-    </Layout>
+    </>
   );
+  if (embedded) return body;
+  return <Layout title="Fair Use Alerts">{body}</Layout>;
 }
