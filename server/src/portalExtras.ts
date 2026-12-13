@@ -790,30 +790,18 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     res.json({ invoicePayments: payments, transactions: txPayments });
   });
 
-  publicPortalRouter.get('/public/portal/receipts/:txId', (req, res) => {
+  publicPortalRouter.get('/public/portal/receipts/:txId', async (req, res) => {
     const sess = requirePortal(req, res);
     if (!sess) return;
     const txId = Number(req.params.txId);
-    const tx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txId) as any;
+    const tx = db.prepare('SELECT id, pppoe_user_id FROM transactions WHERE id = ?').get(txId) as
+      | { id: number; pppoe_user_id?: number }
+      | undefined;
     if (!tx || Number(tx.pppoe_user_id) !== Number(sess.uid)) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
-    let receipt: any = null;
-    if (tx.receipt_json) {
-      try {
-        receipt = JSON.parse(tx.receipt_json);
-      } catch {
-        receipt = { raw: tx.receipt_json };
-      }
-    } else {
-      receipt = {
-        amount: tx.amount,
-        type: tx.type,
-        paidAt: tx.created_at,
-        customer: sess.customer_name || sess.username,
-        account: sess.account_number,
-      };
-    }
+    const { getTransactionReceipt } = await import('./billing.js');
+    const receipt = getTransactionReceipt(txId);
     res.json({ receipt, transactionId: txId });
   });
 

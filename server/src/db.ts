@@ -286,6 +286,78 @@ function columnExists(table: string, col: string): boolean {
   return cols.some((c) => c.name === col);
 }
 
+/** Best-effort source tag for ledger rows written before channel existed. */
+function inferLegacyChannel(row: {
+  type?: string | null;
+  receipt_json?: string | null;
+  cashier_username?: string | null;
+}): { channel: string; method: string | null; orNumber: string | null } {
+  let receipt: Record<string, unknown> = {};
+  try {
+    receipt = row.receipt_json ? (JSON.parse(String(row.receipt_json)) as Record<string, unknown>) : {};
+  } catch {
+    receipt = {};
+  }
+  const explicit = String(receipt.channel || '').toLowerCase();
+  const known = ['counter', 'official-receipt', 'invoice', 'pay-link', 'paymongo', 'merchant'];
+  const orNumber = receipt.orNumber || receipt.or ? String(receipt.orNumber || receipt.or) : null;
+  const method = receipt.method ? String(receipt.method) : null;
+  if (known.includes(explicit)) return { channel: explicit, method, orNumber };
+  const type = String(row.type || '');
+  if (orNumber || type === 'reversal') return { channel: 'official-receipt', method, orNumber };
+  if (receipt.invoice) return { channel: 'invoice', method, orNumber };
+  if (row.cashier_username || type.startsWith('payment_reassign') || type === 'payment_cancelled') {
+    return { channel: 'merchant', method, orNumber };
+  }
+  const source = String(receipt.source || '').toLowerCase();
+  if (source.startsWith('cashier')) return { channel: 'merchant', method, orNumber };
+  if (source.includes('paymongo')) return { channel: 'paymongo', method, orNumber };
+  if (source === 'pay-link' || source === 'paylink') return { channel: 'pay-link', method, orNumber };
+  return { channel: 'counter', method, orNumber };
+}
+
+/**
+ * Tag existing sales rows with a channel and mark already-voided merchant
+ * cancels, without rewriting amounts or receipt snapshots.
+ */
+function backfillTransactionChannels() {
+  if (!columnExists('transactions', 'channel')) return;
+  const rows = db
+    .prepare(
+      `SELECT id, type, receipt_json, cashier_username, created_at FROM transactions
+       WHERE channel IS NULL OR channel = ''`
+    )
+    .all() as {
+    id: number;
+    type?: string | null;
+    receipt_json?: string | null;
+    cashier_username?: string | null;
+    created_at?: string | null;
+  }[];
+  if (!rows.length) return;
+  const upd = db.prepare(
+    `UPDATE transactions
+       SET channel = ?,
+           method = COALESCE(method, ?),
+           or_number = COALESCE(or_number, ?)
+     WHERE id = ?`
+  );
+  const markCancelled = db.prepare(
+    `UPDATE transactions SET reversed_at = COALESCE(reversed_at, ?)
+     WHERE id = ? AND type = 'payment_cancelled' AND reversed_at IS NULL`
+  );
+  const tx = db.transaction(() => {
+    for (const row of rows) {
+      const inferred = inferLegacyChannel(row);
+      upd.run(inferred.channel, inferred.method, inferred.orNumber, row.id);
+      if (String(row.type || '') === 'payment_cancelled') {
+        markCancelled.run(row.created_at || new Date().toISOString(), row.id);
+      }
+    }
+  });
+  tx();
+}
+
 /**
  * Baseline for a single fused-biconic-taper (FBT) coupler (ratio ->
  * [through-loss, tap-loss]). Unlike PLC (a planar waveguide that only ever
@@ -876,10 +948,22 @@ export function migrate() {
   const txCashierCols: [string, string][] = [
     ['cashier_user_id', 'INTEGER'],
     ['cashier_username', 'TEXT'],
+    // Where the money was taken: counter, official-receipt, invoice, pay-link, paymongo, merchant.
+    ['channel', 'TEXT'],
+    ['method', 'TEXT'],
+    ['external_ref', 'TEXT'],
+    ['or_number', 'TEXT'],
+    ['payment_link_id', 'INTEGER'],
+    ['invoice_id', 'INTEGER'],
+    ['reversed_at', 'TEXT'],
+    ['reversed_by', 'TEXT'],
+    ['reverse_reason', 'TEXT'],
+    ['reverses_transaction_id', 'INTEGER'],
   ];
   for (const [col, type] of txCashierCols) {
     if (!columnExists('transactions', col)) db.exec(`ALTER TABLE transactions ADD COLUMN ${col} ${type}`);
   }
+  backfillTransactionChannels();
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS cashier_collectibles (

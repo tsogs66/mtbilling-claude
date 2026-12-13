@@ -25,6 +25,7 @@ const SUITES = {
     'src/commandCenter.test.ts',
     'src/merchantPayMonths.test.ts',
     'src/planChangePayment.test.ts',
+    'src/paymentPosting.test.ts',
     'src/genieacs.test.ts',
     'src/extensionLimit.test.ts',
     'src/portalWifi.test.ts',

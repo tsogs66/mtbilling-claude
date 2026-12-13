@@ -38,6 +38,18 @@ export type PaymentReceipt = {
   note?: string;
   transactionAt?: string;
   paymentDate?: string;
+  /** Where the money was taken: Counter, Official Receipt, Invoice, Pay Link, PayMongo, Merchant. */
+  channel?: string;
+  channelLabel?: string;
+  method?: string;
+  orNumber?: string | null;
+  official?: boolean;
+  externalRef?: string | null;
+  partial?: boolean;
+  reversal?: boolean;
+  reversedAt?: string | null;
+  reverseReason?: string | null;
+  invoiceNumber?: string | null;
 };
 
 function escapeReceiptHtml(s: unknown): string {
@@ -52,8 +64,11 @@ function money(n: number): string {
   return `\u20b1${Number(n || 0).toFixed(2)}`;
 }
 
-function extensionLabel(months: number, correction?: boolean): string {
-  if (correction) return 'Billing correction';
+function extensionLabel(receipt: PaymentReceipt): string {
+  if (receipt.reversal) return 'Reversal';
+  if (receipt.correction) return 'Billing correction';
+  const months = Number(receipt.months) || 0;
+  if (months <= 0 || receipt.partial) return 'Partial payment';
   return months === 1 ? '1 month' : `${months} months`;
 }
 
@@ -142,8 +157,7 @@ function signedMoney(n: number): string {
 /** Plain-text receipt for Android Share → printer apps. */
 export function buildReceiptText(receipt: PaymentReceipt): string {
   const company = (receipt.company || 'ISP Billing').toUpperCase();
-  const months = Number(receipt.months) || 0;
-  const extension = extensionLabel(receipt.correction ? 0 : months || 1, !!receipt.correction);
+  const extension = extensionLabel(receipt);
   const subtotal = Number(receipt.subtotal) || 0;
   const discount = Number(receipt.discount) || 0;
   const adjustment = Number(receipt.adjustment) || 0;
@@ -161,6 +175,9 @@ export function buildReceiptText(receipt: PaymentReceipt): string {
   lines.push(when);
   lines.push(RULE_TEXT);
 
+  if (receipt.orNumber) lines.push(...stackedFieldText('OR #:', String(receipt.orNumber)));
+  if (receipt.channelLabel) lines.push(...stackedFieldText('Source:', String(receipt.channelLabel)));
+  if (receipt.method) lines.push(...stackedFieldText('Method:', String(receipt.method)));
   lines.push(...stackedFieldText('Account #:', String(receipt.account || '')));
   lines.push(...stackedFieldText('Customer:', String(receipt.customer || '')));
   lines.push(...stackedFieldText('Extension:', extension));
@@ -183,8 +200,14 @@ export function buildReceiptText(receipt: PaymentReceipt): string {
   for (const line of emails) lines.push(...wrapText(line, RECEIPT_TEXT_CHARS));
 
   lines.push(RULE_TEXT);
-  lines.push('THIS IS NOT AN OFFICIAL RECEIPT');
+  lines.push(receiptFooter(receipt));
   return lines.join('\n');
+}
+
+function receiptFooter(receipt: PaymentReceipt): string {
+  if (receipt.reversal) return 'REVERSAL — NOT A NEW PAYMENT';
+  if (receipt.orNumber || receipt.official) return `OFFICIAL RECEIPT ${receipt.orNumber || ''}`.trim();
+  return 'THIS IS NOT AN OFFICIAL RECEIPT';
 }
 
 function fieldHtml(label: string, value: string, bold = false): string {
@@ -209,8 +232,7 @@ function centerHtml(text: string, cls = 'line'): string {
 export function buildReceiptHtml(receipt: PaymentReceipt, opts?: { autoPrint?: boolean }): string {
   const autoPrint = opts?.autoPrint !== false;
   const companyRaw = (receipt.company || 'ISP Billing').toUpperCase();
-  const months = Number(receipt.months) || 0;
-  const extension = extensionLabel(receipt.correction ? 0 : months || 1, !!receipt.correction);
+  const extension = extensionLabel(receipt);
   const discountDays = Number(receipt.discountDays) || 0;
   const subtotal = Number(receipt.subtotal) || 0;
   const discount = Number(receipt.discount) || 0;
@@ -391,6 +413,9 @@ export function buildReceiptHtml(receipt: PaymentReceipt, opts?: { autoPrint?: b
     ${headerAddr}
     <div class="when">${when}</div>
     <div class="rule">${rule}</div>
+    ${receipt.orNumber ? fieldHtml('OR #:', String(receipt.orNumber)) : ''}
+    ${receipt.channelLabel ? fieldHtml('Source:', String(receipt.channelLabel)) : ''}
+    ${receipt.method ? fieldHtml('Method:', String(receipt.method)) : ''}
     ${fieldHtml('Account #:', String(receipt.account || ''))}
     ${fieldHtml('Customer:', String(receipt.customer || ''))}
     ${fieldHtml('Extension:', extension)}
@@ -410,7 +435,7 @@ export function buildReceiptHtml(receipt: PaymentReceipt, opts?: { autoPrint?: b
     ${footerPhones}
     ${footerEmails}
     <div class="rule">${rule}</div>
-    <div class="disclaimer">THIS IS NOT AN OFFICIAL RECEIPT</div>
+    <div class="disclaimer">${escapeReceiptHtml(receiptFooter(receipt))}</div>
     </div>
   </div>
   ${printScript}
