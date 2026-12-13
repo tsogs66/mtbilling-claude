@@ -48,4 +48,32 @@ assert.deepEqual(need('/settings', 'POST'), ['settings'], 'settings write');
 assert.equal(need('/merchant/foo', 'POST'), null, 'merchant portal bypasses the staff gate');
 assert.equal(need('/health'), null, 'unmatched path');
 
+// Step 6: page permissions that were missing on the API, with the cross-page reads kept open.
+assert.deepEqual(need('/rogue-macs'), ['rogue'], 'rogue list');
+assert.deepEqual(need('/portal-requests/extensions/3/decide', 'POST'), ['portal'], 'extension decide');
+assert.deepEqual(need('/client-portal/accounts'), ['portal'], 'portal accounts');
+assert.equal(need('/client-portal/events'), null, 'portal events stay shared with the top bar and job orders');
+assert.deepEqual(need('/ai/generate', 'POST'), ['ai'], 'ai generate');
+assert.deepEqual(need('/terminal/routers/2'), ['terminal'], 'terminal router info');
+assert.deepEqual(need('/cloudflare-tunnel/apply', 'POST'), ['settings'], 'cloudflare apply');
+assert.deepEqual(need('/network/multiwan'), ['network'], 'multi-wan script data');
+assert.deepEqual(need('/noc/summary'), ['noc', 'dashboard'], 'dashboard noc widget');
+assert.deepEqual(need('/noc'), ['noc', 'terminal'], 'terminal device list');
+assert.deepEqual(need('/noc/devices/4/info'), ['noc', 'terminal'], 'terminal device info');
+assert.deepEqual(need('/noc/scan', 'POST'), ['noc'], 'noc scan stays on the noc permission');
+assert.deepEqual(need('/twingate/apply', 'POST'), ['twingate'], 'twingate');
+assert.deepEqual(need('/zerotier/settings', 'PUT'), ['zerotier'], 'zerotier');
+assert.deepEqual(need('/files', 'DELETE'), ['files'], 'files');
+assert.deepEqual(need('/uptime'), ['uptime'], 'uptime');
+assert.deepEqual(need('/status-hub'), ['uptime'], 'status hub');
+assert.deepEqual(need('/outage-monitor'), ['uptime'], 'outage monitor');
+assert.deepEqual(need('/logs/nginx'), ['logs'], 'logs');
+assert.deepEqual(need('/audit-log'), ['logs'], 'audit log');
+assert.deepEqual(need('/sales'), ['sales', 'finance', 'dashboard'], 'sales chart readers');
+assert.deepEqual(need('/dashboard/command'), ['dashboard'], 'command center');
+assert.equal(need('/map/default-center'), null, 'pppoe location picker can read the map center');
+assert.deepEqual(need('/map/default-center', 'PUT'), ['map'], 'saving the map center');
+assert.deepEqual(need('/geocode'), ['map', 'pppoe'], 'geocode');
+assert.deepEqual(need('/map'), ['map'], 'topology');
+
 console.log('apiPermissions.test.ts: ok');

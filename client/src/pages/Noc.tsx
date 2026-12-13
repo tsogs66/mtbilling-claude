@@ -1,12 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity, Plus, Pencil, Trash2, RefreshCw, Radio, Router, Wifi, Server, Cable,
-  TerminalSquare, Plug, PlugZap, X, Info, ScanSearch,
+  TerminalSquare, Info, ScanSearch,
 } from 'lucide-react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
   Bar, BarChart, Cell,
@@ -17,7 +14,6 @@ import {
   Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, PageHeader, StatTile, LoadingPage, TabBar,
 } from '../components/ui';
 import { api } from '../api';
-import { getWsUrl } from '../config';
 
 const KINDS = [
   { value: 'olt', label: 'OLT' },
@@ -49,11 +45,17 @@ function deviceKey(d: { source?: string; id: number }) {
   return `${src}:${d.id}`;
 }
 
+/** Network Terminal pre-selects this device and connects when credentials exist. */
+function networkTerminalHref(device: { source?: string; id: number; routerId?: number }) {
+  if (device.source === 'router') return `/terminal?target=router:${device.routerId || device.id}`;
+  return `/terminal?target=noc:${device.id}`;
+}
+
 function shortLabel(key: string, nameMap: Record<string, string>) {
   return nameMap[key] || key;
 }
 
-/** NOC suite — uptime health (5‑min probes), device info, SSH tunnel console. */
+/** NOC suite — uptime health (5‑min probes) and device info. SSH opens in Network Terminal. */
 const NOC_TABS = [
   { key: 'devices', label: 'Devices', icon: Server },
   { key: 'health', label: 'Fleet health', icon: Activity },
@@ -70,7 +72,6 @@ export default function Noc() {
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'online' | 'offline' | 'custom'>('all');
-  const [sshOpen, setSshOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<any>(null);
   const [scanPick, setScanPick] = useState<Set<string>>(new Set());
@@ -107,14 +108,12 @@ export default function Noc() {
     // Refresh list + health on the same cadence as the server probe (5 min)
     const t = setInterval(() => load(false), 5 * 60 * 1000);
     return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const selectDevice = async (d: any) => {
     setSelected(d);
     setDetail(null);
     setHistory([]);
-    setSshOpen(false);
     try {
       const src = d.source || 'custom';
       if (src === 'custom') {
@@ -258,7 +257,7 @@ export default function Noc() {
       <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
         <PageHeader
           title="NOC Suite"
-          description="5‑minute uptime health, device inventory, and SSH command tunnel for the selected network device."
+          description="5‑minute uptime health and device inventory. SSH sessions open in Network Terminal with this device selected."
           icon={Activity}
         />
         <div className="flex gap-2 flex-wrap">
@@ -539,7 +538,7 @@ export default function Noc() {
             <Card>
               <div className="py-12 text-center text-slate-400 text-sm">
                 <Info size={28} className="mx-auto mb-2 opacity-50" />
-                Select a device to view details, health history, and open an SSH tunnel.
+                Select a device to view details and health history. SSH opens in Network Terminal.
               </div>
             </Card>
           ) : (
@@ -590,19 +589,13 @@ export default function Noc() {
                       </button>
                     </>
                   )}
-                  {selected.source === 'router' && (
-                    <Link to="/terminal" className="btn-secondary text-sm inline-flex items-center gap-1">
-                      <TerminalSquare size={14} /> Full terminal
-                    </Link>
-                  )}
                   {canSsh && (
-                    <button
-                      type="button"
-                      className="btn-primary text-sm"
-                      onClick={() => setSshOpen(true)}
+                    <Link
+                      to={networkTerminalHref(selected)}
+                      className="btn-primary text-sm inline-flex items-center gap-1"
                     >
-                      <TerminalSquare size={14} /> SSH tunnel
-                    </button>
+                      <TerminalSquare size={14} /> Open in Network Terminal
+                    </Link>
                   )}
                   {selected.source === 'custom' && !canSsh && (
                     <button type="button" className="btn-secondary text-sm" onClick={() => setEdit(selected)}>
@@ -633,14 +626,6 @@ export default function Noc() {
                   )}
                 </div>
               </Card>
-
-              {sshOpen && (
-                <NocSshPanel
-                  device={selected}
-                  detail={detail}
-                  onClose={() => setSshOpen(false)}
-                />
-              )}
             </>
           )}
         </div>
@@ -659,161 +644,6 @@ export default function Noc() {
         />
       )}
     </Layout>
-  );
-}
-
-function NocSshPanel({ device, detail, onClose }: { device: any; detail: any; onClose: () => void }) {
-  const [mode, setMode] = useState<'disconnected' | 'connecting' | 'ssh' | 'error'>('disconnected');
-  const [message, setMessage] = useState('');
-  const termRef = useRef<HTMLDivElement>(null);
-  const xtermRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-
-  const writeTerm = useCallback((text: string) => {
-    xtermRef.current?.write(text);
-  }, []);
-
-  const disconnect = useCallback(() => {
-    try {
-      wsRef.current?.send(JSON.stringify({ type: 'disconnect' }));
-    } catch {
-      /* ignore */
-    }
-    wsRef.current?.close();
-    wsRef.current = null;
-    setMode('disconnected');
-  }, []);
-
-  useEffect(() => {
-    if (!termRef.current || xtermRef.current) return;
-    const term = new Terminal({
-      cursorBlink: true,
-      fontSize: 13,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-      theme: { background: '#0f172a', foreground: '#e2e8f0', cursor: '#38bdf8' },
-      rows: 20,
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(termRef.current);
-    fit.fit();
-    xtermRef.current = term;
-    fitRef.current = fit;
-    const onResize = () => fit.fit();
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      disconnect();
-      term.dispose();
-      xtermRef.current = null;
-    };
-  }, [disconnect]);
-
-  const connect = useCallback(() => {
-    const token = localStorage.getItem('mt_token');
-    if (!token) return;
-    disconnect();
-    xtermRef.current?.clear();
-    const host = device.host;
-    const port = device.ssh_port || detail?.device?.ssh_port || 22;
-    writeTerm(`\r\n\x1b[1;36mSSH tunnel → ${device.name} (${host}:${port})…\x1b[0m\r\n`);
-
-    const ws = new WebSocket(getWsUrl(`/api/terminal/ws?token=${encodeURIComponent(token)}`));
-    wsRef.current = ws;
-    setMode('connecting');
-
-    ws.onopen = () => {
-      if (device.source === 'router') {
-        ws.send(JSON.stringify({ type: 'connect', routerId: device.routerId || device.id }));
-      } else {
-        ws.send(JSON.stringify({ type: 'connect', nocDeviceId: device.id }));
-      }
-    };
-
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'data') writeTerm(msg.data);
-        if (msg.type === 'status') {
-          if (msg.mode === 'ssh') {
-            setMode('ssh');
-            writeTerm(`\x1b[32m✓ SSH session ${msg.host}:${msg.port ?? port}\x1b[0m\r\n`);
-          } else if (msg.mode === 'error') {
-            setMode('error');
-            setMessage(msg.message || 'Error');
-            writeTerm(`\x1b[31m${msg.message}\x1b[0m\r\n`);
-          } else if (msg.mode === 'connecting') {
-            setMode('connecting');
-          } else if (msg.mode === 'disconnected') {
-            setMode('disconnected');
-          } else if (msg.message) {
-            setMessage(msg.message);
-            writeTerm(`\x1b[33m${msg.message}\x1b[0m\r\n`);
-          }
-        }
-      } catch {
-        writeTerm(ev.data);
-      }
-    };
-
-    ws.onclose = () => {
-      setMode('disconnected');
-      writeTerm('\r\n\x1b[90m[disconnected]\x1b[0m\r\n');
-    };
-    ws.onerror = () => {
-      setMode('error');
-      writeTerm('\r\n\x1b[31mWebSocket error\x1b[0m\r\n');
-    };
-
-    const disposable = xtermRef.current?.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'input', data }));
-      }
-    });
-    return () => disposable?.dispose();
-  }, [device, detail, disconnect, writeTerm]);
-
-  useEffect(() => {
-    connect();
-    return () => disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  return (
-    <Card
-      title="SSH command tunnel"
-      icon={TerminalSquare}
-      right={
-        <button type="button" className="text-slate-400 hover:text-slate-700" onClick={onClose} aria-label="Close SSH">
-          <X size={16} />
-        </button>
-      }
-    >
-      <div className="flex items-center gap-2 mb-2 flex-wrap text-xs">
-        <StatusBadge
-          status={mode === 'ssh' ? 'online' : mode === 'connecting' ? 'pending' : mode === 'error' ? 'offline' : 'inactive'}
-        />
-        <span className="text-slate-500">
-          {mode === 'ssh' ? 'Interactive shell' : mode === 'connecting' ? 'Connecting…' : message || mode}
-        </span>
-        <div className="ml-auto flex gap-2">
-          {mode === 'ssh' || mode === 'connecting' ? (
-            <button type="button" className="btn-secondary text-xs" onClick={disconnect}>
-              <PlugZap size={12} /> Disconnect
-            </button>
-          ) : (
-            <button type="button" className="btn-primary text-xs" onClick={connect}>
-              <Plug size={12} /> Reconnect
-            </button>
-          )}
-        </div>
-      </div>
-      <div ref={termRef} className="rounded-xl overflow-hidden border border-slate-800 bg-slate-900 min-h-[280px]" />
-      <p className="text-[11px] text-slate-400 mt-2">
-        Commands run on the selected device over SSH from this panel host. Viewer accounts cannot open tunnels.
-      </p>
-    </Card>
   );
 }
 
@@ -908,7 +738,7 @@ function DeviceModal({ device, onClose, onSaved }: any) {
           </FormField>
         </div>
         <div className="border-t border-slate-100 pt-3">
-          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">SSH tunnel</div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">SSH credentials</div>
           <div className="grid grid-cols-3 gap-3">
             <FormField label="SSH port">
               <input className="input" type="number" value={form.sshPort ?? 22} onChange={(e) => set({ sshPort: Number(e.target.value) })} />

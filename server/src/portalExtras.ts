@@ -92,15 +92,25 @@ type ExtensionGrant =
   | { ok: true; requestId: number; grantedDays: number; previousDue: string | null; newDue: string; used: number }
   | { ok: false; reason: 'exhausted' | 'no-subscriber' };
 
+/** Staff may grant fewer days than the policy default, never more. */
+function clampExtensionDays(raw: number | null | undefined): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return EXTENSION_DAYS;
+  return Math.min(EXTENSION_DAYS, n);
+}
+
 /**
  * The only place a due date is extended. Count check and write share one
  * transaction (better-sqlite3 is synchronous, so two requests cannot both pass
  * the check), which is what keeps the cap at EXTENSION_MAX_USES. If the
  * counter cannot be read this throws and nothing is granted.
+ *
+ * `days` is optional. Omit it for the automatic 3-day grant. A smaller value
+ * is how staff approve a leftover request for fewer days than asked.
  */
 export function grantExtension(
   userId: number,
-  opts: { requestId?: number | null; reason?: string | null; note: string }
+  opts: { requestId?: number | null; reason?: string | null; note: string; days?: number | null }
 ): ExtensionGrant {
   return db.transaction((): ExtensionGrant => {
     const user = db.prepare('SELECT subscription_due FROM pppoe_users WHERE id = ?').get(userId) as any;
@@ -109,7 +119,8 @@ export function grantExtension(
     if (used >= EXTENSION_MAX_USES) return { ok: false, reason: 'exhausted' };
 
     const previousDue: string | null = user.subscription_due || null;
-    const newDue = addDaysIso(previousDue, EXTENSION_DAYS);
+    const grantedDays = clampExtensionDays(opts.days);
+    const newDue = addDaysIso(previousDue, grantedDays);
     // Clearing nonpayment_since matters: the overdue clock in notify.ts reads
     // it, so leaving it set would re-disable the line the extension just
     // restored.
@@ -126,7 +137,7 @@ export function grantExtension(
          SET status = 'accepted', review_note = ?, granted_days = ?, previous_due = ?, new_due = ?,
              reviewed_at = datetime('now')
          WHERE id = ?`
-      ).run(opts.note, EXTENSION_DAYS, previousDue, newDue, requestId);
+      ).run(opts.note, grantedDays, previousDue, newDue, requestId);
     } else {
       const info = db
         .prepare(
@@ -134,10 +145,10 @@ export function grantExtension(
              (pppoe_user_id, days_requested, granted_days, previous_due, new_due, reason, status, review_note, reviewed_at)
            VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, datetime('now'))`
         )
-        .run(userId, EXTENSION_DAYS, EXTENSION_DAYS, previousDue, newDue, opts.reason || null, opts.note);
+        .run(userId, grantedDays, grantedDays, previousDue, newDue, opts.reason || null, opts.note);
       requestId = Number(info.lastInsertRowid);
     }
-    return { ok: true, requestId, grantedDays: EXTENSION_DAYS, previousDue, newDue, used: used + 1 };
+    return { ok: true, requestId, grantedDays, previousDue, newDue, used: used + 1 };
   })();
 }
 
@@ -1626,11 +1637,30 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         return res.json({ ok: true });
       }
 
-      // Same rule as the portal: fixed days, capped uses. A request left over
-      // from the manual-review days cannot be used to go past the cap.
+      // Same use-cap as the portal. Staff may grant fewer days than asked,
+      // and never more than the policy (or than the subscriber requested).
+      const asked = Math.max(1, Math.floor(Number(row.days_requested) || EXTENSION_DAYS));
+      const cap = Math.min(asked, EXTENSION_DAYS);
+      let days = cap;
+      if (req.body?.days != null && req.body.days !== '') {
+        const n = Math.floor(Number(req.body.days));
+        if (!Number.isFinite(n) || n < 1) {
+          return res.status(400).json({ error: 'Grant at least 1 day.' });
+        }
+        if (n > cap) {
+          return res.status(400).json({
+            error: `You can grant at most ${cap} day${cap === 1 ? '' : 's'} for this request.`,
+          });
+        }
+        days = n;
+      }
       let grant: ExtensionGrant;
       try {
-        grant = grantExtension(row.pppoe_user_id, { requestId: id, note: reviewNote || 'Approved by staff' });
+        grant = grantExtension(row.pppoe_user_id, {
+          requestId: id,
+          note: reviewNote || 'Approved by staff',
+          days,
+        });
       } catch {
         return res.status(500).json({ error: 'Could not apply the extension. Nothing was changed.' });
       }
@@ -1674,5 +1704,17 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         )
         .all(),
     });
+  });
+
+  ispOpsRouter.post('/portal-requests/referrals/:id/status', (req, res) => {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || '');
+    if (status !== 'contacted' && status !== 'dismissed' && status !== 'pending') {
+      return res.status(400).json({ error: 'Status must be pending, contacted, or dismissed.' });
+    }
+    const row = db.prepare('SELECT id FROM portal_referrals WHERE id = ?').get(id) as { id: number } | undefined;
+    if (!row) return res.status(404).json({ error: 'Referral not found' });
+    db.prepare('UPDATE portal_referrals SET status = ? WHERE id = ?').run(status, id);
+    res.json({ ok: true, id, status });
   });
 }

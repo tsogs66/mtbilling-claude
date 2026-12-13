@@ -5,11 +5,12 @@ import Layout from '../components/Layout';
 import { Card, Modal, ModalFooter, FormField, PageHeader } from '../components/ui';
 import { api } from '../api';
 
+/** Same keys as server ALL_PERMISSIONS. `routers` and `super-router` also grant Network. */
 const PERMISSIONS = [
   'dashboard', 'terminal', 'ai', 'routers', 'network', 'pppoe', 'ipoe', 'map',
-  'zerotier', 'twingate', 'noc', 'super-router', 'tech-tools', 'files', 'sales', 'inventory', 'hotspot',
+  'zerotier', 'super-router', 'files', 'sales', 'inventory', 'hotspot',
   'notifications', 'uptime', 'logs', 'company', 'settings', 'roles', 'updater', 'license',
-  'job-orders', 'invoices', 'finance', 'portal', 'rogue',
+  'tech-tools', 'job-orders', 'invoices', 'finance', 'portal', 'rogue', 'twingate', 'noc',
 ];
 
 export default function PanelRoles() {
@@ -272,13 +273,18 @@ function RoleModal({ role, onClose, onSaved }: any) {
             <input type="checkbox" checked={all} onChange={() => setForm((f: any) => ({ ...f, permissions: all ? [] : ['*'] }))} /> Full access (all modules)
           </label>
           {!all && (
-            <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
-              {PERMISSIONS.map((p) => (
-                <label key={p} className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={form.permissions.includes(p)} onChange={() => toggle(p)} /> {p}
-                </label>
-              ))}
-            </div>
+            <>
+              <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
+                {PERMISSIONS.map((p) => (
+                  <label key={p} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={form.permissions.includes(p)} onChange={() => toggle(p)} /> {p}
+                  </label>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5">
+                routers and super-router also open Network. Cloudflare Tunnel uses settings.
+              </p>
+            </>
           )}
         </FormField>
       </div>

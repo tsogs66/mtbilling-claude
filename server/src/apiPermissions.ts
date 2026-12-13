@@ -56,6 +56,37 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/settings(\/|$)/, perms: ['settings'], writeOnly: true },
   { re: /^\/paymongo(\/|$)/, perms: ['settings', 'sales'] },
   { re: /^\/sync\/(settings|now)/, perms: ['settings'] },
+  // Pages whose sidebar permission had no API rule. Specific paths stay above
+  // any prefix that would swallow them. `network` is also granted by the legacy
+  // `routers` and `super-router` keys (see userHasPermission).
+  { re: /^\/client-portal(?!\/events(\/|$))(\/|$)/, perms: ['portal'] },
+  { re: /^\/portal-requests(\/|$)/, perms: ['portal'] },
+  { re: /^\/rogue-macs(\/|$)/, perms: ['rogue'] },
+  { re: /^\/ai(\/|$)/, perms: ['ai'] },
+  { re: /^\/terminal(\/|$)/, perms: ['terminal'] },
+  { re: /^\/cloudflare-tunnel(\/|$)/, perms: ['settings'] },
+  { re: /^\/ngrok(\/|$)/, perms: ['settings'] },
+  { re: /^\/network(\/|$)/, perms: ['network'] },
+  { re: /^\/zerotier(\/|$)/, perms: ['zerotier'] },
+  { re: /^\/twingate(\/|$)/, perms: ['twingate'] },
+  { re: /^\/files(\/|$)/, perms: ['files'] },
+  { re: /^\/noc\/summary(\/|$)/, perms: ['noc', 'dashboard'] },
+  { re: /^\/noc\/devices\/\d+\/info(\/|$)/, perms: ['noc', 'terminal'] },
+  { re: /^\/noc$/, perms: ['noc', 'terminal'] },
+  { re: /^\/noc(\/|$)/, perms: ['noc'] },
+  { re: /^\/uptime(\/|$)/, perms: ['uptime'] },
+  { re: /^\/status-hub(\/|$)/, perms: ['uptime'] },
+  { re: /^\/outage-monitor(\/|$)/, perms: ['uptime'] },
+  { re: /^\/outage-notices(\/|$)/, perms: ['uptime'] },
+  { re: /^\/logs(\/|$)/, perms: ['logs'] },
+  { re: /^\/audit-log(\/|$)/, perms: ['logs'] },
+  // Sales report, the finance trend, and the classic dashboard chart.
+  { re: /^\/sales(\/|$)/, perms: ['sales', 'finance', 'dashboard'] },
+  { re: /^\/dashboard(\/|$)/, perms: ['dashboard'] },
+  // PPPoE location picker reads the saved map center and geocoder.
+  { re: /^\/map\/default-center$/, perms: ['map'], writeOnly: true },
+  { re: /^\/geocode(\/|$)/, perms: ['map', 'pppoe'] },
+  { re: /^\/map(\/|$)/, perms: ['map'] },
 ];
 
 /**
