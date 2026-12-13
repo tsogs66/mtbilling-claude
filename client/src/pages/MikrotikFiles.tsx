@@ -100,7 +100,7 @@ export default function MikrotikFiles() {
       </div>
 
       {!routerId ? (
-        <EmptyState message="Add a router first under Router Management." icon={FolderOpen} />
+        <EmptyState message="Add a router first under Network → Routers." icon={FolderOpen} />
       ) : files.length === 0 && !busy ? (
         <EmptyState message="No files on this router (or router unreachable)." icon={FolderOpen} />
       ) : (

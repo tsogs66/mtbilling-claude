@@ -31,6 +31,7 @@ export function RoutersPanel() {
               name: '',
               host: '',
               port: 8728,
+              ssh_port: 22,
               api_user: '',
               api_pass: '',
               board: '',
@@ -56,6 +57,10 @@ export function RoutersPanel() {
                   <dd className="text-slate-700">
                     {r.host}:{r.port}
                   </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">SSH</dt>
+                  <dd className="text-slate-700">:{r.ssh_port ?? 22}</dd>
                 </div>
                 <div className="flex justify-between">
                   <dt className="text-slate-500">Type</dt>
@@ -157,7 +162,7 @@ function RouterModal({ router, onClose, onSaved }: any) {
         <FormField label="Name" required>
           <input className="input" value={form.name || ''} onChange={(e) => set({ name: e.target.value })} />
         </FormField>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <FormField label="Host / IP">
             <input className="input" value={form.host || ''} onChange={(e) => set({ host: e.target.value })} />
           </FormField>
@@ -167,6 +172,14 @@ function RouterModal({ router, onClose, onSaved }: any) {
               type="number"
               value={form.port || 8728}
               onChange={(e) => set({ port: Number(e.target.value) })}
+            />
+          </FormField>
+          <FormField label="SSH Port">
+            <input
+              className="input"
+              type="number"
+              value={form.ssh_port ?? 22}
+              onChange={(e) => set({ ssh_port: Number(e.target.value) })}
             />
           </FormField>
         </div>

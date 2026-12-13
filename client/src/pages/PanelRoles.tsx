@@ -8,7 +8,7 @@ import { api } from '../api';
 /** Same keys as server ALL_PERMISSIONS. `routers` and `super-router` also grant Network. */
 const PERMISSIONS = [
   'dashboard', 'terminal', 'ai', 'routers', 'network', 'pppoe', 'ipoe', 'map',
-  'zerotier', 'super-router', 'files', 'sales', 'inventory', 'hotspot',
+  'zerotier', 'files', 'sales', 'inventory', 'hotspot',
   'notifications', 'uptime', 'logs', 'company', 'settings', 'roles', 'updater', 'license',
   'tech-tools', 'job-orders', 'invoices', 'finance', 'portal', 'rogue', 'twingate', 'noc',
 ];

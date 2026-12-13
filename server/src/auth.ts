@@ -129,10 +129,18 @@ export function permissionsForRole(roleName: string): string[] {
   } catch {
     perms = ['dashboard', 'license'];
   }
+  perms = withNetworkAlias(perms);
   // Viewer / Read-only: always grant every menu for browsing (writes blocked separately).
   if (roleIsReadOnlyByName(roleName) || perms.includes('readonly')) {
     return [...new Set([...ALL_PERMISSIONS, 'readonly', ...perms.filter((p) => p !== '*')])];
   }
+  return perms;
+}
+
+/** Super Router and the old Routers key are the Network page now. */
+function withNetworkAlias(perms: string[]): string[] {
+  if (perms.includes('*') || perms.includes('network')) return perms;
+  if (perms.includes('super-router') || perms.includes('routers')) return [...perms, 'network'];
   return perms;
 }
 

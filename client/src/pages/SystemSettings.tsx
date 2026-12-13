@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   Settings as SettingsIcon, Sun, Moon, Anchor, Cog, Network, Database as DbIcon, Clock, KeyRound,
-  Router as RouterIcon, Download, Trash2, RefreshCw, Plus, Pencil, Power, Wifi, Loader2, AlertCircle, Upload, FileCheck, RadioTower,
+  Download, Trash2, RefreshCw, Power, Loader2, AlertCircle, Upload, FileCheck, RadioTower,
   Palette, Binary, Satellite, Usb, ExternalLink, Monitor, Smartphone,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
-  StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, ModalFooter, FormField,
+  StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, FormField,
 } from '../components/ui';
 import { api } from '../api';
 import { usePageTab } from '../lib/usePageTab';
@@ -19,7 +19,6 @@ const TABS = [
   { key: 'sync', label: 'Local PC Sync', icon: RefreshCw },
   { key: 'time', label: 'Time Synchronization', icon: Clock },
   { key: 'account', label: 'Account & Security', icon: KeyRound },
-  { key: 'routers', label: 'Router Management', icon: RouterIcon },
   { key: 'acs', label: 'TR-069 / GenieACS', icon: RadioTower },
 ] as const;
 
@@ -48,6 +47,7 @@ export default function SystemSettings() {
   };
 
   // Old bookmarks for tabs that now have their own pages.
+  if (requested === 'routers') return <Navigate to="/network?tab=routers" replace />;
   if (requested === 'cloudflare' || requested === 'ngrok') return <Navigate to="/cloudflare" replace />;
   if (requested === 'ai') return <Navigate to="/ai-scripting" replace />;
 
@@ -81,7 +81,6 @@ export default function SystemSettings() {
           <TwoFactorAuth flash={flash} />
         </>
       )}
-      {tab === 'routers' && <RouterManagement flash={flash} />}
       {tab === 'acs' && <GenieAcsSettings flash={flash} />}
     </Layout>
   );
@@ -1723,166 +1722,5 @@ function TwoFactorAuth({ flash }: any) {
         )}
       </div>
     </SettingsSection>
-  );
-}
-
-function RouterManagement({ flash }: any) {
-  const [routers, setRouters] = useState<any[]>([]);
-  const [edit, setEdit] = useState<any>(null);
-
-  const load = () => api.get('/routers').then((r) => setRouters(r.data));
-  useEffect(() => {
-    load();
-  }, []);
-
-  const del = async (id: number) => {
-    await api.delete(`/routers/${id}`);
-    flash('Router removed.');
-    load();
-  };
-
-  return (
-    <SettingsSection icon={RouterIcon} title="Router Management">
-      <div className="space-y-3">
-        <div className="flex justify-end">
-          <button className="btn-primary" onClick={() => setEdit({ name: '', host: '', port: 8728, ssh_port: 22, api_user: '', api_pass: '', board: '', type: 'pppoe', status: 'online' })}>
-            <Plus size={16} /> Add Router
-          </button>
-        </div>
-        <div className="border border-slate-100 rounded-lg divide-y divide-slate-100">
-          {routers.map((r) => (
-            <div key={r.id} className="flex items-center justify-between px-4 py-3">
-              <div>
-                <div className="font-medium text-slate-800">{r.name}</div>
-                <div className="text-xs text-slate-400">{r.host}:{r.port} · SSH:{r.ssh_port ?? 22} · {(r.type || '').toUpperCase()} · {r.board || 'no board'}</div>
-              </div>
-              <div className="flex items-center gap-3 text-slate-400">
-                <StatusBadge status={r.status} />
-                <button className="hover:text-sky-600" onClick={() => setEdit(r)}><Pencil size={16} /></button>
-                <button className="hover:text-rose-600" onClick={() => del(r.id)}><Trash2 size={16} /></button>
-              </div>
-            </div>
-          ))}
-          {routers.length === 0 && <div className="px-4 py-6 text-center text-slate-400 text-sm">No routers configured.</div>}
-        </div>
-      </div>
-
-      {edit && (
-        <RouterModal
-          router={edit}
-          onClose={() => setEdit(null)}
-          onSaved={() => {
-            setEdit(null);
-            flash('Router saved.');
-            load();
-          }}
-        />
-      )}
-    </SettingsSection>
-  );
-}
-
-function RouterModal({ router, onClose, onSaved }: any) {
-  const [form, setForm] = useState({ ...router, api_pass: '' });
-  const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<any>(null);
-  const isEdit = !!router.id;
-  const set = (patch: any) => setForm((f: any) => ({ ...f, ...patch }));
-  const test = async () => {
-    setTesting(true);
-    setTestResult(null);
-    try {
-      const r = await api.post('/routers/test', { ...form, id: router.id });
-      setTestResult(r.data);
-      if (r.data.board) set({ board: r.data.board });
-    } catch (e: any) {
-      setTestResult({ online: false, error: e?.response?.data?.error || 'Test failed' });
-    } finally {
-      setTesting(false);
-    }
-  };
-  const save = async () => {
-    if (!form.name?.trim()) return;
-    setBusy(true);
-    try {
-      if (isEdit) await api.put(`/routers/${router.id}`, form);
-      else await api.post('/routers', form);
-      onSaved();
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      title={isEdit ? 'Edit Router' : 'Add Router'}
-      onClose={onClose}
-      footer={
-        <div className="flex items-center justify-between w-full gap-2">
-          <button type="button" className="btn-secondary" onClick={test} disabled={testing || !form.host}>
-            <Wifi size={16} className={testing ? 'animate-pulse' : ''} />
-            {testing ? 'Testing…' : 'Test connection'}
-          </button>
-          <ModalFooter onCancel={onClose} onConfirm={save} busy={busy} />
-        </div>
-      }
-    >
-      <div className="space-y-3">
-        {testResult && (
-          <div
-            className={`text-sm rounded-lg px-3 py-2 ${
-              testResult.online ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'
-            }`}
-          >
-            {testResult.online ? (
-              <>
-                <b>Connected</b>
-                {testResult.board && <> · Board: {testResult.board}</>}
-                {testResult.identity && <> · Identity: {testResult.identity}</>}
-                {testResult.version && <> · {testResult.version}</>}
-              </>
-            ) : (
-              <>
-                <b>Unreachable</b>
-                {testResult.error && <> — {testResult.error}</>}
-              </>
-            )}
-          </div>
-        )}
-        <FormField label="Name" required>
-          <input className="input" value={form.name || ''} onChange={(e) => set({ name: e.target.value })} />
-        </FormField>
-        <div className="grid grid-cols-3 gap-3">
-          <FormField label="Host / IP">
-            <input className="input" value={form.host || ''} onChange={(e) => set({ host: e.target.value })} />
-          </FormField>
-          <FormField label="API Port">
-            <input className="input" type="number" value={form.port || 8728} onChange={(e) => set({ port: Number(e.target.value) })} />
-          </FormField>
-          <FormField label="SSH Port">
-            <input className="input" type="number" value={form.ssh_port ?? 22} onChange={(e) => set({ ssh_port: Number(e.target.value) })} />
-          </FormField>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="API User">
-            <input className="input" value={form.api_user || ''} onChange={(e) => set({ api_user: e.target.value })} />
-          </FormField>
-          <FormField label="API Password">
-            <input className="input" type="password" placeholder={isEdit ? '(leave blank to keep)' : ''} value={form.api_pass || ''} onChange={(e) => set({ api_pass: e.target.value })} />
-          </FormField>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="Type">
-            <select className="input" value={form.type || 'pppoe'} onChange={(e) => set({ type: e.target.value })}>
-              <option value="pppoe">PPPoE</option>
-              <option value="ipoe">IPoE</option>
-            </select>
-          </FormField>
-          <FormField label="Board">
-            <input className="input" value={form.board || ''} onChange={(e) => set({ board: e.target.value })} />
-          </FormField>
-        </div>
-      </div>
-    </Modal>
   );
 }

@@ -80,6 +80,18 @@ import {
   fetchHotspotUsers,
 } from './mikrotik.js';
 import { probeOlt, discoverOltOnuMib } from './olt.js';
+import {
+  createLinkedOlt,
+  deleteOltInventory,
+  deleteOltMapNode,
+  listLinkedOlts,
+  oltWriteFromBody,
+  persistOltProbe,
+  readNapJoined,
+  readOltAccess,
+  readOltPublic,
+  updateLinkedOlt,
+} from './oltLink.js';
 import { pollOltOnus } from './oltOnu.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
@@ -1987,7 +1999,7 @@ async function createPppoeUserRecord(b: Record<string, any>): Promise<{ ok: true
     return {
       ok: false,
       status: 400,
-      error: 'Router API credentials are not configured. Open Router Management, set Host + API user/password, then try again.',
+      error: 'Router API credentials are not configured. Open Network → Routers, set Host + API user/password, then try again.',
     };
   }
 
@@ -3103,7 +3115,7 @@ app.post('/api/pppoe/fetch-mikrotik', async (req, res) => {
   } catch {
     return res.status(502).json({
       error:
-        'Could not reach the router API. Check the host, API port and credentials in Router Management, and make sure the RouterOS API service is enabled.',
+        'Could not reach the router API. Check the host, API port and credentials under Network → Routers, and make sure the RouterOS API service is enabled.',
     });
   }
 
@@ -4326,13 +4338,26 @@ function attachNapPortUsage(naps: any[]) {
 app.get('/api/map', async (req, res) => {
   const routerId = req.query.routerId ? Number(req.query.routerId) : null;
   const naps = db.prepare(
-    `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
-            code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-            fbtc_leg AS fbtcLeg, origin_splitter_id AS originSplitterId, origin_port AS originPort,
-            tx_dbm AS txDbm, pon_port AS ponPort,
-            host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
-            vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
-     FROM naps`
+    `SELECT n.id, n.name, n.kind, n.lat, n.lng,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.ports, n.ports) ELSE n.ports END AS ports,
+            n.parent_id AS parentId,
+            n.code,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.status, n.status) ELSE n.status END AS status,
+            n.address, n.splitter_ratio AS splitterRatio, n.splitter_type AS splitterType,
+            n.fbtc_leg AS fbtcLeg, n.origin_splitter_id AS originSplitterId, n.origin_port AS originPort,
+            COALESCE(n.tx_dbm, o.tx_dbm) AS txDbm, n.pon_port AS ponPort,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.host, n.host) ELSE n.host END AS host,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_port, n.snmp_port) ELSE n.snmp_port END AS snmpPort,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_community, n.snmp_community) ELSE n.snmp_community END AS snmpCommunity,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.vendor, n.vendor) ELSE n.vendor END AS vendor,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.model, n.model) ELSE n.model END AS model,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.sys_name, n.sys_name) ELSE n.sys_name END AS sysName,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.firmware, n.firmware) ELSE n.firmware END AS firmware,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.last_probe_at, n.last_probe_at) ELSE n.last_probe_at END AS lastProbeAt,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.probe_error, n.probe_error) ELSE n.probe_error END AS probeError,
+            n.olt_id AS oltId
+     FROM naps n
+     LEFT JOIN olts o ON o.id = n.olt_id`
   ).all() as any[];
   attachNapPortUsage(naps);
   const clientSql = `
@@ -4424,7 +4449,9 @@ app.get('/api/map', async (req, res) => {
   };
   const totalClients = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users').get() as any).c;
   const withoutLocation = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users WHERE lat IS NULL').get() as any).c;
-  const olts = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'olt'").get() as any).c;
+  const olts = (
+    db.prepare(`SELECT COUNT(DISTINCT COALESCE(olt_id, id)) AS c FROM naps WHERE kind = 'olt'`).get() as any
+  ).c;
   const napCount = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'nap'").get() as any).c;
   const onlineOnu = clients.filter((c) => c.online && isActive(c)).length;
   const offlineOnu = clients.filter((c) => isActive(c) && !c.online).length;
@@ -4458,36 +4485,16 @@ app.put('/api/map/default-center', (req, res) => {
   res.json(getMapDefaultCenter());
 });
 
-// ---- OLTs (Network tab: device by IP + probe) ----
-const OLT_SELECT = `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
-  code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-  tx_dbm AS txDbm, pon_port AS ponPort,
-  host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
-  web_base_url AS webBaseUrl,
-  vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
-  FROM naps WHERE kind = 'olt'`;
-
-function applyOltProbe(id: number, probe: Awaited<ReturnType<typeof probeOlt>>) {
-  const status = probe.online ? 'online' : 'offline';
-  db.prepare(
-    `UPDATE naps SET status=?, vendor=COALESCE(?, vendor), model=COALESCE(?, model),
-      sys_name=COALESCE(?, sys_name), firmware=COALESCE(?, firmware),
-      last_probe_at=?, probe_error=? WHERE id=?`
-  ).run(
-    status,
-    probe.vendor,
-    probe.model,
-    probe.sysName,
-    probe.firmware,
-    new Date().toISOString(),
-    probe.error || null,
-    id
-  );
-  return status;
-}
-
-app.get('/api/olts', async (_req, res) => {
-  const rows = db.prepare(`${OLT_SELECT} ORDER BY id`).all() as any[];
+// ---- OLTs (Network tab: one inventory row, shared with Topology pins) ----
+// The list itself is the saved inventory. Probing every host inline made the
+// page miss its timeout and look empty whenever an OLT was slow or down.
+// `?live=1` (the Refresh button) still probes and writes the result back.
+app.get('/api/olts', async (req, res) => {
+  const rows = listLinkedOlts(db);
+  const live = req.query.live === '1' || req.query.live === 'true';
+  if (!live) {
+    return res.json(rows.map((row) => ({ ...row, online: row.status === 'online', live: false })));
+  }
   const out = [];
   for (const row of rows) {
     if (row.host) {
@@ -4497,7 +4504,7 @@ app.get('/api/olts', async (_req, res) => {
           snmpPort: row.snmpPort || 161,
           snmpCommunity: row.snmpCommunity || 'public',
         });
-        applyOltProbe(row.id, probe);
+        persistOltProbe(db, row.id, probe);
         out.push({
           ...row,
           status: probe.online ? 'online' : 'offline',
@@ -4547,13 +4554,11 @@ app.post('/api/olts/discover', async (req, res) => {
   let snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
   let snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity) : 'public';
   if (!host && b.id != null) {
-    const row = db
-      .prepare("SELECT host, snmp_port, snmp_community FROM naps WHERE id = ? AND kind = 'olt'")
-      .get(Number(b.id)) as { host?: string; snmp_port?: number; snmp_community?: string } | undefined;
+    const row = readOltAccess(db, Number(b.id));
     if (!row) return res.status(404).json({ error: 'OLT not found' });
     host = String(row.host || '').trim();
-    snmpPort = Number(row.snmp_port) || 161;
-    snmpCommunity = row.snmp_community || 'public';
+    snmpPort = Number(row.snmpPort) || 161;
+    snmpCommunity = row.snmpCommunity || 'public';
   }
   if (!host) return res.status(400).json({ error: 'host / IP is required' });
   try {
@@ -4590,26 +4595,10 @@ const ONU_CACHE_TTL_MS = 60_000;
 const onuCache = new TtlCache<number, any>(ONU_CACHE_TTL_MS);
 
 app.get('/api/olts/:id/onus', async (req, res) => {
-  const row = db
-    .prepare(
-      `SELECT host, web_base_url, web_cookie, web_cf_client_id, web_cf_client_secret,
-              web_basic_user, web_basic_pass
-       FROM naps WHERE id = ? AND kind = 'olt'`
-    )
-    .get(Number(req.params.id)) as
-    | {
-        host?: string;
-        web_base_url?: string;
-        web_cookie?: string;
-        web_cf_client_id?: string;
-        web_cf_client_secret?: string;
-        web_basic_user?: string;
-        web_basic_pass?: string;
-      }
-    | undefined;
+  const row = readOltAccess(db, Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'OLT not found' });
   // Fall back to the management host when no separate web address is set.
-  const baseUrl = String(row.web_base_url || row.host || '').trim();
+  const baseUrl = String(row.webBaseUrl || row.host || '').trim();
   if (!baseUrl) {
     return res.status(400).json({ error: 'Set the OLT web address (or host) before reading ONUs.' });
   }
@@ -4638,11 +4627,11 @@ app.get('/api/olts/:id/onus', async (req, res) => {
       return pollOltOnus(
         {
           baseUrl,
-          cookie: row.web_cookie || null,
-          cfAccessClientId: row.web_cf_client_id || null,
-          cfAccessClientSecret: row.web_cf_client_secret || null,
-          basicUser: row.web_basic_user || null,
-          basicPass: row.web_basic_pass || null,
+          cookie: row.webCookie || null,
+          cfAccessClientId: row.webCfClientId || null,
+          cfAccessClientSecret: row.webCfClientSecret || null,
+          basicUser: row.webBasicUser || null,
+          basicPass: row.webBasicPass || null,
         },
         {
           limit,
@@ -4667,120 +4656,61 @@ app.post('/api/olts', async (req, res) => {
   if (!name) return res.status(400).json({ error: 'name is required' });
   if (!host) return res.status(400).json({ error: 'IP address / host is required' });
 
-  const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
-  const snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity).trim() : 'public';
-  // Several OLTs expose ONU data only through their web UI, which may live
-  // on a different hostname than the SNMP/management address.
-  const webBaseUrl = b.webBaseUrl != null ? String(b.webBaseUrl).trim() || null : null;
-  const webAuth = {
-    cf_id: b.webCfClientId != null ? String(b.webCfClientId).trim() || null : null,
-    cf_secret: b.webCfClientSecret != null ? String(b.webCfClientSecret).trim() || null : null,
-    basic_user: b.webBasicUser != null ? String(b.webBasicUser).trim() || null : null,
-    basic_pass: b.webBasicPass != null ? String(b.webBasicPass) || null : null,
-    cookie: b.webCookie != null ? String(b.webCookie).trim() || null : null,
-  };
-  const ports = Number(b.ports) || 8;
+  const patch = oltWriteFromBody({ ...b, name, host });
+  const snmpPort = patch.snmpPort ?? 161;
+  const snmpCommunity = patch.snmpCommunity || 'public';
   const mapDefault = getMapDefaultCenter();
-  const lat = b.lat != null ? Number(b.lat) : mapDefault.lat;
-  const lng = b.lng != null ? Number(b.lng) : mapDefault.lng;
-
   const probe = await probeOlt({ host, snmpPort, snmpCommunity });
-  const status = probe.online ? 'online' : 'offline';
-  const info = db
-    .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community, web_base_url, web_cf_client_id, web_cf_client_secret, web_basic_user, web_basic_pass, web_cookie,
-        vendor, model, sys_name, firmware, last_probe_at, probe_error)
-       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      name,
-      lat,
-      lng,
-      ports,
-      b.code ? String(b.code).trim() : null,
-      status,
-      b.address ? String(b.address).trim() : null,
-      host,
-      snmpPort,
-      snmpCommunity,
-      webBaseUrl,
-      webAuth.cf_id,
-      webAuth.cf_secret,
-      webAuth.basic_user,
-      webAuth.basic_pass,
-      webAuth.cookie,
-      probe.vendor || (b.vendor ? String(b.vendor) : null),
-      probe.model || (b.model ? String(b.model) : null),
-      probe.sysName,
-      probe.firmware,
-      new Date().toISOString(),
-      probe.error || null
-    );
-
-  const row = db.prepare(`${OLT_SELECT} AND id = ?`).get(info.lastInsertRowid) as any;
+  const created = createLinkedOlt(db, {
+    ...patch,
+    name,
+    host,
+    lat: patch.lat ?? mapDefault.lat,
+    lng: patch.lng ?? mapDefault.lng,
+    status: probe.online ? 'online' : 'offline',
+    vendor: probe.vendor || patch.vendor || null,
+    model: probe.model || patch.model || null,
+    sysName: probe.sysName,
+    firmware: probe.firmware,
+    lastProbeAt: new Date().toISOString(),
+    probeError: probe.error || null,
+  });
+  const row = readOltPublic(db, created.oltId);
   res.status(201).json({ ...row, online: probe.online, live: true, probe });
 });
 
 app.put('/api/olts/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const ex = db.prepare("SELECT * FROM naps WHERE id = ? AND kind = 'olt'").get(id) as any;
+  const ex = readOltPublic(db, id);
   if (!ex) return res.status(404).json({ error: 'not found' });
-  const b = req.body || {};
-  const host = b.host !== undefined ? String(b.host || '').trim() : ex.host;
-  const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : ex.snmp_port || 161;
-  const snmpCommunity =
-    b.snmpCommunity !== undefined ? String(b.snmpCommunity || 'public').trim() : ex.snmp_community || 'public';
+  const patch = oltWriteFromBody(req.body || {});
+  const host = patch.host !== undefined ? patch.host : ex.host;
+  const snmpPort = patch.snmpPort !== undefined ? patch.snmpPort : ex.snmpPort || 161;
+  const snmpCommunity = patch.snmpCommunity !== undefined ? patch.snmpCommunity : ex.snmpCommunity || 'public';
 
   let probe: Awaited<ReturnType<typeof probeOlt>> | null = null;
   let status = ex.status || 'offline';
   if (host) {
-    probe = await probeOlt({ host, snmpPort, snmpCommunity });
+    probe = await probeOlt({ host, snmpPort: snmpPort || 161, snmpCommunity: snmpCommunity || 'public' });
     status = probe.online ? 'online' : 'offline';
+    patch.status = status;
+    if (probe.vendor) patch.vendor = probe.vendor;
+    if (probe.model) patch.model = probe.model;
+    if (probe.sysName) patch.sysName = probe.sysName;
+    if (probe.firmware) patch.firmware = probe.firmware;
+    patch.lastProbeAt = new Date().toISOString();
+    patch.probeError = probe.error || null;
   }
 
-  db.prepare(
-    `UPDATE naps SET name=?, lat=?, lng=?, ports=?, code=?, status=?, address=?, host=?, snmp_port=?, snmp_community=?,
-      web_base_url=?, web_cf_client_id=?, web_cf_client_secret=?, web_basic_user=?, web_basic_pass=?, web_cookie=?,
-      vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
-  ).run(
-    b.name != null ? String(b.name).trim() : ex.name,
-    b.lat != null ? Number(b.lat) : ex.lat,
-    b.lng != null ? Number(b.lng) : ex.lng,
-    b.ports != null ? Number(b.ports) : ex.ports,
-    b.code !== undefined ? (b.code ? String(b.code).trim() : null) : ex.code,
-    status,
-    b.address !== undefined ? (b.address ? String(b.address).trim() : null) : ex.address,
-    host || null,
-    snmpPort,
-    snmpCommunity,
-    b.webBaseUrl !== undefined ? String(b.webBaseUrl || '').trim() || null : ex.web_base_url || null,
-    b.webCfClientId !== undefined ? String(b.webCfClientId || '').trim() || null : ex.web_cf_client_id || null,
-    b.webCfClientSecret !== undefined ? String(b.webCfClientSecret || '').trim() || null : ex.web_cf_client_secret || null,
-    b.webBasicUser !== undefined ? String(b.webBasicUser || '').trim() || null : ex.web_basic_user || null,
-    b.webBasicPass !== undefined ? String(b.webBasicPass || '') || null : ex.web_basic_pass || null,
-    b.webCookie !== undefined ? String(b.webCookie || '').trim() || null : ex.web_cookie || null,
-    probe?.vendor || (b.vendor !== undefined ? b.vendor || null : ex.vendor),
-    probe?.model || (b.model !== undefined ? b.model || null : ex.model),
-    probe?.sysName || ex.sys_name,
-    probe?.firmware || ex.firmware,
-    probe ? new Date().toISOString() : ex.last_probe_at,
-    probe?.error || null,
-    id
-  );
-
-  const row = db.prepare(`${OLT_SELECT} AND id = ?`).get(id) as any;
+  const updated = updateLinkedOlt(db, id, patch);
+  if (!updated) return res.status(404).json({ error: 'not found' });
+  const row = readOltPublic(db, updated.oltId);
   res.json({ ...row, online: status === 'online', live: !!probe, probe });
 });
 
 app.delete('/api/olts/:id', (req, res) => {
-  const id = Number(req.params.id);
-  const ex = db.prepare("SELECT * FROM naps WHERE id = ? AND kind = 'olt'").get(id) as any;
-  if (!ex) return res.status(404).json({ error: 'not found' });
-  const children = (db.prepare('SELECT COUNT(*) AS c FROM naps WHERE parent_id = ?').get(id) as any).c;
-  if (children > 0) return res.status(400).json({ error: 'Remove child NAPs first.' });
-  db.prepare('DELETE FROM naps WHERE id = ?').run(id);
-  db.prepare('DELETE FROM map_connectors WHERE kind = ? AND (from_id = ? OR to_id = ?)').run('server-olt', id, id);
-  db.prepare('DELETE FROM map_connectors WHERE kind = ? AND (from_id = ? OR to_id = ?)').run('olt-nap', id, id);
+  const result = deleteOltInventory(db, Number(req.params.id));
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
   res.json({ ok: true });
 });
 
@@ -4809,6 +4739,10 @@ app.get('/api/naps', (req, res) => {
 app.post('/api/naps', (req, res) => {
   const b = req.body || {};
   if (!b.name?.trim()) return res.status(400).json({ error: 'name is required' });
+  if (String(b.kind || 'nap') === 'olt') {
+    const created = createLinkedOlt(db, { ...oltWriteFromBody(b), name: String(b.name).trim() });
+    return res.status(201).json(readNapJoined(db, created.napId));
+  }
   // One output line of a splitter carries one unit, so refuse a port another
   // box, splitter or subscriber already holds.
   const napOriginKind = b.originSplitterId ? 'splitter' : 'nap';
@@ -4868,6 +4802,11 @@ app.put('/api/naps/:id', (req, res) => {
   const ex = db.prepare('SELECT * FROM naps WHERE id = ?').get(id) as any;
   if (!ex) return res.status(404).json({ error: 'not found' });
   const b = req.body || {};
+  if (ex.kind === 'olt') {
+    const updated = updateLinkedOlt(db, id, oltWriteFromBody(b));
+    if (!updated) return res.status(404).json({ error: 'not found' });
+    return res.json(readNapJoined(db, updated.napId));
+  }
   const originSplitterId =
     b.originSplitterId !== undefined
       ? b.originSplitterId != null && b.originSplitterId !== ''
@@ -5009,6 +4948,12 @@ app.get('/api/naps/:id/subscribers', (req, res) => {
 
 app.delete('/api/naps/:id', (req, res) => {
   const id = Number(req.params.id);
+  const kind = (db.prepare('SELECT kind FROM naps WHERE id = ?').get(id) as { kind?: string } | undefined)?.kind;
+  if (kind === 'olt') {
+    const result = deleteOltMapNode(db, id);
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    return res.json({ ok: true });
+  }
   const used = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users WHERE nap_id = ?').get(id) as any).c;
   if (used > 0) return res.status(400).json({ error: 'NAP is assigned to clients. Reassign them first.' });
   const children = (db.prepare('SELECT COUNT(*) AS c FROM naps WHERE parent_id = ?').get(id) as any).c;
