@@ -1,19 +1,26 @@
 import { db } from './db.js';
 import {
   acsDataModel,
+  acsNeedsOpticalRefresh,
+  acsOpticalRefreshObjects,
   acsRefreshObjectNames,
-  lightweightAcsRefreshObjects,
+  acsTelemetryRefreshObjects,
+  extractAcsTelemetry,
   paramsLookSparse,
 } from './acsTelemetry.js';
 
 export {
   acsDataModel,
+  acsNeedsOpticalRefresh,
+  acsOpticalRefreshObjects,
   acsRefreshObjectNames,
+  acsTelemetryRefreshObjects,
   dataModelLabel,
   extractAcsTelemetry,
   formatAcsUptime,
   lightweightAcsRefreshObjects,
   opticalRawToDbm,
+  opticalVendor,
   paramsLookSparse,
 } from './acsTelemetry.js';
 export type {
@@ -548,19 +555,36 @@ async function docForRefresh(deviceId: string): Promise<unknown> {
 }
 
 /**
- * Queue refreshObject tasks. The first task wakes the CPE; the rest ride that
- * session. The cache is dropped after the tasks are accepted so the next read
- * cannot return the pre-refresh snapshot for ten minutes.
- * postAcsTask itself re-reads the device to learn the canonical id, which
- * fills the cache again — forget after the posts, not before.
+ * Queue refreshObject tasks, then wake the CPE once.
+ *
+ * A connection request on the first task starts the CWMP session before the
+ * other objects are queued, so a root walk of InternetGatewayDevice. times out
+ * on a Huawei ONU before X_GponInterafceConfig is ever asked. Every object is
+ * posted first; only the last post sets connection_request. Tasks already in
+ * the queue run in that session, and anything still pending rides the next inform.
+ *
+ * The cache is dropped after the tasks are accepted so the next read cannot
+ * return the pre-refresh snapshot for ten minutes. postAcsTask itself re-reads
+ * the device to learn the canonical id, which fills the cache again — forget
+ * after the posts, not before.
  */
 async function runAcsRefreshTasks(deviceId: string, objectNames: string[]) {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of objectNames) {
+    const name = String(raw ?? '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
   const tasks: unknown[] = [];
   const errors: string[] = [];
-  for (let i = 0; i < objectNames.length; i++) {
+  for (let i = 0; i < names.length; i++) {
     try {
       tasks.push(
-        await postAcsTask(deviceId, { name: 'refreshObject', objectName: objectNames[i] }, i === 0)
+        await postAcsTask(deviceId, { name: 'refreshObject', objectName: names[i] }, i === names.length - 1)
       );
     } catch (e: unknown) {
       errors.push(e instanceof Error ? e.message : String(e));
@@ -568,32 +592,47 @@ async function runAcsRefreshTasks(deviceId: string, objectNames: string[]) {
   }
   forgetAcsDeviceDoc(deviceId);
   if (!tasks.length) throw new Error(errors[0] || 'refresh failed');
-  return { ok: true as const, objectNames, tasks, errors };
+  return { ok: true as const, objectNames: names, tasks, errors };
 }
 
 export async function refreshAcsDevice(deviceId: string, objectName?: string) {
   const explicit = String(objectName ?? '').trim();
-  const names = explicit ? [explicit] : acsRefreshObjectNames(await docForRefresh(deviceId));
+  const names = explicit ? [explicit] : acsTelemetryRefreshObjects(await docForRefresh(deviceId));
   return runAcsRefreshTasks(deviceId, names);
+}
+
+/**
+ * Fetch-all asks for the same telemetry subtrees, then the data-model root.
+ * The root is last, so the optical object is already queued when the session
+ * starts and is read before a full InternetGatewayDevice. walk can time out.
+ */
+export async function fetchAllAcsParameters(deviceId: string) {
+  const doc = await docForRefresh(deviceId);
+  return runAcsRefreshTasks(deviceId, [...acsTelemetryRefreshObjects(doc), ...acsRefreshObjectNames(doc)]);
 }
 
 const sparseRefreshAt = new Map<string, number>();
 const SPARSE_REFRESH_COOLDOWN_MS = 60_000;
 
 /**
- * When GenieACS only stored the inform (serial, model, …), ask the CPE for
- * WAN, Wi-Fi, optical, and host subtrees. Cooldown keeps a page reload from
- * connection-requesting the ONU on every poll.
+ * When GenieACS only stored the inform, ask for WAN, Wi-Fi, optical, and hosts.
+ * When a PON CPE already has those but no RX/TX, ask only for the optical
+ * objects. Cooldown keeps a page reload from connection-requesting the ONU
+ * on every poll.
  */
 export async function queueSparseAcsRefresh(deviceId: string, doc: unknown): Promise<boolean> {
-  if (!acsDocumentIsSparse(doc)) return false;
+  const sparse = acsDocumentIsSparse(doc);
+  const opticalGap = !sparse && acsNeedsOpticalRefresh(doc);
+  if (!sparse && !opticalGap) return false;
   const key = canonicalAcsDeviceId(deviceId) || String(deviceId);
   const now = Date.now();
   const prev = sparseRefreshAt.get(key) || 0;
   if (now - prev < SPARSE_REFRESH_COOLDOWN_MS) return false;
   sparseRefreshAt.set(key, now);
+  const names = sparse ? acsTelemetryRefreshObjects(doc) : acsOpticalRefreshObjects(doc);
+  if (!names.length) return false;
   try {
-    const result = await runAcsRefreshTasks(deviceId, lightweightAcsRefreshObjects(doc));
+    const result = await runAcsRefreshTasks(deviceId, names);
     return result.tasks.length > 0;
   } catch {
     return false;
@@ -741,8 +780,7 @@ export async function acsAfterSubscriberUpsert(row: Record<string, unknown>, opt
 
   if (onInstall) {
     try {
-      await refreshAcsDevice(deviceId, 'InternetGatewayDevice.');
-      await refreshAcsDevice(deviceId, 'Device.');
+      await refreshAcsDevice(deviceId);
     } catch {
       /* ignore */
     }
@@ -790,18 +828,35 @@ export function flattenAcsParameters(
   return out;
 }
 
-/** Read one TR-069 path from a GenieACS document (nested objects, not a flat map). */
+function childByName(node: Record<string, unknown>, part: string): { key: string; value: unknown } | undefined {
+  if (Object.prototype.hasOwnProperty.call(node, part)) return { key: part, value: node[part] };
+  const want = part.toLowerCase();
+  for (const key of Object.keys(node)) {
+    if (key.toLowerCase() === want) return { key, value: node[key] };
+  }
+  return undefined;
+}
+
+/**
+ * Read one TR-069 path from a GenieACS document (nested objects, not a flat map).
+ * Exact key first, then a case-insensitive match so X_GPonInterafceConfig still
+ * finds Huawei's X_GponInterafceConfig.
+ */
 export function readAcsParam(root: unknown, dotted: string): FlatParam | undefined {
   const parts = dotted.split('.').filter(Boolean);
   let cur: unknown = root;
+  const resolved: string[] = [];
   for (const part of parts) {
     if (cur == null || typeof cur !== 'object') return undefined;
-    cur = (cur as Record<string, unknown>)[part];
+    const next = childByName(cur as Record<string, unknown>, part);
+    if (!next) return undefined;
+    resolved.push(next.key);
+    cur = next.value;
   }
   if (cur == null || typeof cur !== 'object' || !('_value' in (cur as object))) return undefined;
   const rec = cur as Record<string, unknown>;
   return {
-    path: dotted,
+    path: resolved.join('.'),
     value: rec._value == null ? '' : String(rec._value),
     type: rec._type != null ? String(rec._type) : undefined,
     timestamp: typeof rec._timestamp === 'number' ? rec._timestamp : undefined,
@@ -827,6 +882,7 @@ export const ACS_PARAMETER_PRESETS: {
     label: 'Wi‑Fi password 2.4 GHz (TR-098)',
     paths: [
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase',
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey',
     ],
     writable: true,
@@ -847,10 +903,13 @@ export const ACS_PARAMETER_PRESETS: {
     label: 'Wi‑Fi password 5 GHz (TR-098)',
     paths: [
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.PreSharedKey.1.KeyPassphrase',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.KeyPassphrase',
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.PreSharedKey.1.PreSharedKey',
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.PreSharedKey.1.KeyPassphrase',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.KeyPassphrase',
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.PreSharedKey.1.PreSharedKey',
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.3.PreSharedKey.1.KeyPassphrase',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.3.KeyPassphrase',
     ],
     writable: true,
     writeOnly: true,
@@ -937,9 +996,14 @@ export const ACS_PARAMETER_PRESETS: {
     id: 'optical-rx',
     label: 'Optical Rx power',
     paths: [
-      'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower',
       'InternetGatewayDevice.WANDevice.1.X_GPonInterafceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.RXPower',
       'InternetGatewayDevice.WANDevice.1.X_HW_WANPONInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower',
       'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower',
       'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_Optical.RXPower',
       'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower',
@@ -950,8 +1014,9 @@ export const ACS_PARAMETER_PRESETS: {
 
 export function pickFirstParam(params: FlatParam[], paths: string[]): FlatParam | undefined {
   const map = new Map(params.map((p) => [p.path, p]));
+  const lower = new Map(params.map((p) => [p.path.toLowerCase(), p]));
   for (const path of paths) {
-    const hit = map.get(path);
+    const hit = map.get(path) || lower.get(path.toLowerCase());
     if (hit && hit.value !== '') return hit;
   }
   return undefined;
@@ -980,23 +1045,28 @@ export async function setAcsWifiCredentials(
     /* unreadable device — fall through to the TR-098 default */
   }
   const model = acsDataModel(doc) ?? 'tr098';
+  const telemetry = doc ? extractAcsTelemetry(doc) : null;
+  const radio =
+    telemetry?.wifi.find((r) => r.band === '2.4 GHz') ||
+    telemetry?.wifi.find((r) => r.instance === '1') ||
+    telemetry?.wifi[0];
   const presetFor = (id: string) => ACS_PARAMETER_PRESETS.find((p) => p.id === id);
   const pickPath = (presetId: string): string | undefined => {
     const preset = presetFor(presetId);
     if (!preset?.paths.length) return undefined;
-    // Prefer a path the device has actually reported (handles e.g. PreSharedKey
-    // vs KeyPassphrase); otherwise the preset's first path.
+    // Prefer a path the device has actually reported (PreSharedKey.1.KeyPassphrase
+    // or the direct WLANConfiguration.{i}.KeyPassphrase on HG8145X6).
     const seen = preset.paths.find((path) => doc && readAcsParam(doc, path));
     return seen || preset.paths[0];
   };
 
   const values: [string, string, string][] = [];
   if (ssid) {
-    const path = pickPath(model === 'tr181' ? 'wifi-ssid-tr181' : 'wifi-ssid-igd');
+    const path = radio?.ssidPath || pickPath(model === 'tr181' ? 'wifi-ssid-tr181' : 'wifi-ssid-igd');
     if (path) values.push([path, ssid, 'xsd:string']);
   }
   if (password) {
-    const path = pickPath(model === 'tr181' ? 'wifi-pass-tr181' : 'wifi-pass-igd');
+    const path = radio?.passwordPath || pickPath(model === 'tr181' ? 'wifi-pass-tr181' : 'wifi-pass-igd');
     if (path) values.push([path, password, 'xsd:string']);
   }
   if (!values.length) throw new Error('ssid-or-password-required');

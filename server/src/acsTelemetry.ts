@@ -106,7 +106,7 @@ function trimNum(n: number, digits: number): string {
  * - already dBm (`-21.5`, `-21.50 dBm`, small integers -40..10)
  * - 0.01 dBm (`-2345` → -23.45, TX `235` → 2.35)
  * - 0.001 dBm / TR-181 thousandths (`-18500` → -18.50, `2500` → 2.50)
- * - 0.1 µW linear power, the usual Huawei/ZTE RX encoding (`158` → about -18.01)
+ * - 0.1 µW, which is the same scale as 0.0001 mW (`158` → about -18.01)
  * - 0.001 mW when asked explicitly (`1000` → 0 dBm) or via a `mW` / `uW` suffix
  *
  * Positive RX values are treated as linear power. A PON receive level is not
@@ -190,23 +190,36 @@ export function formatAcsUptime(raw: string | null | undefined): string | null {
   return `${seconds}s`;
 }
 
-function formatTemperature(raw: string | null): string | null {
+function formatTemperature(raw: string | null, mode: 'auto' | 'dom256' = 'auto'): string | null {
   if (raw == null || raw.trim() === '') return null;
   if (/[a-z]/i.test(raw)) return raw.trim();
   const n = Number(raw);
   if (!Number.isFinite(n)) return raw.trim();
+  // Huawei's misspelled X_GponInterafceConfig reports transceiver temperature
+  // in 1/256 °C. Values that already look like Celsius (<= 200) stay as-is.
+  // A 1/256 reading that is not a real module temperature falls through to
+  // milli-celsius. Other objects keep the auto scale so 46 °C and TR-181's
+  // 41000 → 41 °C do not move.
+  if (mode === 'dom256' && Math.abs(n) > 200) {
+    const dom = n / 256;
+    if (dom >= -40 && dom <= 125) return `${trimNum(round2(dom), 2)} °C`;
+  }
   const celsius = Math.abs(n) > 200 ? n / 1000 : n;
   if (celsius >= -40 && celsius <= 125) return `${trimNum(round2(celsius), 2)} °C`;
   return raw.trim();
 }
 
-function formatVoltage(raw: string | null): string | null {
+function formatVoltage(raw: string | null, leafName = ''): string | null {
   if (raw == null || raw.trim() === '') return null;
   if (/[a-z]/i.test(raw)) return raw.trim();
   const n = Number(raw);
   if (!Number.isFinite(n)) return raw.trim();
   let volts = n;
-  if (n >= 100000) volts = n / 1_000_000;
+  // SupplyVottage (Huawei's spelling) is 100 µV in the SFP window
+  // (33000 → 3.30 V) and millivolts when the integer is a few thousand
+  // (3310 → 3.31 V). SupplyVoltage on X_HW_GponInterfaceConfig stays millivolts.
+  if (/vottage/i.test(leafName) && n >= 20000 && n <= 80000) volts = n / 10000;
+  else if (n >= 100000) volts = n / 1_000_000;
   else if (n > 1000) volts = n / 1000;
   else if (n > 20) volts = n / 100;
   if (volts > 0 && volts < 20) return `${trimNum(round2(volts), 2)} V`;
@@ -243,7 +256,7 @@ export function dataModelLabel(model: 'tr098' | 'tr181' | null): 'TR-098' | 'TR-
   return 'Unknown';
 }
 
-/** Roots to refreshObject. Unknown models refresh both families. */
+/** Roots to refreshObject. Fetch-all appends these after the targeted subtrees. */
 export function acsRefreshObjectNames(doc: unknown): string[] {
   const model = acsDataModel(doc);
   if (model === 'tr181') return ['Device.'];
@@ -251,31 +264,202 @@ export function acsRefreshObjectNames(doc: unknown): string[] {
   return ['InternetGatewayDevice.', 'Device.'];
 }
 
-/** Subtrees worth pulling when an inform only filled DeviceInfo. */
-export function lightweightAcsRefreshObjects(doc: unknown): string[] {
+const TR098_TELEMETRY_OBJECTS = [
+  'InternetGatewayDevice.DeviceInfo.',
+  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.',
+  'InternetGatewayDevice.LANDevice.1.WLANConfiguration.',
+  'InternetGatewayDevice.LANDevice.1.Hosts.',
+  'InternetGatewayDevice.ManagementServer.',
+];
+
+const TR181_TELEMETRY_OBJECTS = [
+  'Device.DeviceInfo.',
+  'Device.Optical.',
+  'Device.PPP.',
+  'Device.IP.',
+  'Device.WiFi.',
+  'Device.Hosts.',
+];
+
+/** Vendor optical objects, most likely path first. Trailing dot = whole subtree. */
+const OPTICAL_OBJECTS_BY_VENDOR: Record<string, string[]> = {
+  huawei: [
+    // HG8145X6 / HG8145V5 / HG8245H: lowercase "pon" and Huawei's "Interafce" typo.
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.',
+  ],
+  zte: [
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_Optical.',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_GponInterfaceConfig.',
+  ],
+  fiberhome: [
+    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.',
+  ],
+  // VSOL clones the Huawei typo path and the China Telecom / Mobile names.
+  vsol: [
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.',
+  ],
+  ctcom: [
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.',
+  ],
+  unknown: [
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.',
+  ],
+};
+
+function uniqueObjectNames(names: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of names) {
+    const name = raw.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+function isOpticalObjectKey(key: string): boolean {
+  if (/^Optical$/i.test(key)) return true;
+  if (!/^X_/i.test(key)) return false;
+  return /gpon|epon|optical|poninterface|wanpon|(?:^|_)pon(?:_|$)/i.test(key);
+}
+
+/** Optical object paths already present in the cached document. */
+function discoverOpticalObjects(root: unknown): string[] {
+  const out: string[] = [];
+  const walk = (node: unknown, prefix: string) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (key.startsWith('_')) continue;
+      const path = prefix ? `${prefix}${key}` : key;
+      if (isOpticalObjectKey(key)) {
+        out.push(`${path}.`);
+        continue;
+      }
+      if (val && typeof val === 'object' && !Array.isArray(val) && !('_value' in (val as object))) {
+        walk(val, `${path}.`);
+      }
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
+function deviceInfoValue(doc: unknown, leaf: string): string {
+  if (!doc || typeof doc !== 'object') return '';
+  for (const rootName of ['InternetGatewayDevice', 'Device']) {
+    const root = (doc as Record<string, unknown>)[rootName];
+    if (!root || typeof root !== 'object') continue;
+    const info = (root as Record<string, unknown>).DeviceInfo;
+    if (!info || typeof info !== 'object') continue;
+    const node = (info as Record<string, unknown>)[leaf];
+    if (node && typeof node === 'object' && '_value' in (node as object)) {
+      const v = (node as { _value?: unknown })._value;
+      if (v != null && String(v).trim() !== '') return String(v);
+    }
+  }
+  return '';
+}
+
+function deviceTextBlob(doc: unknown): string {
+  if (!doc || typeof doc !== 'object') return '';
+  const o = doc as Record<string, unknown>;
+  const idBox = o._deviceId && typeof o._deviceId === 'object' ? (o._deviceId as Record<string, unknown>) : {};
+  return [
+    o._id,
+    idBox._Manufacturer,
+    idBox._OUI,
+    idBox._ProductClass,
+    deviceInfoValue(doc, 'Manufacturer'),
+    deviceInfoValue(doc, 'ModelName'),
+    deviceInfoValue(doc, 'ProductClass'),
+    deviceInfoValue(doc, 'HardwareVersion'),
+  ]
+    .filter((v) => v != null && String(v).trim() !== '')
+    .join(' ')
+    .toLowerCase();
+}
+
+export type OpticalVendor = 'huawei' | 'zte' | 'fiberhome' | 'vsol' | 'ctcom' | 'unknown';
+
+/** Huawei / ZTE / FiberHome / VSOL / CT-COM from the device id, inform identity, or model. */
+export function opticalVendor(doc: unknown): OpticalVendor {
+  const blob = deviceTextBlob(doc);
+  if (/vsol|v-sol/.test(blob)) return 'vsol';
+  if (/fiberhome|fiber home|an5506/.test(blob)) return 'fiberhome';
+  if (/\bzte\b|zxhn|zxa10/.test(blob)) return 'zte';
+  if (/huawei|echolife|\bhg\d{3,}|\beg\d{3,}|00259e|00e0fc/.test(blob)) return 'huawei';
+  if (/cmcc|china ?mobile|china ?telecom|\bct-com\b/.test(blob)) return 'ctcom';
+  return 'unknown';
+}
+
+/**
+ * Optical subtrees to refreshObject. A path already in the cache wins, so a
+ * second refresh does not guess vendor objects the CPE does not have.
+ */
+export function acsOpticalRefreshObjects(doc: unknown): string[] {
   const model = acsDataModel(doc);
   if (model === 'tr181') {
-    return [
-      'Device.DeviceInfo.',
-      'Device.Optical.',
-      'Device.PPP.',
-      'Device.IP.',
-      'Device.WiFi.',
-      'Device.Hosts.',
-    ];
+    const found = discoverOpticalObjects(doc).filter((p) => p.startsWith('Device.'));
+    return uniqueObjectNames(found.length ? found : ['Device.Optical.']);
   }
-  if (model === 'tr098') {
-    return [
-      'InternetGatewayDevice.DeviceInfo.',
-      'InternetGatewayDevice.WANDevice.',
-      'InternetGatewayDevice.LANDevice.',
-    ];
-  }
-  return acsRefreshObjectNames(doc);
+  const found = discoverOpticalObjects(doc).filter((p) => p.startsWith('InternetGatewayDevice.'));
+  if (found.length) return uniqueObjectNames(found);
+  if (model === 'tr098' || model == null) return uniqueObjectNames(OPTICAL_OBJECTS_BY_VENDOR[opticalVendor(doc)] || []);
+  return [];
+}
+
+/**
+ * Subtrees for the Refresh button. The data-model root is intentionally absent:
+ * walking `InternetGatewayDevice.` on a Huawei ONU times out before the vendor
+ * optical object is read.
+ */
+export function acsTelemetryRefreshObjects(doc: unknown): string[] {
+  const model = acsDataModel(doc);
+  const optical = acsOpticalRefreshObjects(doc);
+  if (model === 'tr181') return uniqueObjectNames([...optical, ...TR181_TELEMETRY_OBJECTS]);
+  if (model === 'tr098') return uniqueObjectNames([...optical, ...TR098_TELEMETRY_OBJECTS]);
+  return uniqueObjectNames([...optical, ...TR098_TELEMETRY_OBJECTS, ...TR181_TELEMETRY_OBJECTS]);
+}
+
+/** Subtrees worth pulling when an inform only filled DeviceInfo. */
+export function lightweightAcsRefreshObjects(doc: unknown): string[] {
+  return acsTelemetryRefreshObjects(doc);
+}
+
+/**
+ * True when this looks like a PON CPE and GenieACS has no RX or TX reading yet.
+ * Used to queue an optical refresh on page open. A Wi-Fi router is left alone.
+ */
+export function acsNeedsOpticalRefresh(doc: unknown): boolean {
+  if (!acsDataModel(doc)) return false;
+  const optical = extractAcsTelemetry(doc).optical;
+  if (optical.rxDbm != null || optical.txDbm != null) return false;
+  if (opticalVendor(doc) !== 'unknown') return true;
+  return /gpon|epon|\bont\b|\bonu\b/.test(deviceTextBlob(doc));
 }
 
 const RICH_PARAM =
-  /WLANConfiguration\.|WANPPPConnection\.|WANIPConnection\.|\.WiFi\.|\.Optical\.|Hosts\.Host\.|Gpon|GPON|PONInterface|X_ZTE|X_FH_|PPP\.Interface\./;
+  /WLANConfiguration\.|WANPPPConnection\.|WANIPConnection\.|\.WiFi\.|\.Optical\.|Hosts\.Host\.|Gpon|GPON|PONInterface|InterafceConfig|X_ZTE|X_FH_|X_CT-COM|X_CMCC|PPP\.Interface\./i;
 
 /** True when the cached tree has no WAN, Wi-Fi, optical, or host data. */
 export function paramsLookSparse(params: AcsParam[]): boolean {
@@ -461,18 +645,18 @@ function collectOptical(params: AcsParam[]): AcsOptical {
     rxPath: null,
     txPath: null,
   };
-  const looksOptical = /optical|gpon|epon|poninterface|x_zte|x_fh_|x_hw_|x_gpon|wanpon|transceiver/i;
+  const looksOptical = /optical|gpon|epon|poninterface|x_zte|x_fh_|x_hw_|x_gpon|x_ct-com|x_cmcc|wanpon|transceiver|interafceconfig/i;
   for (const p of params) {
     if (!looksOptical.test(p.path) || p.value === '') continue;
     const leafName = p.path.split('.').pop() || '';
-    if (optical.rxDbm == null && /^(RXPower|RxPower|RxOpticalPower|OpticalSignalLevel|ReceivedOpticalPower)$/i.test(leafName)) {
+    if (optical.rxDbm == null && /^(RXPower|RxPower|RxOpticalPower|OpticalSignalLevel|ReceivedOpticalPower|ReceivedPower|OpticalRxPower)$/i.test(leafName)) {
       const dbm = opticalRawToDbm(p.value, { role: 'rx' });
       if (dbm != null) {
         optical.rxDbm = dbm;
         optical.rxDisplay = formatDbm(dbm);
         optical.rxPath = p.path;
       }
-    } else if (optical.txDbm == null && /^(TXPower|TxPower|TxOpticalPower|TransmitOpticalLevel|TransmitOpticalPower)$/i.test(leafName)) {
+    } else if (optical.txDbm == null && /^(TXPower|TxPower|TxOpticalPower|TransmitOpticalLevel|TransmitOpticalPower|TransmitPower|OpticalTxPower)$/i.test(leafName)) {
       const dbm = opticalRawToDbm(p.value, { role: 'tx' });
       if (dbm != null) {
         optical.txDbm = dbm;
@@ -480,10 +664,14 @@ function collectOptical(params: AcsParam[]): AcsOptical {
         optical.txPath = p.path;
       }
     } else if (optical.temperature == null && /temperature/i.test(leafName)) {
-      optical.temperature = formatTemperature(p.value);
-    } else if (optical.voltage == null && /voltage/i.test(leafName)) {
-      optical.voltage = formatVoltage(p.value);
+      const mode = /InterafceConfig/i.test(p.path) ? 'dom256' : 'auto';
+      optical.temperature = formatTemperature(p.value, mode);
+    } else if (optical.voltage == null && /volt(?:age|tage)|vottage/i.test(leafName)) {
+      optical.voltage = formatVoltage(p.value, leafName);
     } else if (optical.biasCurrent == null && /bias/i.test(leafName)) {
+      // Bias above 200 is treated as µA (12000 → 12 mA), matching
+      // X_HW_GponInterfaceConfig. 2 µA DOM units are not applied: they would
+      // double readings the rest of the fleet already shows correctly.
       optical.biasCurrent = formatBias(p.value);
     }
   }
