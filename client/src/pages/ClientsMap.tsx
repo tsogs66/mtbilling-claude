@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, Tooltip as LTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { Search, SlidersHorizontal, Maximize2, Minimize2, Plus, Server, X, Route, MapPin, Undo2, Sparkles, Wrench, Trash2, ChevronDown } from 'lucide-react';
@@ -23,8 +24,10 @@ interface Nap {
   /** Which output line of its upstream unit this box occupies. */
   originPort?: number | null;
   ponPort?: number | null;
-  host?: string | null; vendor?: string | null; model?: string | null; sysName?: string | null;
+  host?: string | null; snmpPort?: number | null; snmpCommunity?: string | null;
+  vendor?: string | null; model?: string | null; sysName?: string | null;
   firmware?: string | null; lastProbeAt?: string | null; probeError?: string | null;
+  oltId?: number | null;
 }
 interface Splitter {
   id: number; name: string; type: 'FBT' | 'PLC' | 'FBTC'; ratio: string; ports?: number | null;
@@ -2522,9 +2525,22 @@ export default function ClientsMap() {
                 <FormField label="Name" required>
                   <input className="input" value={editNap.name || ''} onChange={(e) => setEditNap({ ...editNap, name: e.target.value })} />
                 </FormField>
-                <FormField label="IP Address / Host" hint="Optional — set in Network → OLT for live status probe.">
+                <p className="text-xs text-slate-500">
+                  This pin is the same OLT as{' '}
+                  <Link to="/network?tab=olt" className="text-brand-600 hover:underline">Network → OLT</Link>
+                  . Saving here updates that record, including ONU scans and NOC. Web login stays on the Network form.
+                </p>
+                <FormField label="IP Address / Host" hint="Management IP shared with Network → OLT.">
                   <input className="input font-mono" value={editNap.host || ''} onChange={(e) => setEditNap({ ...editNap, host: e.target.value })} placeholder="192.168.1.10" />
                 </FormField>
+                <div className="grid grid-cols-2 gap-3">
+                  <FormField label="SNMP Port">
+                    <input className="input" type="number" value={editNap.snmpPort ?? 161} onChange={(e) => setEditNap({ ...editNap, snmpPort: Number(e.target.value) })} />
+                  </FormField>
+                  <FormField label="SNMP Community">
+                    <input className="input font-mono" value={editNap.snmpCommunity || 'public'} onChange={(e) => setEditNap({ ...editNap, snmpCommunity: e.target.value })} />
+                  </FormField>
+                </div>
                 <div className="grid grid-cols-2 gap-3 items-end">
                   <FormField label="Status">
                     <select className="input" value={editNap.status || 'active'} onChange={(e) => setEditNap({ ...editNap, status: e.target.value })}>

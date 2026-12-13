@@ -94,6 +94,12 @@ function PortalRequestsPanel() {
   const [referrals, setReferrals] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
   /** Staff may grant fewer days than asked; keyed by request id. */
+  const [grantDays, setGrantDays] = useState<Record<number, string>>({});
+
+  const extensionCap = (e: { daysRequested?: number }) => {
+    const asked = Math.max(1, Math.floor(Number(e.daysRequested) || 3));
+    return Math.min(asked, 3);
+  };
 
   const load = () => {
     void api.get('/portal-requests/addons').then((r) => setAddons(r.data.items || [])).catch(() => setAddons([]));
@@ -125,9 +131,12 @@ function PortalRequestsPanel() {
     setMsg(`Reconnect ${decision}ed`);
     load();
   };
-  const decideExtension = async (id: number, decision: 'accept' | 'reject') => {
+  const decideExtension = async (id: number, decision: 'accept' | 'reject', days?: number) => {
     try {
-      const r = await api.post(`/portal-requests/extensions/${id}/decide`, { decision });
+      const r = await api.post(`/portal-requests/extensions/${id}/decide`, {
+        decision,
+        ...(decision === 'accept' && days != null ? { days } : {}),
+      });
       setMsg(
         decision === 'accept'
           ? `Extension granted — ${r.data?.grantedDays} day(s), new due ${r.data?.newDue}`
@@ -135,6 +144,15 @@ function PortalRequestsPanel() {
       );
     } catch (e: any) {
       setMsg(e?.response?.data?.error || 'Could not decide this extension');
+    }
+    load();
+  };
+  const setReferralStatus = async (id: number, status: 'contacted' | 'dismissed') => {
+    try {
+      await api.post(`/portal-requests/referrals/${id}/status`, { status });
+      setMsg(status === 'dismissed' ? 'Referral dismissed' : 'Referral marked contacted');
+    } catch (e: any) {
+      setMsg(e?.response?.data?.error || 'Could not update this referral');
     }
     load();
   };
@@ -210,6 +228,9 @@ function PortalRequestsPanel() {
       <Card title="Service extension requests" icon={CalendarClock}>
         <ul className="divide-y divide-slate-100">
           {extensions.map((e) => {
+            const cap = extensionCap(e);
+            const raw = grantDays[e.id];
+            const days = Math.min(cap, Math.max(1, Math.floor(Number(raw) || cap)));
             return (
               <li key={e.id} className="py-2.5 flex flex-wrap items-center gap-2 justify-between">
                 <div className="text-sm">
@@ -224,10 +245,22 @@ function PortalRequestsPanel() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
+                  <label className="flex items-center gap-1 text-xs text-slate-500">
+                    Days
+                    <input
+                      type="number"
+                      min={1}
+                      max={cap}
+                      className="input w-16 py-1 text-xs"
+                      aria-label={`Days to grant for ${e.customerName || e.accountNumber || 'this request'}`}
+                      value={raw ?? String(cap)}
+                      onChange={(ev) => setGrantDays((prev) => ({ ...prev, [e.id]: ev.target.value }))}
+                    />
+                  </label>
                   <button
                     type="button"
                     className="btn-primary text-xs"
-                    onClick={() => void decideExtension(e.id, 'accept')}
+                    onClick={() => void decideExtension(e.id, 'accept', days)}
                   >
                     <Check size={14} /> Accept
                   </button>
@@ -249,19 +282,43 @@ function PortalRequestsPanel() {
         <p className="text-xs text-slate-400 pt-2 border-t border-slate-100">
           New requests are approved automatically: 3 days each, up to 3 times until the subscriber
           pays. After the third, an unpaid account goes non-payment and is disabled. Only requests
-          left over from before that rule appear here; accepting one follows the same 3-day, 3-use limit.
+          left over from before that rule appear here. Accept grants the days you enter (at most 3,
+          and never more than they asked). The 3-use limit still applies.
         </p>
       </Card>
       <Card title="Referral leads" icon={Users}>
         <ul className="divide-y divide-slate-100">
           {referrals.map((r) => (
-            <li key={r.id} className="py-2.5 text-sm">
-              <div className="font-medium text-slate-800">
-                {r.name} · {r.contact}
+            <li key={r.id} className="py-2.5 flex flex-wrap items-center gap-2 justify-between text-sm">
+              <div>
+                <div className="font-medium text-slate-800">
+                  {r.name} · {r.contact}
+                </div>
+                <div className="text-xs text-slate-500">
+                  via {r.referrerName || '—'} ({r.referrerAccount || r.code})
+                  {r.address ? ` · ${r.address}` : ''}
+                </div>
               </div>
-              <div className="text-xs text-slate-500">
-                via {r.referrerName || '—'} ({r.referrerAccount || r.code}) · {r.status}
-                {r.address ? ` · ${r.address}` : ''}
+              <div className="flex items-center gap-1">
+                <StatusBadge status={r.status || 'pending'} />
+                {r.status !== 'contacted' && r.status !== 'dismissed' && (
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => void setReferralStatus(r.id, 'contacted')}
+                  >
+                    Contacted
+                  </button>
+                )}
+                {r.status !== 'dismissed' && (
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => void setReferralStatus(r.id, 'dismissed')}
+                  >
+                    Dismiss
+                  </button>
+                )}
               </div>
             </li>
           ))}

@@ -8,7 +8,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { db } from './db.js';
-import { notifyClientChannels } from './notify.js';
+import { attachOpenBalances, fillTemplate, notifyClientChannels, subscribersOnNaps } from './notify.js';
 import { notifyStaff, subscriberLabel } from './staffNotifications.js';
 import { publishPortalEvent } from './portalEvents.js';
 import { getSubscriberUsageDetail } from './usage.js';
@@ -92,15 +92,25 @@ type ExtensionGrant =
   | { ok: true; requestId: number; grantedDays: number; previousDue: string | null; newDue: string; used: number }
   | { ok: false; reason: 'exhausted' | 'no-subscriber' };
 
+/** Staff may grant fewer days than the policy default, never more. */
+function clampExtensionDays(raw: number | null | undefined): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return EXTENSION_DAYS;
+  return Math.min(EXTENSION_DAYS, n);
+}
+
 /**
  * The only place a due date is extended. Count check and write share one
  * transaction (better-sqlite3 is synchronous, so two requests cannot both pass
  * the check), which is what keeps the cap at EXTENSION_MAX_USES. If the
  * counter cannot be read this throws and nothing is granted.
+ *
+ * `days` is optional. Omit it for the automatic 3-day grant. A smaller value
+ * is how staff approve a leftover request for fewer days than asked.
  */
 export function grantExtension(
   userId: number,
-  opts: { requestId?: number | null; reason?: string | null; note: string }
+  opts: { requestId?: number | null; reason?: string | null; note: string; days?: number | null }
 ): ExtensionGrant {
   return db.transaction((): ExtensionGrant => {
     const user = db.prepare('SELECT subscription_due FROM pppoe_users WHERE id = ?').get(userId) as any;
@@ -109,7 +119,8 @@ export function grantExtension(
     if (used >= EXTENSION_MAX_USES) return { ok: false, reason: 'exhausted' };
 
     const previousDue: string | null = user.subscription_due || null;
-    const newDue = addDaysIso(previousDue, EXTENSION_DAYS);
+    const grantedDays = clampExtensionDays(opts.days);
+    const newDue = addDaysIso(previousDue, grantedDays);
     // Clearing nonpayment_since matters: the overdue clock in notify.ts reads
     // it, so leaving it set would re-disable the line the extension just
     // restored.
@@ -126,7 +137,7 @@ export function grantExtension(
          SET status = 'accepted', review_note = ?, granted_days = ?, previous_due = ?, new_due = ?,
              reviewed_at = datetime('now')
          WHERE id = ?`
-      ).run(opts.note, EXTENSION_DAYS, previousDue, newDue, requestId);
+      ).run(opts.note, grantedDays, previousDue, newDue, requestId);
     } else {
       const info = db
         .prepare(
@@ -134,10 +145,10 @@ export function grantExtension(
              (pppoe_user_id, days_requested, granted_days, previous_due, new_due, reason, status, review_note, reviewed_at)
            VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, datetime('now'))`
         )
-        .run(userId, EXTENSION_DAYS, EXTENSION_DAYS, previousDue, newDue, opts.reason || null, opts.note);
+        .run(userId, grantedDays, grantedDays, previousDue, newDue, opts.reason || null, opts.note);
       requestId = Number(info.lastInsertRowid);
     }
-    return { ok: true, requestId, grantedDays: EXTENSION_DAYS, previousDue, newDue, used: used + 1 };
+    return { ok: true, requestId, grantedDays, previousDue, newDue, used: used + 1 };
   })();
 }
 
@@ -790,30 +801,18 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     res.json({ invoicePayments: payments, transactions: txPayments });
   });
 
-  publicPortalRouter.get('/public/portal/receipts/:txId', (req, res) => {
+  publicPortalRouter.get('/public/portal/receipts/:txId', async (req, res) => {
     const sess = requirePortal(req, res);
     if (!sess) return;
     const txId = Number(req.params.txId);
-    const tx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txId) as any;
+    const tx = db.prepare('SELECT id, pppoe_user_id FROM transactions WHERE id = ?').get(txId) as
+      | { id: number; pppoe_user_id?: number }
+      | undefined;
     if (!tx || Number(tx.pppoe_user_id) !== Number(sess.uid)) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
-    let receipt: any = null;
-    if (tx.receipt_json) {
-      try {
-        receipt = JSON.parse(tx.receipt_json);
-      } catch {
-        receipt = { raw: tx.receipt_json };
-      }
-    } else {
-      receipt = {
-        amount: tx.amount,
-        type: tx.type,
-        paidAt: tx.created_at,
-        customer: sess.customer_name || sess.username,
-        account: sess.account_number,
-      };
-    }
+    const { getTransactionReceipt } = await import('./billing.js');
+    const receipt = getTransactionReceipt(txId);
     res.json({ receipt, transactionId: txId });
   });
 
@@ -1333,17 +1332,25 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
          ORDER BY id DESC LIMIT 30`
       )
       .all() as any[];
-    const notices = rows.filter((r) => {
-      let ids: number[] = [];
-      try {
-        ids = JSON.parse(r.napIds || '[]').map(Number);
-      } catch {
-        ids = [];
-      }
-      if (!ids.length) return true; // broadcast
-      if (napId == null) return false;
-      return ids.includes(napId);
-    });
+    const client = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(sess.uid) as any;
+    if (client) attachOpenBalances([client]);
+    const notices = rows
+      .filter((r) => {
+        let ids: number[] = [];
+        try {
+          ids = JSON.parse(r.napIds || '[]').map(Number);
+        } catch {
+          ids = [];
+        }
+        if (!ids.length) return true; // broadcast
+        if (napId == null) return false;
+        return ids.includes(napId);
+      })
+      .map((r) =>
+        client
+          ? { ...r, title: fillTemplate(r.title, client), body: fillTemplate(r.body, client) }
+          : r
+      );
     res.json({ notices, napId });
   });
 
@@ -1369,7 +1376,15 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         } catch {
           channels = ['sms'];
         }
-        return { ...r, napIds, channels };
+        const sample = subscribersOnNaps(napIds)[0];
+        if (sample) attachOpenBalances([sample]);
+        return {
+          ...r,
+          napIds,
+          channels,
+          title: sample ? fillTemplate(String(r.title || ''), sample) : r.title,
+          body: sample ? fillTemplate(String(r.body || ''), sample) : r.body,
+        };
       });
     res.json({ notices: rows });
   });
@@ -1390,9 +1405,13 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
   ispOpsRouter.post('/outage-notices/send', async (req, res) => {
     const title = String(req.body?.title || '').trim();
     const body = String(req.body?.body || '').trim();
-    const napIds = Array.isArray(req.body?.napIds)
-      ? [...new Set(req.body.napIds.map(Number).filter((n: number) => n > 0))]
-      : [];
+    const napIds: number[] = [];
+    if (Array.isArray(req.body?.napIds)) {
+      for (const raw of req.body.napIds as unknown[]) {
+        const n = Number(raw);
+        if (n > 0 && !napIds.includes(n)) napIds.push(n);
+      }
+    }
     const channels = Array.isArray(req.body?.channels)
       ? req.body.channels.filter((c: string) => c === 'sms' || c === 'email')
       : ['sms'];
@@ -1402,14 +1421,15 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     }
     if (!channels.length) return res.status(400).json({ error: 'Select SMS and/or email' });
 
-    const placeholders = napIds.map(() => '?').join(',');
-    const users = db
-      .prepare(
-        `SELECT * FROM pppoe_users
-         WHERE nap_id IN (${placeholders})
-           AND COALESCE(portal_enabled, 1) IS NOT NULL`
-      )
-      .all(...napIds) as any[];
+    const rawClientIds = req.body?.clientIds;
+    const clientIds: number[] | null = Array.isArray(rawClientIds)
+      ? rawClientIds.map((id: unknown) => Number(id))
+      : null;
+    const users = subscribersOnNaps(napIds, clientIds);
+    if (Array.isArray(rawClientIds) && !users.length) {
+      return res.status(400).json({ error: 'Select at least one subscriber on the chosen NAP boxes' });
+    }
+    attachOpenBalances(users);
 
     const info = db
       .prepare(
@@ -1429,11 +1449,13 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
 
     let sent = 0;
     for (const u of users) {
+      const personalTitle = fillTemplate(title, u);
+      const personalBody = fillTemplate(body, u);
       pushPortalActivity({
         pppoeUserId: u.id,
         type: 'outage_notice',
-        title,
-        body,
+        title: personalTitle,
+        body: personalBody,
         entityType: 'network_outage_notice',
         entityId: noticeId,
         payload: { napIds },
@@ -1626,11 +1648,30 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         return res.json({ ok: true });
       }
 
-      // Same rule as the portal: fixed days, capped uses. A request left over
-      // from the manual-review days cannot be used to go past the cap.
+      // Same use-cap as the portal. Staff may grant fewer days than asked,
+      // and never more than the policy (or than the subscriber requested).
+      const asked = Math.max(1, Math.floor(Number(row.days_requested) || EXTENSION_DAYS));
+      const cap = Math.min(asked, EXTENSION_DAYS);
+      let days = cap;
+      if (req.body?.days != null && req.body.days !== '') {
+        const n = Math.floor(Number(req.body.days));
+        if (!Number.isFinite(n) || n < 1) {
+          return res.status(400).json({ error: 'Grant at least 1 day.' });
+        }
+        if (n > cap) {
+          return res.status(400).json({
+            error: `You can grant at most ${cap} day${cap === 1 ? '' : 's'} for this request.`,
+          });
+        }
+        days = n;
+      }
       let grant: ExtensionGrant;
       try {
-        grant = grantExtension(row.pppoe_user_id, { requestId: id, note: reviewNote || 'Approved by staff' });
+        grant = grantExtension(row.pppoe_user_id, {
+          requestId: id,
+          note: reviewNote || 'Approved by staff',
+          days,
+        });
       } catch {
         return res.status(500).json({ error: 'Could not apply the extension. Nothing was changed.' });
       }
@@ -1674,5 +1715,17 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         )
         .all(),
     });
+  });
+
+  ispOpsRouter.post('/portal-requests/referrals/:id/status', (req, res) => {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || '');
+    if (status !== 'contacted' && status !== 'dismissed' && status !== 'pending') {
+      return res.status(400).json({ error: 'Status must be pending, contacted, or dismissed.' });
+    }
+    const row = db.prepare('SELECT id FROM portal_referrals WHERE id = ?').get(id) as { id: number } | undefined;
+    if (!row) return res.status(404).json({ error: 'Referral not found' });
+    db.prepare('UPDATE portal_referrals SET status = ? WHERE id = ?').run(status, id);
+    res.json({ ok: true, id, status });
   });
 }

@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, SearchInput } from '../components/ui';
+import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import { api, peso } from '../api';
+import { openReceiptForPrint } from '../lib/receiptPrint';
 import { useAuth } from '../context/AuthContext';
 
 const TABS = [
@@ -13,7 +15,7 @@ const TABS = [
   ['finance', 'Collections', 'sales'],
   ['cgnat', 'CGNAT / sessions', 'pppoe'],
   ['status', 'Area status', 'pppoe'],
-  ['policy', 'Dunning & BIR', 'settings'],
+  ['policy', 'BIR & RADIUS', 'settings'],
 ] as const;
 
 type Tab = (typeof TABS)[number][0];
@@ -31,7 +33,7 @@ export function apiError(e: unknown, fallback: string): string {
 export default function OperationsDesk() {
   const [params, setParams] = useSearchParams();
   const { canAccess } = useAuth();
-  // Mirror the API gate: a cashier has no business on the BIR/dunning policy
+  // Mirror the API gate: a cashier has no business on the BIR & RADIUS
   // tab, and a technician has none on the drawer. Hiding beats a 403 toast.
   const tabs = TABS.filter(([, , perm]) => canAccess(perm));
   const requested = (params.get('tab') as Tab) || 'subscriber';
@@ -75,8 +77,8 @@ export default function OperationsDesk() {
 }
 
 function SubscriberTab({ initialId }: { initialId: number }) {
-  const { canAccess } = useAuth();
-  const canTakeMoney = canAccess('sales') || canAccess('invoices') || canAccess('finance');
+  const { canAccess, canWrite } = useAuth();
+  const canTakeMoney = canWrite && (canAccess('sales') || canAccess('invoices') || canAccess('finance'));
   const canPushCpe = canAccess('network') || canAccess('tech-tools');
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<any[]>([]);
@@ -86,6 +88,7 @@ function SubscriberTab({ initialId }: { initialId: number }) {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [receiptPreview, setReceiptPreview] = useState<any | null>(null);
 
   useEffect(() => {
     if (initialId > 0) {
@@ -156,10 +159,30 @@ function SubscriberTab({ initialId }: { initialId: number }) {
           ? `Receipt ${r.data.or_number} recorded — service restored and expiry re-armed.`
           : `Receipt ${r.data.or_number} recorded.`
       );
+      if (r.data.receipt) openReceiptForPrint(r.data.receipt, setReceiptPreview);
       setPay({ amount: '', method: pay.method, extendMonths: '0', note: '' });
       open(hub.user.id);
     } catch (e: unknown) {
       setErr(apiError(e, 'Payment failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reverseLedger = async (t: any) => {
+    const reason = window.prompt(
+      `Reverse this payment of ${peso(t.amount)}? Give a reason. The original row stays and an offsetting reversal is posted.`
+    );
+    if (reason == null || !reason.trim()) return;
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      await api.post(`/sales/transactions/${t.id}/reverse`, { reason: reason.trim() });
+      setMsg('Payment reversed. Invoice balance and any months this payment added were rolled back.');
+      if (hub?.user?.id) open(hub.user.id);
+    } catch (e: unknown) {
+      setErr(apiError(e, 'Reversal failed'));
     } finally {
       setBusy(false);
     }
@@ -275,6 +298,48 @@ function SubscriberTab({ initialId }: { initialId: number }) {
               )}
             </div>
             <div>
+              <div className="text-xs font-semibold text-slate-500 uppercase">Payment history</div>
+              {(hub.sales || []).length === 0 && <p className="text-xs text-slate-400">None yet.</p>}
+              <ul className="text-xs text-slate-700 space-y-0.5">
+                {(hub.sales || []).map((t: any) => {
+                  const src = t.channel === 'official-receipt'
+                    ? 'Official Receipt'
+                    : t.channel === 'pay-link'
+                      ? 'Pay Link'
+                      : t.channel === 'paymongo'
+                        ? 'PayMongo'
+                        : t.channel === 'merchant'
+                          ? 'Merchant'
+                          : t.channel === 'invoice'
+                            ? 'Invoice'
+                            : t.channel === 'counter'
+                              ? 'Counter'
+                              : t.type || 'Payment';
+                  const label = String(t.type) === 'reversal' ? `Reversal · ${src}` : src;
+                  const reversible = canTakeMoney && String(t.type) === 'payment' && !t.reversed_at && Number(t.amount) > 0;
+                  return (
+                    <li key={t.id} className="flex items-center justify-between gap-2">
+                      <span className={t.reversed_at || String(t.type) === 'reversal' ? 'text-slate-400' : ''}>
+                        {label} · {peso(t.amount)}
+                        {t.or_number ? ` · ${t.or_number}` : ''}
+                        {t.reversed_at && String(t.type) === 'payment' ? ' · reversed' : ''}
+                      </span>
+                      {reversible && (
+                        <button
+                          type="button"
+                          className="text-[11px] text-rose-700 underline shrink-0"
+                          disabled={busy}
+                          onClick={() => void reverseLedger(t)}
+                        >
+                          Reverse
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            <div>
               <div className="text-xs font-semibold text-slate-500 uppercase">Receipts</div>
               {(hub.payments || []).length === 0 && <p className="text-xs text-slate-400">None yet.</p>}
               <ul className="text-xs text-slate-700 space-y-0.5">
@@ -305,6 +370,7 @@ function SubscriberTab({ initialId }: { initialId: number }) {
           </>
         )}
       </Card>
+      {receiptPreview && <ReceiptPrintModal receipt={receiptPreview} onClose={() => setReceiptPreview(null)} />}
     </div>
   );
 }
@@ -663,10 +729,6 @@ function PolicyTab() {
         branchName: form.branch_name,
         birOrPrefix: form.bir_or_prefix,
         radiusNasIp: form.radius_nas_ip,
-        dunningEnabled: !!form.dunning_enabled,
-        dunningWarnDays: form.dunning_warn_days,
-        dunningDisconnectDay: Number(form.dunning_disconnect_day),
-        dunningMessage: form.dunning_message,
       });
       setMsg('Saved.');
     } catch (e: unknown) {
@@ -678,19 +740,19 @@ function PolicyTab() {
   return (
     <Card className="p-4 space-y-2 max-w-xl">
       <Flash message={err} type="error" onDismiss={() => setErr('')} />
+      <p className="text-sm text-slate-600">
+        Reminders, grace, the non-payment profile, auto-disable, and dunning SMS are one policy under{' '}
+        <Link to="/notifications?tab=automation" className="text-brand-600 underline">
+          Notifications → Reminders &amp; Auto-disable
+        </Link>
+        . Aging → Send dunning SMS now uses that same policy.
+      </p>
       <FormField label="Branch name"><input className="input" value={form.branch_name || ''} onChange={(e) => setForm({ ...form, branch_name: e.target.value })} /></FormField>
       <FormField label="Official receipt prefix" hint="The OR series is per site — it is deliberately not shared by hub/edge sync."><input className="input" value={form.bir_or_prefix || ''} onChange={(e) => setForm({ ...form, bir_or_prefix: e.target.value })} /></FormField>
       <FormField label="Next OR number">{form.bir_or_next}</FormField>
       <FormField label="RADIUS NAS IP"><input className="input" value={form.radius_nas_ip || ''} onChange={(e) => setForm({ ...form, radius_nas_ip: e.target.value })} /></FormField>
-      <FormField label="Warn on these days past due"><input className="input" value={form.dunning_warn_days || ''} onChange={(e) => setForm({ ...form, dunning_warn_days: e.target.value })} /></FormField>
-      <FormField label="Disconnect day"><input className="input" value={form.dunning_disconnect_day || 7} onChange={(e) => setForm({ ...form, dunning_disconnect_day: e.target.value })} /></FormField>
-      <FormField label="SMS template"><textarea className="input min-h-[80px]" value={form.dunning_message || ''} onChange={(e) => setForm({ ...form, dunning_message: e.target.value })} /></FormField>
-      <label className="text-sm flex items-center gap-2">
-        <input type="checkbox" checked={!!form.dunning_enabled} onChange={(e) => setForm({ ...form, dunning_enabled: e.target.checked ? 1 : 0 })} />
-        Automatic dunning SMS
-      </label>
       <button type="button" className="btn-primary text-sm" disabled={busy} onClick={() => void save()}>
-        {busy ? 'Saving…' : 'Save policy'}
+        {busy ? 'Saving…' : 'Save BIR & RADIUS'}
       </button>
       {msg && <p className="text-xs text-emerald-700">{msg}</p>}
     </Card>

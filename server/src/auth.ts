@@ -129,10 +129,18 @@ export function permissionsForRole(roleName: string): string[] {
   } catch {
     perms = ['dashboard', 'license'];
   }
+  perms = withNetworkAlias(perms);
   // Viewer / Read-only: always grant every menu for browsing (writes blocked separately).
   if (roleIsReadOnlyByName(roleName) || perms.includes('readonly')) {
     return [...new Set([...ALL_PERMISSIONS, 'readonly', ...perms.filter((p) => p !== '*')])];
   }
+  return perms;
+}
+
+/** Super Router and the old Routers key are the Network page now. */
+function withNetworkAlias(perms: string[]): string[] {
+  if (perms.includes('*') || perms.includes('network')) return perms;
+  if (perms.includes('super-router') || perms.includes('routers')) return [...perms, 'network'];
   return perms;
 }
 
@@ -145,7 +153,10 @@ export function roleIsReadOnly(roleName: string): boolean {
 export function userHasPermission(roleName: string, permission: string): boolean {
   const perms = permissionsForRole(roleName);
   if (perms.includes('*')) return true;
-  return perms.includes(permission);
+  if (perms.includes(permission)) return true;
+  // Matches the client: Routers and Super Router were folded into Network.
+  if (permission === 'network' && (perms.includes('routers') || perms.includes('super-router'))) return true;
+  return false;
 }
 
 /**

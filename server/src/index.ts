@@ -80,6 +80,18 @@ import {
   fetchHotspotUsers,
 } from './mikrotik.js';
 import { probeOlt, discoverOltOnuMib } from './olt.js';
+import {
+  createLinkedOlt,
+  deleteOltInventory,
+  deleteOltMapNode,
+  listLinkedOlts,
+  oltWriteFromBody,
+  persistOltProbe,
+  readNapJoined,
+  readOltAccess,
+  readOltPublic,
+  updateLinkedOlt,
+} from './oltLink.js';
 import { pollOltOnus } from './oltOnu.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
@@ -119,6 +131,8 @@ import {
   rejectPaymentProof,
   getPaymentLinkPublic,
   markPaymentLinkPaid,
+  paymentChannelLabel,
+  reversePostedPayment,
   listPaymentLinks,
   ensureFreshPayLink,
   resolvePublicBaseUrl,
@@ -192,7 +206,7 @@ import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
 import { assertPortFree, unitPortMap } from './topologyPorts.js';
 import { TtlCache } from './ttlCache.js';
-import { initIspDesk, ispDeskRouter, publicIspRouter, startIspDunningScheduler } from './ispDesk.js';
+import { initIspDesk, ispDeskRouter, publicIspRouter } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
 import {
@@ -203,7 +217,7 @@ import {
   previewBillingEnforcement,
   executeBillingEnforcement,
   listNotifications,
-  startNotifyScheduler,
+  startBillingPolicyScheduler,
   getSettings as getNotifySettingsRaw,
   isExpiredAccount,
   isNonPaymentAccount,
@@ -211,7 +225,19 @@ import {
   sendPaymentReceiptEmail,
   sendPaymentConfirmationSms,
   notifyClientChannels,
+  mergeFieldsFor,
+  listNotifyAudience,
 } from './notify.js';
+import {
+  createReminderTemplate,
+  deleteReminderTemplate,
+  ensureReminderTemplates,
+  listReminderTemplates,
+  resetReminderTemplate,
+  updateReminderTemplate,
+  REMINDER_TOKENS,
+  EXTRA_REMINDER_TOKENS,
+} from './reminderTemplates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -238,6 +264,7 @@ process.on('unhandledRejection', (reason) => {
 initSchema();
 migrate();
 seed();
+ensureReminderTemplates();
 initExtra();
 initIspOps();
 initIspDesk();
@@ -1602,12 +1629,22 @@ app.get('/api/sales', (req, res) => {
   res.json({ series, total, transactions, avgPerDay, best, today });
 });
 
+const SALES_TX_COLUMNS = `id, customer_name AS customer, amount, type, channel, method,
+  or_number AS orNumber, reversed_at AS reversedAt, reverses_transaction_id AS reversesTransactionId,
+  created_at AS date`;
+
+function presentSalesRows(rows: any[]) {
+  return rows.map((t) => ({
+    ...t,
+    channelLabel: paymentChannelLabel(t.channel),
+  }));
+}
+
 app.get('/api/sales/transactions', (req, res) => {
   const period = req.query.period ? String(req.query.period) : '';
   const fromQ = req.query.from ? String(req.query.from).slice(0, 10) : '';
   const toQ = req.query.to ? String(req.query.to).slice(0, 10) : '';
-  let sql =
-    'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions WHERE 1=1';
+  let sql = `SELECT ${SALES_TX_COLUMNS} FROM transactions WHERE 1=1`;
   const params: string[] = [];
   if (/^\d{4}-\d{2}-\d{2}$/.test(fromQ) && /^\d{4}-\d{2}-\d{2}$/.test(toQ)) {
     sql += ' AND created_at >= ? AND created_at <= ?';
@@ -1621,18 +1658,16 @@ app.get('/api/sales/transactions', (req, res) => {
   } else if (/^\d{4}-W\d{2}$/.test(period)) {
     // Filter in JS for ISO week labels
     const all = db
-      .prepare(
-        'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions ORDER BY created_at DESC LIMIT 5000'
-      )
+      .prepare(`SELECT ${SALES_TX_COLUMNS} FROM transactions ORDER BY created_at DESC LIMIT 5000`)
       .all() as any[];
     const filtered = all.filter((t) => isoWeek(new Date(t.date)) === period);
-    return res.json(filtered.slice(0, 500));
+    return res.json(presentSalesRows(filtered.slice(0, 500)));
   } else if (/^\d{4}$/.test(period)) {
     sql += ' AND substr(created_at,1,4) = ?';
     params.push(period);
   }
   sql += ' ORDER BY created_at DESC LIMIT 500';
-  res.json(db.prepare(sql).all(...params));
+  res.json(presentSalesRows(db.prepare(sql).all(...params) as any[]));
 });
 
 app.get('/api/sales/transactions/:id/receipt', (req, res) => {
@@ -1643,6 +1678,25 @@ app.get('/api/sales/transactions/:id/receipt', (req, res) => {
   const receipt = getTransactionReceipt(id);
   if (!receipt) return res.status(404).json({ error: 'Transaction not found' });
   res.json({ receipt });
+});
+
+app.post('/api/sales/transactions/:id/reverse', async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ error: 'Invalid transaction id' });
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'A reason is required to reverse a payment' });
+  try {
+    const result = await reversePostedPayment(id, {
+      reason,
+      reversedBy: req.user?.username || 'staff',
+      cashierUserId: req.user?.id ?? null,
+    });
+    res.json(result);
+  } catch (e: any) {
+    const msg = e?.message || 'Reversal failed';
+    const code = /not found/i.test(msg) ? 404 : 400;
+    res.status(code).json({ error: msg });
+  }
 });
 
 app.delete('/api/sales/transactions', (req, res) => {
@@ -1945,7 +1999,7 @@ async function createPppoeUserRecord(b: Record<string, any>): Promise<{ ok: true
     return {
       ok: false,
       status: 400,
-      error: 'Router API credentials are not configured. Open Router Management, set Host + API user/password, then try again.',
+      error: 'Router API credentials are not configured. Open Network → Routers, set Host + API user/password, then try again.',
     };
   }
 
@@ -2395,7 +2449,7 @@ app.post('/api/pppoe/users/bulk-delete', async (req, res) => {
 // Execute a payment: extends the subscription by whole month(s) from the
 // existing expiration date (preserving day-of-month, never re-anchored to the
 // payment day) and records the transaction.
-app.post('/api/pppoe/users/:id/payment', async (req, res) => {
+app.post('/api/pppoe/users/:id/payment', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const b = req.body || {};
   try {
@@ -2431,7 +2485,12 @@ app.post('/api/pppoe/users/:id/payment', async (req, res) => {
       payment_date: b.payment_date,
       discount_days: b.discount_days,
       amount,
-      source: 'admin',
+      channel: 'counter',
+      method: b.method || 'cash',
+      note: b.note || null,
+      source: 'counter',
+      cashierUserId: req.user?.id ?? null,
+      cashierUsername: req.user?.username ?? null,
     });
     // Email/SMS are notifications, not part of the transaction, so they must
     // never hold up the response — a slow gateway here previously stacked a
@@ -2495,7 +2554,7 @@ app.post('/api/pppoe/users/:id/billing-correction', (req, res) => {
 app.get('/api/payment-links', (_req, res) => {
   const resolved = resolvePublicBaseUrl();
   res.json({
-    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled'] }),
+    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled', 'reversed'] }),
     paid: listPaymentLinks(500, { status: 'paid' }),
     cancelled: listPaymentLinks(200, { status: 'cancelled', payChannel: 'cash' }),
     publicBaseUrl: resolved.baseUrl || null,
@@ -3056,7 +3115,7 @@ app.post('/api/pppoe/fetch-mikrotik', async (req, res) => {
   } catch {
     return res.status(502).json({
       error:
-        'Could not reach the router API. Check the host, API port and credentials in Router Management, and make sure the RouterOS API service is enabled.',
+        'Could not reach the router API. Check the host, API port and credentials under Network → Routers, and make sure the RouterOS API service is enabled.',
     });
   }
 
@@ -4279,13 +4338,26 @@ function attachNapPortUsage(naps: any[]) {
 app.get('/api/map', async (req, res) => {
   const routerId = req.query.routerId ? Number(req.query.routerId) : null;
   const naps = db.prepare(
-    `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
-            code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-            fbtc_leg AS fbtcLeg, origin_splitter_id AS originSplitterId, origin_port AS originPort,
-            tx_dbm AS txDbm, pon_port AS ponPort,
-            host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
-            vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
-     FROM naps`
+    `SELECT n.id, n.name, n.kind, n.lat, n.lng,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.ports, n.ports) ELSE n.ports END AS ports,
+            n.parent_id AS parentId,
+            n.code,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.status, n.status) ELSE n.status END AS status,
+            n.address, n.splitter_ratio AS splitterRatio, n.splitter_type AS splitterType,
+            n.fbtc_leg AS fbtcLeg, n.origin_splitter_id AS originSplitterId, n.origin_port AS originPort,
+            COALESCE(n.tx_dbm, o.tx_dbm) AS txDbm, n.pon_port AS ponPort,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.host, n.host) ELSE n.host END AS host,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_port, n.snmp_port) ELSE n.snmp_port END AS snmpPort,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_community, n.snmp_community) ELSE n.snmp_community END AS snmpCommunity,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.vendor, n.vendor) ELSE n.vendor END AS vendor,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.model, n.model) ELSE n.model END AS model,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.sys_name, n.sys_name) ELSE n.sys_name END AS sysName,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.firmware, n.firmware) ELSE n.firmware END AS firmware,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.last_probe_at, n.last_probe_at) ELSE n.last_probe_at END AS lastProbeAt,
+            CASE WHEN n.kind = 'olt' THEN COALESCE(o.probe_error, n.probe_error) ELSE n.probe_error END AS probeError,
+            n.olt_id AS oltId
+     FROM naps n
+     LEFT JOIN olts o ON o.id = n.olt_id`
   ).all() as any[];
   attachNapPortUsage(naps);
   const clientSql = `
@@ -4377,7 +4449,9 @@ app.get('/api/map', async (req, res) => {
   };
   const totalClients = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users').get() as any).c;
   const withoutLocation = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users WHERE lat IS NULL').get() as any).c;
-  const olts = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'olt'").get() as any).c;
+  const olts = (
+    db.prepare(`SELECT COUNT(DISTINCT COALESCE(olt_id, id)) AS c FROM naps WHERE kind = 'olt'`).get() as any
+  ).c;
   const napCount = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'nap'").get() as any).c;
   const onlineOnu = clients.filter((c) => c.online && isActive(c)).length;
   const offlineOnu = clients.filter((c) => isActive(c) && !c.online).length;
@@ -4411,36 +4485,16 @@ app.put('/api/map/default-center', (req, res) => {
   res.json(getMapDefaultCenter());
 });
 
-// ---- OLTs (Network tab: device by IP + probe) ----
-const OLT_SELECT = `SELECT id, name, kind, lat, lng, ports, parent_id AS parentId,
-  code, status, address, splitter_ratio AS splitterRatio, splitter_type AS splitterType,
-  tx_dbm AS txDbm, pon_port AS ponPort,
-  host, snmp_port AS snmpPort, snmp_community AS snmpCommunity,
-  web_base_url AS webBaseUrl,
-  vendor, model, sys_name AS sysName, firmware, last_probe_at AS lastProbeAt, probe_error AS probeError
-  FROM naps WHERE kind = 'olt'`;
-
-function applyOltProbe(id: number, probe: Awaited<ReturnType<typeof probeOlt>>) {
-  const status = probe.online ? 'online' : 'offline';
-  db.prepare(
-    `UPDATE naps SET status=?, vendor=COALESCE(?, vendor), model=COALESCE(?, model),
-      sys_name=COALESCE(?, sys_name), firmware=COALESCE(?, firmware),
-      last_probe_at=?, probe_error=? WHERE id=?`
-  ).run(
-    status,
-    probe.vendor,
-    probe.model,
-    probe.sysName,
-    probe.firmware,
-    new Date().toISOString(),
-    probe.error || null,
-    id
-  );
-  return status;
-}
-
-app.get('/api/olts', async (_req, res) => {
-  const rows = db.prepare(`${OLT_SELECT} ORDER BY id`).all() as any[];
+// ---- OLTs (Network tab: one inventory row, shared with Topology pins) ----
+// The list itself is the saved inventory. Probing every host inline made the
+// page miss its timeout and look empty whenever an OLT was slow or down.
+// `?live=1` (the Refresh button) still probes and writes the result back.
+app.get('/api/olts', async (req, res) => {
+  const rows = listLinkedOlts(db);
+  const live = req.query.live === '1' || req.query.live === 'true';
+  if (!live) {
+    return res.json(rows.map((row) => ({ ...row, online: row.status === 'online', live: false })));
+  }
   const out = [];
   for (const row of rows) {
     if (row.host) {
@@ -4450,7 +4504,7 @@ app.get('/api/olts', async (_req, res) => {
           snmpPort: row.snmpPort || 161,
           snmpCommunity: row.snmpCommunity || 'public',
         });
-        applyOltProbe(row.id, probe);
+        persistOltProbe(db, row.id, probe);
         out.push({
           ...row,
           status: probe.online ? 'online' : 'offline',
@@ -4500,13 +4554,11 @@ app.post('/api/olts/discover', async (req, res) => {
   let snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
   let snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity) : 'public';
   if (!host && b.id != null) {
-    const row = db
-      .prepare("SELECT host, snmp_port, snmp_community FROM naps WHERE id = ? AND kind = 'olt'")
-      .get(Number(b.id)) as { host?: string; snmp_port?: number; snmp_community?: string } | undefined;
+    const row = readOltAccess(db, Number(b.id));
     if (!row) return res.status(404).json({ error: 'OLT not found' });
     host = String(row.host || '').trim();
-    snmpPort = Number(row.snmp_port) || 161;
-    snmpCommunity = row.snmp_community || 'public';
+    snmpPort = Number(row.snmpPort) || 161;
+    snmpCommunity = row.snmpCommunity || 'public';
   }
   if (!host) return res.status(400).json({ error: 'host / IP is required' });
   try {
@@ -4543,26 +4595,10 @@ const ONU_CACHE_TTL_MS = 60_000;
 const onuCache = new TtlCache<number, any>(ONU_CACHE_TTL_MS);
 
 app.get('/api/olts/:id/onus', async (req, res) => {
-  const row = db
-    .prepare(
-      `SELECT host, web_base_url, web_cookie, web_cf_client_id, web_cf_client_secret,
-              web_basic_user, web_basic_pass
-       FROM naps WHERE id = ? AND kind = 'olt'`
-    )
-    .get(Number(req.params.id)) as
-    | {
-        host?: string;
-        web_base_url?: string;
-        web_cookie?: string;
-        web_cf_client_id?: string;
-        web_cf_client_secret?: string;
-        web_basic_user?: string;
-        web_basic_pass?: string;
-      }
-    | undefined;
+  const row = readOltAccess(db, Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'OLT not found' });
   // Fall back to the management host when no separate web address is set.
-  const baseUrl = String(row.web_base_url || row.host || '').trim();
+  const baseUrl = String(row.webBaseUrl || row.host || '').trim();
   if (!baseUrl) {
     return res.status(400).json({ error: 'Set the OLT web address (or host) before reading ONUs.' });
   }
@@ -4591,11 +4627,11 @@ app.get('/api/olts/:id/onus', async (req, res) => {
       return pollOltOnus(
         {
           baseUrl,
-          cookie: row.web_cookie || null,
-          cfAccessClientId: row.web_cf_client_id || null,
-          cfAccessClientSecret: row.web_cf_client_secret || null,
-          basicUser: row.web_basic_user || null,
-          basicPass: row.web_basic_pass || null,
+          cookie: row.webCookie || null,
+          cfAccessClientId: row.webCfClientId || null,
+          cfAccessClientSecret: row.webCfClientSecret || null,
+          basicUser: row.webBasicUser || null,
+          basicPass: row.webBasicPass || null,
         },
         {
           limit,
@@ -4620,120 +4656,61 @@ app.post('/api/olts', async (req, res) => {
   if (!name) return res.status(400).json({ error: 'name is required' });
   if (!host) return res.status(400).json({ error: 'IP address / host is required' });
 
-  const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : 161;
-  const snmpCommunity = b.snmpCommunity ? String(b.snmpCommunity).trim() : 'public';
-  // Several OLTs expose ONU data only through their web UI, which may live
-  // on a different hostname than the SNMP/management address.
-  const webBaseUrl = b.webBaseUrl != null ? String(b.webBaseUrl).trim() || null : null;
-  const webAuth = {
-    cf_id: b.webCfClientId != null ? String(b.webCfClientId).trim() || null : null,
-    cf_secret: b.webCfClientSecret != null ? String(b.webCfClientSecret).trim() || null : null,
-    basic_user: b.webBasicUser != null ? String(b.webBasicUser).trim() || null : null,
-    basic_pass: b.webBasicPass != null ? String(b.webBasicPass) || null : null,
-    cookie: b.webCookie != null ? String(b.webCookie).trim() || null : null,
-  };
-  const ports = Number(b.ports) || 8;
+  const patch = oltWriteFromBody({ ...b, name, host });
+  const snmpPort = patch.snmpPort ?? 161;
+  const snmpCommunity = patch.snmpCommunity || 'public';
   const mapDefault = getMapDefaultCenter();
-  const lat = b.lat != null ? Number(b.lat) : mapDefault.lat;
-  const lng = b.lng != null ? Number(b.lng) : mapDefault.lng;
-
   const probe = await probeOlt({ host, snmpPort, snmpCommunity });
-  const status = probe.online ? 'online' : 'offline';
-  const info = db
-    .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, host, snmp_port, snmp_community, web_base_url, web_cf_client_id, web_cf_client_secret, web_basic_user, web_basic_pass, web_cookie,
-        vendor, model, sys_name, firmware, last_probe_at, probe_error)
-       VALUES (?, 'olt', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      name,
-      lat,
-      lng,
-      ports,
-      b.code ? String(b.code).trim() : null,
-      status,
-      b.address ? String(b.address).trim() : null,
-      host,
-      snmpPort,
-      snmpCommunity,
-      webBaseUrl,
-      webAuth.cf_id,
-      webAuth.cf_secret,
-      webAuth.basic_user,
-      webAuth.basic_pass,
-      webAuth.cookie,
-      probe.vendor || (b.vendor ? String(b.vendor) : null),
-      probe.model || (b.model ? String(b.model) : null),
-      probe.sysName,
-      probe.firmware,
-      new Date().toISOString(),
-      probe.error || null
-    );
-
-  const row = db.prepare(`${OLT_SELECT} AND id = ?`).get(info.lastInsertRowid) as any;
+  const created = createLinkedOlt(db, {
+    ...patch,
+    name,
+    host,
+    lat: patch.lat ?? mapDefault.lat,
+    lng: patch.lng ?? mapDefault.lng,
+    status: probe.online ? 'online' : 'offline',
+    vendor: probe.vendor || patch.vendor || null,
+    model: probe.model || patch.model || null,
+    sysName: probe.sysName,
+    firmware: probe.firmware,
+    lastProbeAt: new Date().toISOString(),
+    probeError: probe.error || null,
+  });
+  const row = readOltPublic(db, created.oltId);
   res.status(201).json({ ...row, online: probe.online, live: true, probe });
 });
 
 app.put('/api/olts/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const ex = db.prepare("SELECT * FROM naps WHERE id = ? AND kind = 'olt'").get(id) as any;
+  const ex = readOltPublic(db, id);
   if (!ex) return res.status(404).json({ error: 'not found' });
-  const b = req.body || {};
-  const host = b.host !== undefined ? String(b.host || '').trim() : ex.host;
-  const snmpPort = b.snmpPort != null ? Number(b.snmpPort) : ex.snmp_port || 161;
-  const snmpCommunity =
-    b.snmpCommunity !== undefined ? String(b.snmpCommunity || 'public').trim() : ex.snmp_community || 'public';
+  const patch = oltWriteFromBody(req.body || {});
+  const host = patch.host !== undefined ? patch.host : ex.host;
+  const snmpPort = patch.snmpPort !== undefined ? patch.snmpPort : ex.snmpPort || 161;
+  const snmpCommunity = patch.snmpCommunity !== undefined ? patch.snmpCommunity : ex.snmpCommunity || 'public';
 
   let probe: Awaited<ReturnType<typeof probeOlt>> | null = null;
   let status = ex.status || 'offline';
   if (host) {
-    probe = await probeOlt({ host, snmpPort, snmpCommunity });
+    probe = await probeOlt({ host, snmpPort: snmpPort || 161, snmpCommunity: snmpCommunity || 'public' });
     status = probe.online ? 'online' : 'offline';
+    patch.status = status;
+    if (probe.vendor) patch.vendor = probe.vendor;
+    if (probe.model) patch.model = probe.model;
+    if (probe.sysName) patch.sysName = probe.sysName;
+    if (probe.firmware) patch.firmware = probe.firmware;
+    patch.lastProbeAt = new Date().toISOString();
+    patch.probeError = probe.error || null;
   }
 
-  db.prepare(
-    `UPDATE naps SET name=?, lat=?, lng=?, ports=?, code=?, status=?, address=?, host=?, snmp_port=?, snmp_community=?,
-      web_base_url=?, web_cf_client_id=?, web_cf_client_secret=?, web_basic_user=?, web_basic_pass=?, web_cookie=?,
-      vendor=?, model=?, sys_name=?, firmware=?, last_probe_at=?, probe_error=? WHERE id=?`
-  ).run(
-    b.name != null ? String(b.name).trim() : ex.name,
-    b.lat != null ? Number(b.lat) : ex.lat,
-    b.lng != null ? Number(b.lng) : ex.lng,
-    b.ports != null ? Number(b.ports) : ex.ports,
-    b.code !== undefined ? (b.code ? String(b.code).trim() : null) : ex.code,
-    status,
-    b.address !== undefined ? (b.address ? String(b.address).trim() : null) : ex.address,
-    host || null,
-    snmpPort,
-    snmpCommunity,
-    b.webBaseUrl !== undefined ? String(b.webBaseUrl || '').trim() || null : ex.web_base_url || null,
-    b.webCfClientId !== undefined ? String(b.webCfClientId || '').trim() || null : ex.web_cf_client_id || null,
-    b.webCfClientSecret !== undefined ? String(b.webCfClientSecret || '').trim() || null : ex.web_cf_client_secret || null,
-    b.webBasicUser !== undefined ? String(b.webBasicUser || '').trim() || null : ex.web_basic_user || null,
-    b.webBasicPass !== undefined ? String(b.webBasicPass || '') || null : ex.web_basic_pass || null,
-    b.webCookie !== undefined ? String(b.webCookie || '').trim() || null : ex.web_cookie || null,
-    probe?.vendor || (b.vendor !== undefined ? b.vendor || null : ex.vendor),
-    probe?.model || (b.model !== undefined ? b.model || null : ex.model),
-    probe?.sysName || ex.sys_name,
-    probe?.firmware || ex.firmware,
-    probe ? new Date().toISOString() : ex.last_probe_at,
-    probe?.error || null,
-    id
-  );
-
-  const row = db.prepare(`${OLT_SELECT} AND id = ?`).get(id) as any;
+  const updated = updateLinkedOlt(db, id, patch);
+  if (!updated) return res.status(404).json({ error: 'not found' });
+  const row = readOltPublic(db, updated.oltId);
   res.json({ ...row, online: status === 'online', live: !!probe, probe });
 });
 
 app.delete('/api/olts/:id', (req, res) => {
-  const id = Number(req.params.id);
-  const ex = db.prepare("SELECT * FROM naps WHERE id = ? AND kind = 'olt'").get(id) as any;
-  if (!ex) return res.status(404).json({ error: 'not found' });
-  const children = (db.prepare('SELECT COUNT(*) AS c FROM naps WHERE parent_id = ?').get(id) as any).c;
-  if (children > 0) return res.status(400).json({ error: 'Remove child NAPs first.' });
-  db.prepare('DELETE FROM naps WHERE id = ?').run(id);
-  db.prepare('DELETE FROM map_connectors WHERE kind = ? AND (from_id = ? OR to_id = ?)').run('server-olt', id, id);
-  db.prepare('DELETE FROM map_connectors WHERE kind = ? AND (from_id = ? OR to_id = ?)').run('olt-nap', id, id);
+  const result = deleteOltInventory(db, Number(req.params.id));
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
   res.json({ ok: true });
 });
 
@@ -4762,6 +4739,10 @@ app.get('/api/naps', (req, res) => {
 app.post('/api/naps', (req, res) => {
   const b = req.body || {};
   if (!b.name?.trim()) return res.status(400).json({ error: 'name is required' });
+  if (String(b.kind || 'nap') === 'olt') {
+    const created = createLinkedOlt(db, { ...oltWriteFromBody(b), name: String(b.name).trim() });
+    return res.status(201).json(readNapJoined(db, created.napId));
+  }
   // One output line of a splitter carries one unit, so refuse a port another
   // box, splitter or subscriber already holds.
   const napOriginKind = b.originSplitterId ? 'splitter' : 'nap';
@@ -4821,6 +4802,11 @@ app.put('/api/naps/:id', (req, res) => {
   const ex = db.prepare('SELECT * FROM naps WHERE id = ?').get(id) as any;
   if (!ex) return res.status(404).json({ error: 'not found' });
   const b = req.body || {};
+  if (ex.kind === 'olt') {
+    const updated = updateLinkedOlt(db, id, oltWriteFromBody(b));
+    if (!updated) return res.status(404).json({ error: 'not found' });
+    return res.json(readNapJoined(db, updated.napId));
+  }
   const originSplitterId =
     b.originSplitterId !== undefined
       ? b.originSplitterId != null && b.originSplitterId !== ''
@@ -4962,6 +4948,12 @@ app.get('/api/naps/:id/subscribers', (req, res) => {
 
 app.delete('/api/naps/:id', (req, res) => {
   const id = Number(req.params.id);
+  const kind = (db.prepare('SELECT kind FROM naps WHERE id = ?').get(id) as { kind?: string } | undefined)?.kind;
+  if (kind === 'olt') {
+    const result = deleteOltMapNode(db, id);
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    return res.json({ ok: true });
+  }
   const used = (db.prepare('SELECT COUNT(*) AS c FROM pppoe_users WHERE nap_id = ?').get(id) as any).c;
   if (used > 0) return res.status(400).json({ error: 'NAP is assigned to clients. Reassign them first.' });
   const children = (db.prepare('SELECT COUNT(*) AS c FROM naps WHERE parent_id = ?').get(id) as any).c;
@@ -5590,6 +5582,7 @@ app.post('/api/notifications/send', async (req, res) => {
   const b = req.body || {};
   if (!b.message) return res.status(400).json({ error: 'message is required' });
   const target = b.target === 'client' ? 'client' : b.target === 'selected' ? 'selected' : 'all';
+  const type = typeof b.type === 'string' && /^[a-z_][a-z0-9_]{0,40}$/.test(b.type) ? b.type : undefined;
   const result = await sendManual({
     channel: b.channel || 'email',
     target,
@@ -5597,8 +5590,63 @@ app.post('/api/notifications/send', async (req, res) => {
     clientIds: Array.isArray(b.clientIds) ? b.clientIds.map((x: any) => Number(x)) : undefined,
     subject: b.subject,
     message: b.message,
+    type,
   });
   res.json(result);
+});
+
+app.get('/api/notifications/templates', (_req, res) => {
+  res.json({
+    templates: listReminderTemplates(),
+    tokens: REMINDER_TOKENS,
+    moreTokens: EXTRA_REMINDER_TOKENS,
+  });
+});
+
+app.post('/api/notifications/templates', (req, res) => {
+  try {
+    res.status(201).json(createReminderTemplate(req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not save template' });
+  }
+});
+
+app.put('/api/notifications/templates/:id', (req, res) => {
+  try {
+    res.json(updateReminderTemplate(Number(req.params.id), req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not update template' });
+  }
+});
+
+app.delete('/api/notifications/templates/:id', (req, res) => {
+  try {
+    deleteReminderTemplate(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not delete template' });
+  }
+});
+
+app.post('/api/notifications/templates/:id/reset', (req, res) => {
+  try {
+    res.json(resetReminderTemplate(Number(req.params.id)));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not reset template' });
+  }
+});
+
+app.get('/api/notifications/merge-fields', (req, res) => {
+  const raw = req.query.clientId;
+  const clientId = raw != null && String(raw) !== '' ? Number(raw) : null;
+  if (clientId != null && !Number.isFinite(clientId)) return res.status(400).json({ error: 'Invalid subscriber' });
+  const fields = mergeFieldsFor(clientId);
+  if (!fields) return res.status(404).json({ error: 'Subscriber not found' });
+  res.json(fields);
+});
+
+app.get('/api/notifications/audience', (_req, res) => {
+  res.json(listNotifyAudience());
 });
 
 // Run the reminder + auto-disable automations immediately (also runs on a timer).
@@ -5823,7 +5871,7 @@ server.listen(PORT, () => {
   console.log(`MT-Billing API listening on http://localhost:${PORT}`);
   logApplianceProfile();
   const ap = getApplianceProfile();
-  // startUptime/startNotifyScheduler/startUsageScheduler/startRouterSyncScheduler
+  // startUptime/startBillingPolicyScheduler/startUsageScheduler/startRouterSyncScheduler
   // each run a full-table-scanning pass immediately on call (unlike
   // startStatusHub/startOutageMonitor, which already defer their first run a
   // few seconds). Kicking off four such passes in the same tick spikes memory
@@ -5831,14 +5879,14 @@ server.listen(PORT, () => {
   // restart, when the box is already under pressure and the dataset just got
   // bigger. Stagger them instead of firing the whole burst at once.
   // On RPi/thin PC, intervals stretch so Cloudflare + panel API stay responsive.
+  // Reminders, grace/disable and dunning SMS share this one timer.
   startStatusHub(ap.intervals.statusHub);
   startOutageMonitor(ap.intervals.outage);
   startUptime(ap.intervals.uptime);
   startNocMonitor(ap.intervals.noc);
   setTimeout(() => startUsageScheduler(ap.intervals.usage), ap.appliance ? 45_000 : 15_000);
   setTimeout(() => startRouterSyncScheduler(ap.intervals.routerSync), ap.appliance ? 60_000 : 30_000);
-  setTimeout(() => startNotifyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
-  setTimeout(() => startIspDunningScheduler(), ap.appliance ? 120_000 : 60_000);
+  setTimeout(() => startBillingPolicyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
   setTimeout(() => startDbSyncScheduler(ap.intervals.dbSync ?? ap.intervals.routerSync), ap.appliance ? 75_000 : 40_000);
   setTimeout(() => startAutoBackupScheduler(15 * 60 * 1000), ap.appliance ? 150_000 : 90_000);
   setTimeout(() => startAcsAutolinkScheduler(), ap.appliance ? 120_000 : 60_000);
