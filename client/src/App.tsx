@@ -11,7 +11,6 @@ import Inventory from './pages/Inventory';
 import Hotspot from './pages/Hotspot';
 import Logs from './pages/Logs';
 import Company from './pages/Company';
-import Uptime from './pages/Uptime';
 import StatusHub from './pages/StatusHub';
 import OutageMonitor from './pages/OutageMonitor';
 import Notifications from './pages/Notifications';
@@ -88,7 +87,10 @@ function RequireAccess({ children }: { children: React.ReactNode }) {
   const { canAccess } = useAuth();
   const loc = useLocation();
   const perm = permissionForPath(loc.pathname);
-  if (!canAccess(perm)) {
+  // Area-outage publishing moved here from Operations Desk (pppoe). Staff who
+  // could publish before can still open this page from the desk pointer.
+  const allowed = canAccess(perm) || (loc.pathname === '/outage-monitor' && canAccess('pppoe'));
+  if (!allowed) {
     if (canAccess('dashboard') && loc.pathname !== '/') return <Navigate to="/" replace />;
     if (canAccess('license') && loc.pathname !== '/license') return <Navigate to="/license" replace />;
     return <Navigate to="/" replace />;
@@ -142,7 +144,7 @@ export default function App() {
                 <Route path="/routers" element={<Navigate to="/network?tab=routers" replace />} />
                 <Route path="/inventory" element={<Inventory />} />
                 <Route path="/hotspot" element={<Hotspot />} />
-                <Route path="/uptime" element={<Uptime />} />
+                <Route path="/uptime" element={<Navigate to="/status-hub?tab=uptime" replace />} />
                 <Route path="/status-hub" element={<StatusHub />} />
                 <Route path="/outage-monitor" element={<OutageMonitor />} />
                 <Route path="/notifications" element={<Notifications />} />
