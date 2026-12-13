@@ -1,10 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cable, Plus, Pencil, Trash2, RotateCcw, ArrowDownCircle, Boxes, Route } from 'lucide-react';
+import { Cable, Plus, Pencil, Trash2, ArrowDownCircle, Boxes, Route } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, DataTable, Modal, ModalFooter, FormField, IconAction, TabPills, TabBar } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
-import { computeNapChainDbm, isAsymmetricType, ratioLegLabel, type ChainNapLike, type SplitterLike } from '../lib/opticalBudget';
+import OpticalBudgetPanel from './OpticalBudgetPanel';
+import {
+  computeNapChainDbm,
+  formatDb,
+  formatDbm,
+  isAsymmetricType,
+  legLabel,
+  signalHealth,
+  type ChainNapLike,
+  type ChainStage,
+  type FeederHop,
+  type SplitterLike,
+} from '../lib/opticalBudget';
 
 type SplitterType = 'FBT' | 'PLC' | 'FBTC';
 
@@ -18,12 +30,6 @@ interface SplitterRow {
   notes: string | null;
   sortOrder: number;
 }
-
-const TYPE_LABELS: Record<SplitterType, string> = {
-  PLC: 'PLC splitter',
-  FBT: 'FBT splitter',
-  FBTC: 'FBTC (tap cassette)',
-};
 
 interface TopologyNap {
   id: number;
@@ -87,7 +93,7 @@ export default function TechTools() {
       </div>
 
       {tool === 'lookup' && <TopologyDbmLookup naps={naps} rows={rows} splitters={splitters} />}
-      {tool === 'budget' && <BudgetCalculator rows={rows} />}
+      {tool === 'budget' && <OpticalBudgetPanel rows={rows} naps={naps} splitters={splitters} />}
       {tool === 'naps' && <AvailableNaps naps={naps} />}
       {tool === 'reference' && (
       <Card
@@ -223,11 +229,30 @@ function AvailableNaps({ naps }: { naps: TopologyNap[] }) {
   );
 }
 
+function hopSplitter(stage: { splitterType?: string | null; splitterRatio?: string | null; leg: ChainStage['leg']; lossDb: number | null; source: ChainStage['source']; note: string | null }) {
+  if (stage.leg === 'direct' || (stage.lossDb === 0 && stage.source === 'passthrough')) {
+    return 'Direct — 0.00 dB';
+  }
+  if (stage.lossDb == null) return 'no reference';
+  const star = stage.source === 'ratio-fallback' ? ' *' : '';
+  return `−${formatDb(stage.lossDb)} · ${legLabel(stage.splitterRatio, stage.leg, stage.splitterType)}${star}`;
+}
+
+function fiberCell(km: number, loss1490: number, loss1310: number) {
+  return (
+    <div>
+      <div>{formatDb(loss1490)} @ 1490</div>
+      <div className="text-xs text-slate-400">{formatDb(loss1310)} @ 1310 · {km.toFixed(2)} km</div>
+    </div>
+  );
+}
+
 function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; rows: SplitterRow[]; splitters: SplitterLike[] }) {
   const napOnly = useMemo(() => naps.filter((n) => n.kind === 'nap'), [naps]);
   const [napId, setNapId] = useState<number | ''>('');
   const [minDbm, setMinDbm] = useState('-28');
   const [maxDbm, setMaxDbm] = useState('-8');
+  const [onuTx, setOnuTx] = useState('2');
 
   useEffect(() => {
     if (napId === '' && napOnly.length > 0) setNapId(napOnly[0].id);
@@ -240,28 +265,24 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
     [rows]
   );
   const result = useMemo(
-    () => (napId ? computeNapChainDbm(Number(napId), napsById, splitterRefs, splittersById) : null),
-    [napId, napsById, splitterRefs, splittersById]
+    () => (napId ? computeNapChainDbm(Number(napId), napsById, splitterRefs, splittersById, { onuTxDbm: Number(onuTx) }) : null),
+    [napId, napsById, splitterRefs, splittersById, onuTx]
   );
   const nap = napId ? naps.find((n) => n.id === napId) : undefined;
 
   const min = Number(minDbm);
   const max = Number(maxDbm);
-  // A chain with an uncostable hop has no received figure at all, so it is
-  // neither in nor out of budget — saying "out of budget" there would blame
-  // the plant for what is really a missing loss reference.
-  const rx = result?.receivedDbm ?? null;
-  const known = rx != null && Number.isFinite(min) && Number.isFinite(max);
-  const inRange = known && rx >= min && rx <= max;
-  const marginal = known && !inRange && rx >= min - 2 && rx <= max + 2;
+  const rx = result?.receivedDbm != null && Number.isFinite(result.receivedDbm) ? result.receivedDbm : null;
+  const health = signalHealth(rx, min, max);
 
   return (
     <Card title="Topology Lookup" icon={Route}>
       <p className="text-xs text-slate-400 mb-4">
-        Walks a NAP&apos;s upstream chain (OLT → intermediate NAPs → this NAP) using each hop&apos;s splitter type/ratio
-        set in the Topology map, and applies the matching loss from the Splitter Loss Reference.
+        Walks a NAP&apos;s upstream chain (OLT PON → fiber spans → FBT trunk or tap, or a PLC cassette → this NAP).
+        A box with no splitter is a direct connection: 0 dB of splitter loss, plus any fiber, connectors and splices
+        stored on that hop. Downstream fiber is 1490 nm; the upstream estimate uses 1310 nm.
       </p>
-      <div className="grid sm:grid-cols-3 gap-3 mb-4">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
         <FormField label="NAP">
           <select className="input" value={napId} onChange={(e) => setNapId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">Select…</option>
@@ -271,6 +292,9 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
               </option>
             ))}
           </select>
+        </FormField>
+        <FormField label="ONU Tx (dBm)" hint="1310 nm upstream estimate">
+          <input className="input" type="number" step="0.1" value={onuTx} onChange={(e) => setOnuTx(e.target.value)} />
         </FormField>
         <FormField label="Acceptable min (dBm)">
           <input className="input" type="number" step="0.1" value={minDbm} onChange={(e) => setMinDbm(e.target.value)} />
@@ -284,81 +308,61 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
         <p className="text-sm text-slate-400">No topology chain found — set an upstream OLT/NAP for this box on the Topology map.</p>
       ) : (
         <>
-          <div className="rounded-xl border border-slate-200 overflow-hidden mb-4">
+          <div className="rounded-xl border border-slate-200 overflow-x-auto mb-4">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-500">
                 <tr>
                   <th className="text-left px-4 py-2 font-medium">Hop</th>
-                  <th className="text-right px-4 py-2 font-medium">Loss</th>
-                  <th className="text-right px-4 py-2 font-medium">Running power</th>
+                  <th className="text-left px-4 py-2 font-medium">Fiber</th>
+                  <th className="text-right px-4 py-2 font-medium">Conn / splice</th>
+                  <th className="text-left px-4 py-2 font-medium">Splitter</th>
+                  <th className="text-right px-4 py-2 font-medium">Output</th>
                 </tr>
               </thead>
               <tbody>
                 <tr className="border-t border-slate-100">
-                  <td className="px-4 py-2 text-slate-500">{result.oltName || 'OLT'} (Tx)</td>
+                  <td className="px-4 py-2 text-slate-500">{result.oltName || 'OLT'} launch</td>
+                  <td className="px-4 py-2 text-slate-400">—</td>
                   <td className="px-4 py-2 text-right text-slate-400">—</td>
-                  <td className="px-4 py-2 text-right font-medium text-slate-700">
-                    {result.originDbm != null ? `${result.originDbm.toFixed(2)} dBm` : '—'}
-                  </td>
+                  <td className="px-4 py-2 text-slate-400">—</td>
+                  <td className="px-4 py-2 text-right font-medium text-slate-700">{formatDbm(result.launchDbm)}</td>
                 </tr>
+                {result.feeder && <FeederRow feeder={result.feeder} />}
                 {result.stages.map((s, i) => (
                   <tr key={`${s.napId}-${i}`} className="border-t border-slate-100">
                     <td className="px-4 py-2 text-slate-600">
-                      {s.name}{' '}
-                      {s.splitterType && s.splitterRatio
-                        ? `(${s.splitterType} ${s.splitterRatio}${isAsymmetricType(s.splitterType) ? ` · ${s.leg}` : ''})`
-                        : '(no splitter set)'}
+                      {s.name}
+                      <div className="text-xs text-slate-400">in {formatDbm(s.inputDbm)}</div>
                     </td>
-                    <td className="px-4 py-2 text-right text-slate-500">
-                      {s.lossDb != null ? (
-                        <>
-                          −{s.lossDb.toFixed(1)} dB
-                          {s.source === 'ratio-fallback' && <span className="ml-1 text-amber-600" title={s.note || ''}>*</span>}
-                        </>
+                    <td className="px-4 py-2 text-slate-600">{fiberCell(s.fiberKm, s.fiberLossDb, s.fiberLoss1310Db)}</td>
+                    <td className="px-4 py-2 text-right text-slate-500" title={`Connectors ${formatDb(s.connectorLossDb)}, splices ${formatDb(s.spliceLossDb)}`}>
+                      {formatDb(s.connectorLossDb + s.spliceLossDb)}
+                    </td>
+                    <td className="px-4 py-2 text-slate-600" title={s.note || s.missing || ''}>
+                      {s.lossDb == null ? (
+                        <span className="text-rose-600">no reference</span>
                       ) : (
-                        <span className="text-rose-600" title={s.missing || ''}>no reference</span>
+                        hopSplitter(s)
                       )}
                     </td>
-                    <td className="px-4 py-2 text-right font-medium text-slate-700">
-                      {s.after != null ? `${s.after.toFixed(2)} dBm` : '—'}
-                    </td>
+                    <td className="px-4 py-2 text-right font-medium text-slate-700">{formatDbm(s.after)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <div
-            className={`rounded-xl border p-4 flex items-center justify-between ${
-              rx == null
-                ? 'border-slate-200 bg-slate-50'
-                : inRange
-                  ? 'border-emerald-200 bg-emerald-50'
-                  : marginal
-                    ? 'border-amber-200 bg-amber-50'
-                    : 'border-rose-200 bg-rose-50'
-            }`}
-          >
+          <div className={`rounded-xl border p-4 flex items-center justify-between ${healthBox(health)}`}>
             <div>
               <div className="text-xs uppercase tracking-wide font-semibold text-slate-500">
-                Estimated received power at {nap?.name}
+                Expected user/ONU Rx at {nap?.name} (1490 nm)
               </div>
-              <div className="text-2xl font-bold text-slate-900">
-                {rx != null ? `${rx.toFixed(2)} dBm` : 'Not known'}
+              <div className="text-2xl font-bold text-slate-900">{rx != null ? formatDbm(rx) : 'Not known'}</div>
+              <div className="text-xs text-slate-500 mt-1">
+                Upstream at OLT (1310 nm): {formatDbm(result.upstreamDbm)}
+                {result.received1310Dbm != null ? ` · path at 1310 nm from the OLT launch ${formatDbm(result.received1310Dbm)}` : ''}
               </div>
             </div>
-            <div
-              className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${
-                rx == null
-                  ? 'bg-slate-200 text-slate-600'
-                  : inRange
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : marginal
-                      ? 'bg-amber-100 text-amber-700'
-                      : 'bg-rose-100 text-rose-700'
-              }`}
-            >
-              {rx == null ? 'Incomplete chain' : inRange ? 'Within budget' : marginal ? 'Marginal — check' : 'Out of budget'}
-            </div>
+            <div className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${healthPill(health)}`}>{healthLabel(health)}</div>
           </div>
           {result.missing.length > 0 && (
             <ul className="mt-3 text-xs text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2 space-y-1">
@@ -377,6 +381,55 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
         </>
       )}
     </Card>
+  );
+}
+
+function healthLabel(health: ReturnType<typeof signalHealth>): string {
+  if (health === 'optimal') return 'Optimal';
+  if (health === 'marginal') return 'Marginal';
+  if (health === 'critical') return 'Critical';
+  return 'Unknown';
+}
+
+function healthPill(health: ReturnType<typeof signalHealth>): string {
+  if (health === 'optimal') return 'bg-emerald-100 text-emerald-700';
+  if (health === 'marginal') return 'bg-amber-100 text-amber-700';
+  if (health === 'critical') return 'bg-rose-100 text-rose-700';
+  return 'bg-slate-200 text-slate-600';
+}
+
+function healthBox(health: ReturnType<typeof signalHealth>): string {
+  if (health === 'optimal') return 'border-emerald-200 bg-emerald-50';
+  if (health === 'marginal') return 'border-amber-200 bg-amber-50';
+  if (health === 'critical') return 'border-rose-200 bg-rose-50';
+  return 'border-slate-200 bg-slate-50';
+}
+
+function FeederRow({ feeder }: { feeder: FeederHop }) {
+  return (
+    <tr className="border-t border-slate-100">
+      <td className="px-4 py-2 text-slate-600">
+        {feeder.name}
+        <div className="text-xs text-slate-400">in {formatDbm(feeder.inputDbm)}</div>
+      </td>
+      <td className="px-4 py-2 text-slate-600">{fiberCell(feeder.fiberKm, feeder.fiberLossDb, feeder.fiberLoss1310Db)}</td>
+      <td className="px-4 py-2 text-right text-slate-500">{formatDb(feeder.connectorLossDb + feeder.spliceLossDb)}</td>
+      <td className="px-4 py-2 text-slate-600" title={feeder.note || feeder.missing || ''}>
+        {feeder.splitterLossDb == null ? (
+          <span className="text-rose-600">no reference</span>
+        ) : (
+          hopSplitter({
+            splitterType: feeder.splitterType,
+            splitterRatio: feeder.splitterRatio,
+            leg: feeder.leg,
+            lossDb: feeder.splitterLossDb,
+            source: feeder.source,
+            note: feeder.note,
+          })
+        )}
+      </td>
+      <td className="px-4 py-2 text-right font-medium text-slate-700">{formatDbm(feeder.outputDbm)}</td>
+    </tr>
   );
 }
 
@@ -454,175 +507,5 @@ function SplitterModal({ row, onClose, onSaved }: any) {
         </FormField>
       </div>
     </Modal>
-  );
-}
-
-interface Stage {
-  id: number;
-  splitterId: number | '';
-  leg: 'through' | 'tap';
-}
-
-function BudgetCalculator({ rows }: { rows: SplitterRow[] }) {
-  const [originDbm, setOriginDbm] = useState<string>('5');
-  const [minDbm, setMinDbm] = useState<string>('-28');
-  const [maxDbm, setMaxDbm] = useState<string>('-8');
-  const [stages, setStages] = useState<Stage[]>([{ id: 1, splitterId: '', leg: 'through' }]);
-  const nextId = useMemo(() => Math.max(0, ...stages.map((s) => s.id)) + 1, [stages]);
-
-  const byId = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
-
-  const origin = Number(originDbm);
-  const min = Number(minDbm);
-  const max = Number(maxDbm);
-
-  const results = useMemo(() => {
-    let running = Number.isFinite(origin) ? origin : 0;
-    return stages.map((s) => {
-      const row = s.splitterId ? byId.get(Number(s.splitterId)) : undefined;
-      if (!row) return { stage: s, row: undefined, loss: 0, after: running };
-      const loss = isAsymmetricType(row.type) ? (s.leg === 'tap' ? row.tapLossDb ?? 0 : row.throughLossDb) : row.throughLossDb;
-      running = running - loss;
-      return { stage: s, row, loss, after: running };
-    });
-  }, [stages, byId, origin]);
-
-  const finalDbm = results.length ? results[results.length - 1].after : origin;
-  const inRange = Number.isFinite(min) && Number.isFinite(max) && finalDbm >= min && finalDbm <= max;
-  const marginal = !inRange && Number.isFinite(min) && Number.isFinite(max) && (finalDbm >= min - 2 && finalDbm <= max + 2);
-
-  const addStage = () => setStages((s) => [...s, { id: nextId, splitterId: '', leg: 'through' }]);
-  const removeStage = (id: number) => setStages((s) => (s.length > 1 ? s.filter((x) => x.id !== id) : s));
-  const updateStage = (id: number, patch: Partial<Stage>) =>
-    setStages((s) => s.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-  const reset = () => setStages([{ id: 1, splitterId: '', leg: 'through' }]);
-
-  return (
-    <Card title="Optical Budget Calculator" icon={ArrowDownCircle}>
-      <div className="grid sm:grid-cols-3 gap-3 mb-4">
-        <FormField label="Origin — OLT PON Tx power (dBm)" hint="Typical GPON: +3 to +7">
-          <input className="input" type="number" step="0.1" value={originDbm} onChange={(e) => setOriginDbm(e.target.value)} />
-        </FormField>
-        <FormField label="Acceptable min (dBm)" hint="Typical ONU Rx sensitivity">
-          <input className="input" type="number" step="0.1" value={minDbm} onChange={(e) => setMinDbm(e.target.value)} />
-        </FormField>
-        <FormField label="Acceptable max (dBm)">
-          <input className="input" type="number" step="0.1" value={maxDbm} onChange={(e) => setMaxDbm(e.target.value)} />
-        </FormField>
-      </div>
-
-      <div className="space-y-2 mb-4">
-        {stages.map((s, i) => {
-          const row = s.splitterId ? byId.get(Number(s.splitterId)) : undefined;
-          const isFbtcRow = isAsymmetricType(row?.type);
-          return (
-            <div key={s.id} className="flex flex-wrap items-end gap-2 p-3 rounded-xl border border-slate-200">
-              <span className="text-xs font-semibold text-slate-400 w-16 pb-2">Stage {i + 1}</span>
-              <div className="flex-1 min-w-[220px]">
-                <FormField label="Splitter">
-                  <select
-                    className="input"
-                    value={s.splitterId}
-                    onChange={(e) => updateStage(s.id, { splitterId: e.target.value ? Number(e.target.value) : '', leg: 'through' })}
-                  >
-                    <option value="">Select…</option>
-                    {(['PLC', 'FBT', 'FBTC'] as SplitterType[]).map((t) => (
-                      <optgroup key={t} label={TYPE_LABELS[t]}>
-                        {rows
-                          .filter((r) => r.type === t)
-                          .map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.ratio}
-                              {r.ports ? ` — ${r.ports}p` : ''}
-                            </option>
-                          ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                </FormField>
-              </div>
-              {isFbtcRow && (
-                <div className="w-40">
-                  <FormField label="Split">
-                    <select
-                      className="input"
-                      value={s.leg}
-                      onChange={(e) => updateStage(s.id, { leg: e.target.value as 'through' | 'tap' })}
-                    >
-                      <option value="through">{ratioLegLabel(row?.ratio, 'through')} — continue trunk</option>
-                      <option value="tap">{ratioLegLabel(row?.ratio, 'tap')} — subscriber drop</option>
-                    </select>
-                  </FormField>
-                </div>
-              )}
-              <div className="pb-2 text-sm text-slate-600 whitespace-nowrap">
-                {row ? `−${(isFbtcRow ? (s.leg === 'tap' ? row.tapLossDb ?? 0 : row.throughLossDb) : row.throughLossDb).toFixed(1)} dB` : ''}
-              </div>
-              <IconAction icon={Trash2} title="Remove stage" tone="rose" onClick={() => removeStage(s.id)} />
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="flex items-center gap-2 mb-5">
-        <button className="btn-secondary" onClick={addStage}>
-          <Plus size={16} /> Add Stage
-        </button>
-        <button className="btn-secondary" onClick={reset}>
-          <RotateCcw size={16} /> Reset
-        </button>
-        <span className="text-xs text-slate-400">Either leg can feed the next stage — a splitter or another NAP can hang off through or tap.</span>
-      </div>
-
-      <div className="rounded-xl border border-slate-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-slate-500">
-            <tr>
-              <th className="text-left px-4 py-2 font-medium">Stage</th>
-              <th className="text-right px-4 py-2 font-medium">Loss</th>
-              <th className="text-right px-4 py-2 font-medium">Running power</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr className="border-t border-slate-100">
-              <td className="px-4 py-2 text-slate-500">Origin</td>
-              <td className="px-4 py-2 text-right text-slate-400">—</td>
-              <td className="px-4 py-2 text-right font-medium text-slate-700">{Number.isFinite(origin) ? origin.toFixed(2) : '—'} dBm</td>
-            </tr>
-            {results.map((r, i) => (
-              <tr key={r.stage.id} className="border-t border-slate-100">
-                <td className="px-4 py-2 text-slate-600">
-                  {r.row ? `${TYPE_LABELS[r.row.type]} ${r.row.ratio}${r.row.type === 'FBTC' ? ` (${r.stage.leg})` : ''}` : `Stage ${i + 1} — not set`}
-                </td>
-                <td className="px-4 py-2 text-right text-slate-500">{r.row ? `−${r.loss.toFixed(1)} dB` : '—'}</td>
-                <td className="px-4 py-2 text-right font-medium text-slate-700">{r.after.toFixed(2)} dBm</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div
-        className={`mt-4 rounded-xl border p-4 flex items-center justify-between ${
-          inRange
-            ? 'border-emerald-200 bg-emerald-50'
-            : marginal
-              ? 'border-amber-200 bg-amber-50'
-              : 'border-rose-200 bg-rose-50'
-        }`}
-      >
-        <div>
-          <div className="text-xs uppercase tracking-wide font-semibold text-slate-500">Estimated received power</div>
-          <div className="text-2xl font-bold text-slate-900">{finalDbm.toFixed(2)} dBm</div>
-        </div>
-        <div
-          className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${
-            inRange ? 'bg-emerald-100 text-emerald-700' : marginal ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'
-          }`}
-        >
-          {inRange ? 'Within budget' : marginal ? 'Marginal — check' : 'Out of budget'}
-        </div>
-      </div>
-    </Card>
   );
 }

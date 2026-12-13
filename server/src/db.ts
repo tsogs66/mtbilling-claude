@@ -817,6 +817,12 @@ export function migrate() {
     // (through/tap) is fbtc_leg; this is the port index within that leg, so a
     // line can be held by one thing only.
     ['origin_port', 'INTEGER'],
+    // Span into this box, used by the optical budget. Null means "not entered"
+    // and is costed as zero — it does not invent a splitter loss.
+    ['fiber_km', 'REAL'],
+    ['connector_count', 'INTEGER'],
+    ['fusion_splices', 'INTEGER'],
+    ['mech_splices', 'INTEGER'],
   ];
   for (const [col, type] of napMapCols) {
     if (!columnExists('naps', col)) db.exec(`ALTER TABLE naps ADD COLUMN ${col} ${type}`);
@@ -834,6 +840,10 @@ export function migrate() {
     ['placement', "TEXT DEFAULT 'derived'"],
     // As naps.origin_port: which line of its origin this splitter occupies.
     ['origin_port', 'INTEGER'],
+    ['fiber_km', 'REAL'],
+    ['connector_count', 'INTEGER'],
+    ['fusion_splices', 'INTEGER'],
+    ['mech_splices', 'INTEGER'],
   ];
   for (const [col, type] of splitterPlacementCols) {
     if (!columnExists('splitters', col)) db.exec(`ALTER TABLE splitters ADD COLUMN ${col} ${type}`);

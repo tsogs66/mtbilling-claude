@@ -4673,6 +4673,8 @@ app.get('/api/map', async (req, res) => {
             CASE WHEN n.kind = 'olt' THEN COALESCE(o.status, n.status) ELSE n.status END AS status,
             n.address, n.splitter_ratio AS splitterRatio, n.splitter_type AS splitterType,
             n.fbtc_leg AS fbtcLeg, n.origin_splitter_id AS originSplitterId, n.origin_port AS originPort,
+            n.fiber_km AS fiberKm, n.connector_count AS connectors,
+            n.fusion_splices AS fusionSplices, n.mech_splices AS mechanicalSplices,
             COALESCE(n.tx_dbm, o.tx_dbm) AS txDbm, n.pon_port AS ponPort,
             CASE WHEN n.kind = 'olt' THEN COALESCE(o.host, n.host) ELSE n.host END AS host,
             CASE WHEN n.kind = 'olt' THEN COALESCE(o.snmp_port, n.snmp_port) ELSE n.snmp_port END AS snmpPort,
@@ -5043,6 +5045,23 @@ app.delete('/api/olts/:id', (req, res) => {
 });
 
 // ---- NAPs (for the Add-User NAP/PLC selector) ----
+/** Fiber span into a NAP or splitter. Omitted fields keep the stored value. */
+function spanNumbers(b: any, ex?: any) {
+  const opt = (key: string, prev: number | null, whole = false): number | null => {
+    if (!b || b[key] === undefined) return prev ?? null;
+    if (b[key] === null || b[key] === '') return null;
+    const n = Number(b[key]);
+    if (!Number.isFinite(n) || n < 0) return prev ?? null;
+    return whole ? Math.round(n) : n;
+  };
+  return {
+    fiberKm: opt('fiberKm', ex?.fiber_km ?? null),
+    connectors: opt('connectors', ex?.connector_count ?? null, true),
+    fusionSplices: opt('fusionSplices', ex?.fusion_splices ?? null, true),
+    mechanicalSplices: opt('mechanicalSplices', ex?.mech_splices ?? null, true),
+  };
+}
+
 app.get('/api/naps', (req, res) => {
   const all = req.query.all === '1';
   const where = all ? '' : "WHERE n.kind = 'nap'";
@@ -5051,6 +5070,8 @@ app.get('/api/naps', (req, res) => {
       `SELECT n.id, n.name, n.kind, n.ports, n.lat, n.lng, n.parent_id AS parentId,
               n.code, n.status, n.address, n.splitter_ratio AS splitterRatio, n.splitter_type AS splitterType,
               n.fbtc_leg AS fbtcLeg, n.origin_splitter_id AS originSplitterId,
+              n.fiber_km AS fiberKm, n.connector_count AS connectors,
+              n.fusion_splices AS fusionSplices, n.mech_splices AS mechanicalSplices,
               n.tx_dbm AS txDbm, n.pon_port AS ponPort,
               COALESCE(
                 (SELECT name FROM naps o WHERE o.id = n.parent_id),
@@ -5085,10 +5106,11 @@ app.post('/api/naps', (req, res) => {
     });
     if (clash) return res.status(400).json({ error: clash });
   }
+  const span = spanNumbers(b);
   const info = db
     .prepare(
-      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, splitter_ratio, splitter_type, fbtc_leg, origin_splitter_id, origin_port, tx_dbm, pon_port, host, snmp_port, snmp_community)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO naps (name, kind, lat, lng, ports, parent_id, code, status, address, splitter_ratio, splitter_type, fbtc_leg, origin_splitter_id, origin_port, tx_dbm, pon_port, host, snmp_port, snmp_community, fiber_km, connector_count, fusion_splices, mech_splices)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       String(b.name).trim(),
@@ -5109,7 +5131,11 @@ app.post('/api/naps', (req, res) => {
       b.ponPort != null && b.ponPort !== '' ? Number(b.ponPort) : null,
       b.host ? String(b.host).trim() : null,
       b.snmpPort != null ? Number(b.snmpPort) : 161,
-      b.snmpCommunity ? String(b.snmpCommunity).trim() : 'public'
+      b.snmpCommunity ? String(b.snmpCommunity).trim() : 'public',
+      span.fiberKm,
+      span.connectors,
+      span.fusionSplices,
+      span.mechanicalSplices
     );
   res.status(201).json(
     db
@@ -5162,9 +5188,10 @@ app.put('/api/naps/:id', (req, res) => {
     });
     if (clash) return res.status(400).json({ error: clash });
   }
+  const span = spanNumbers(b, ex);
   db.prepare(
     `UPDATE naps SET name=?, kind=?, lat=?, lng=?, ports=?, parent_id=?, code=?, status=?, address=?, splitter_ratio=?, splitter_type=?, fbtc_leg=?, origin_splitter_id=?, origin_port=?, tx_dbm=?, pon_port=?,
-      host=?, snmp_port=?, snmp_community=? WHERE id=?`
+      host=?, snmp_port=?, snmp_community=?, fiber_km=?, connector_count=?, fusion_splices=?, mech_splices=? WHERE id=?`
   ).run(
     b.name ?? ex.name,
     b.kind ?? ex.kind,
@@ -5201,6 +5228,10 @@ app.put('/api/naps/:id', (req, res) => {
     b.host !== undefined ? (b.host ? String(b.host).trim() : null) : ex.host,
     b.snmpPort != null ? Number(b.snmpPort) : ex.snmp_port ?? 161,
     b.snmpCommunity !== undefined ? String(b.snmpCommunity || 'public').trim() : ex.snmp_community ?? 'public',
+    span.fiberKm,
+    span.connectors,
+    span.fusionSplices,
+    span.mechanicalSplices,
     id
   );
   res.json(
@@ -5296,7 +5327,9 @@ app.delete('/api/naps/:id', (req, res) => {
 
 // ---- Standalone splitters (Topology setup — origin can be an OLT, a NAP, or another splitter) ----
 const SPLITTER_SELECT = `SELECT id, name, type, ratio, ports, origin_kind AS originKind, origin_id AS originId,
-  fbtc_leg AS fbtcLeg, placement, lat, lng, origin_port AS originPort, created_at AS createdAt FROM splitters`;
+  fbtc_leg AS fbtcLeg, placement, lat, lng, origin_port AS originPort,
+  fiber_km AS fiberKm, connector_count AS connectors, fusion_splices AS fusionSplices, mech_splices AS mechanicalSplices,
+  created_at AS createdAt FROM splitters`;
 
 const SPLITTER_PLACEMENTS = ['derived', 'parent', 'manual'];
 /** Coordinates are only kept for a manually placed splitter; the other modes derive them. */
@@ -5334,10 +5367,11 @@ app.post('/api/splitters', (req, res) => {
     });
     if (clash) return res.status(400).json({ error: clash });
   }
+  const span = spanNumbers(b);
   const info = db
     .prepare(
-      `INSERT INTO splitters (name, type, ratio, ports, origin_kind, origin_id, fbtc_leg, placement, lat, lng, origin_port)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO splitters (name, type, ratio, ports, origin_kind, origin_id, fbtc_leg, placement, lat, lng, origin_port, fiber_km, connector_count, fusion_splices, mech_splices)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       name,
@@ -5350,7 +5384,11 @@ app.post('/api/splitters', (req, res) => {
       place.placement,
       place.lat,
       place.lng,
-      b.originPort != null && b.originPort !== '' ? Number(b.originPort) : null
+      b.originPort != null && b.originPort !== '' ? Number(b.originPort) : null,
+      span.fiberKm,
+      span.connectors,
+      span.fusionSplices,
+      span.mechanicalSplices
     );
   res.status(201).json(db.prepare(`${SPLITTER_SELECT} WHERE id = ?`).get(info.lastInsertRowid));
 });
@@ -5389,8 +5427,9 @@ app.put('/api/splitters/:id', (req, res) => {
     });
     if (clash) return res.status(400).json({ error: clash });
   }
+  const span = spanNumbers(b, ex);
   db.prepare(
-    `UPDATE splitters SET name=?, type=?, ratio=?, ports=?, origin_kind=?, origin_id=?, fbtc_leg=?, placement=?, lat=?, lng=?, origin_port=? WHERE id=?`
+    `UPDATE splitters SET name=?, type=?, ratio=?, ports=?, origin_kind=?, origin_id=?, fbtc_leg=?, placement=?, lat=?, lng=?, origin_port=?, fiber_km=?, connector_count=?, fusion_splices=?, mech_splices=? WHERE id=?`
   ).run(
     b.name !== undefined ? String(b.name).trim() : ex.name,
     type,
@@ -5403,6 +5442,10 @@ app.put('/api/splitters/:id', (req, res) => {
     place.lat,
     place.lng,
     nextSplPort,
+    span.fiberKm,
+    span.connectors,
+    span.fusionSplices,
+    span.mechanicalSplices,
     id
   );
   res.json(db.prepare(`${SPLITTER_SELECT} WHERE id = ?`).get(id));

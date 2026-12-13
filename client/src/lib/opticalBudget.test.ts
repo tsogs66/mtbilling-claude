@@ -8,9 +8,14 @@
 import assert from 'node:assert/strict';
 import {
   computeNapChainDbm,
+  fbtFieldRatio,
   lookupSplitterLoss,
   resolveSplitterInputDbm,
+  signalHealth,
+  simulateOpticalTree,
+  topologyToBranches,
   type ChainNapLike,
+  type SimBranch,
   type SplitterLike,
   type SplitterRefLike,
 } from './opticalBudget';
@@ -22,6 +27,7 @@ const REF: SplitterRefLike[] = [
   { type: 'PLC', ratio: '1:8', ports: 8, throughLossDb: 10.5, tapLossDb: null },
   { type: 'PLC', ratio: '1:16', ports: 16, throughLossDb: 13.6, tapLossDb: null },
   { type: 'PLC', ratio: '1:32', ports: 32, throughLossDb: 17.6, tapLossDb: null },
+  { type: 'PLC', ratio: '1:64', ports: 64, throughLossDb: 21.5, tapLossDb: null },
   { type: 'FBT', ratio: '95:5', ports: null, throughLossDb: 0.3, tapLossDb: 13.2 },
   { type: 'FBT', ratio: '90:10', ports: null, throughLossDb: 0.6, tapLossDb: 10.3 },
   { type: 'FBT', ratio: '50:50', ports: null, throughLossDb: 3.6, tapLossDb: 3.6 },
@@ -79,7 +85,6 @@ for (const [label, nap] of [
   ['a ratio that does not exist', { splitterType: 'PLC', splitterRatio: '1:128', ports: 8 }],
   ['an FBT ratio on a PLC box', { splitterType: 'PLC', splitterRatio: '95:5', ports: 8 }],
   ['no ratio at all', { splitterType: 'PLC', splitterRatio: '', ports: 8 }],
-  ['no splitter configured', { splitterType: null, splitterRatio: null, ports: 8 }],
 ] as const) {
   const r = single(nap)!;
   assert.equal(r.receivedDbm, null, `${label}: received power must be unknown, not a number`);
@@ -188,8 +193,13 @@ assert.equal(lookupSplitterLoss('PLC', '1:8', null, 'through', REF).lossDb, 10.5
 assert.equal(lookupSplitterLoss('PLC', '1:8', null, 'tap', REF).lossDb, 10.5, 'PLC has no separate tap leg');
 assert.equal(lookupSplitterLoss('FBT', '95:5', null, 'through', REF).lossDb, 0.3, 'FBT through');
 assert.equal(lookupSplitterLoss('FBT', '95:5', null, 'tap', REF).lossDb, 13.2, 'FBT tap');
-assert.match(lookupSplitterLoss(null, '1:8', null, 'through', REF).missing!, /type/, 'no type is explained');
-assert.match(lookupSplitterLoss('PLC', '  ', null, 'through', REF).missing!, /ratio/, 'blank ratio is explained');
+const emptyType = lookupSplitterLoss(null, '1:8', null, 'through', REF);
+assert.equal(emptyType.lossDb, 0, 'an empty splitter type is a direct passthrough, not an error');
+assert.equal(emptyType.source, 'passthrough');
+assert.equal(emptyType.missing, null);
+assert.equal(lookupSplitterLoss('none', null, null, 'tap', REF).lossDb, 0, 'explicit none is 0 dB');
+assert.equal(lookupSplitterLoss('direct', '', null, 'through', REF).lossDb, 0, 'explicit direct is 0 dB');
+assert.match(lookupSplitterLoss('PLC', '  ', null, 'through', REF).missing!, /ratio/, 'blank ratio on a real splitter is explained');
 
 // An assumed OLT launch power is stated, not passed off as measured.
 const assumed = computeNapChainDbm(
@@ -206,5 +216,217 @@ assert.ok(
   assumed.notes.some((n) => /no Tx power set/.test(n)),
   'and the assumption is disclosed'
 );
+
+// ── Direct OLT → NAP (no splitter) ──────────────────────────────────────────
+// An empty, "none", or "direct" splitter is a passthrough. It must not invent
+// a splitter loss, return NaN, or fail the chain.
+for (const [label, nap] of [
+  ['null splitter', { splitterType: null, splitterRatio: null }],
+  ['blank type', { splitterType: '', splitterRatio: '' }],
+  ['none', { splitterType: 'none', splitterRatio: null }],
+  ['direct', { splitterType: 'direct', splitterRatio: '1:8' }],
+] as const) {
+  const r = single(nap)!;
+  near(r.receivedDbm, 4, `${label}: launch reaches the NAP unchanged`);
+  assert.equal(r.missing.length, 0, `${label}: not an error`);
+  assert.equal(r.stages[0].leg, 'direct', `${label}: marked direct`);
+  assert.equal(r.stages[0].lossDb, 0, `${label}: splitter loss is 0`);
+  assert.equal(r.stages[0].source, 'passthrough');
+  assert.ok(Number.isFinite(r.receivedDbm as number), `${label}: finite`);
+  assert.ok(!Number.isNaN(r.receivedDbm as number), `${label}: not NaN`);
+}
+
+// Span loss is added once, on top of a 0 dB splitter — not instead of it, and
+// not doubled. 10 km @ 1490 nm (0.25 dB/km) + 2 connectors (0.3) + 1 fusion (0.05).
+const directSpan = single({
+  splitterType: null,
+  splitterRatio: null,
+  fiberKm: 10,
+  connectors: 2,
+  fusionSplices: 1,
+  mechanicalSplices: 0,
+})!;
+near(directSpan.receivedDbm, 4 - 2.5 - 0.6 - 0.05, 'direct NAP with fiber, connectors and a fusion splice');
+near(directSpan.received1310Dbm, 4 - 3.5 - 0.6 - 0.05, 'same span at 1310 nm uses 0.35 dB/km');
+assert.equal(directSpan.stages[0].lossDb, 0, 'span does not get folded into the splitter figure');
+assert.equal(directSpan.stages[0].fiberLossDb, 2.5);
+assert.equal(directSpan.stages[0].connectorLossDb, 0.6);
+const directUp = computeNapChainDbm(
+  1,
+  new Map<number, ChainNapLike>([
+    [100, OLT],
+    [1, { id: 1, name: 'NAP-1', kind: 'nap', parentId: 100, splitterType: null, fiberKm: 10, connectors: 2, fusionSplices: 1 }],
+  ]),
+  REF,
+  new Map(),
+  { onuTxDbm: 2 }
+)!;
+near(directUp.upstreamDbm, 2 - (3.5 + 0.6 + 0.05), 'upstream is ONU Tx minus the 1310 nm passive loss');
+
+// ── PLC cassette only ───────────────────────────────────────────────────────
+near(single({ splitterType: 'PLC', splitterRatio: '1:64', ports: 64 })!.receivedDbm, 4 - 21.5, 'PLC 1:64 only');
+assert.equal(single({ splitterType: 'PLC', splitterRatio: '1:8', ports: 8 })!.stages[0].leg, 'port', 'PLC is a port, not a trunk or tap');
+// Connectors are the span's, counted once. They are not added again inside the PLC insertion loss.
+const plcConn = single({ splitterType: 'PLC', splitterRatio: '1:8', ports: 8, connectors: 2 })!;
+near(plcConn.receivedDbm, 4 - 10.5 - 0.6, 'PLC IL plus two connectors, each once');
+assert.equal(plcConn.stages[0].lossDb, 10.5, 'reference IL is not inflated');
+
+// ── Cascaded FBT (trunk and tap) ending in a PLC cassette ───────────────────
+const cascade = new Map<number, ChainNapLike>([
+  [100, OLT],
+  [1, { id: 1, name: 'FBT-A', kind: 'nap', parentId: 100, splitterType: 'FBT', splitterRatio: '90:10' }],
+  [2, { id: 2, name: 'FBT-B', kind: 'nap', parentId: 1, splitterType: 'FBT', splitterRatio: '90:10', fbtcLeg: 'through' }],
+  [3, { id: 3, name: 'PLC-END', kind: 'nap', parentId: 2, splitterType: 'PLC', splitterRatio: '1:8', ports: 8, fbtcLeg: 'through' }],
+]);
+const onTrunk = computeNapChainDbm(3, cascade, REF, new Map())!;
+assert.equal(onTrunk.stages.length, 3, 'OLT is not a loss stage; all three splitters are');
+assert.equal(onTrunk.stages[0].leg, 'through', 'first FBT continues on the trunk');
+assert.equal(onTrunk.stages[1].leg, 'through', 'second FBT continues on the trunk');
+assert.equal(onTrunk.stages[2].leg, 'port', 'end-of-line PLC is a balanced port');
+near(onTrunk.receivedDbm, 4 - 0.6 - 0.6 - 10.5, 'trunk 0.6 + trunk 0.6 + PLC 10.5, tap not applied');
+assert.ok(Number.isFinite(onTrunk.receivedDbm as number) && !Number.isNaN(onTrunk.receivedDbm as number));
+
+const tapCascade = new Map<number, ChainNapLike>([
+  [100, OLT],
+  [1, { id: 1, name: 'FBT-A', kind: 'nap', parentId: 100, splitterType: 'FBT', splitterRatio: '90:10' }],
+  [3, { id: 3, name: 'PLC-TAP', kind: 'nap', parentId: 1, splitterType: 'PLC', splitterRatio: '1:8', ports: 8, fbtcLeg: 'tap' }],
+]);
+const onTap = computeNapChainDbm(3, tapCascade, REF, new Map())!;
+assert.equal(onTap.stages[0].leg, 'tap', 'the child selected the tap');
+near(onTap.receivedDbm, 4 - 10.3 - 10.5, 'tap 10.3 then PLC 10.5');
+assert.ok(onTap.receivedDbm !== onTrunk.receivedDbm, 'trunk and tap are different powers');
+
+// A direct hop in the middle must not poison the PLC after it.
+const viaDirect = new Map<number, ChainNapLike>([
+  [100, OLT],
+  [1, { id: 1, name: 'CLOSURE', kind: 'nap', parentId: 100, splitterType: null, fiberKm: 4 }],
+  [2, { id: 2, name: 'PLC-ONLY', kind: 'nap', parentId: 1, splitterType: 'PLC', splitterRatio: '1:4', ports: 4 }],
+]);
+const throughClosure = computeNapChainDbm(2, viaDirect, REF, new Map())!;
+assert.equal(throughClosure.missing.length, 0, 'a closure with no splitter is not a broken chain');
+near(throughClosure.receivedDbm, 4 - 4 * 0.25 - 7.3, '4 km of fiber, then one PLC 1:4');
+
+// ── Simulator: every branch, including an end-of-line PLC ───────────────────
+const zeros = { fiberKm: 0, connectors: 0, fusionSplices: 0, mechanicalSplices: 0 };
+const fbtThenPlc: SimBranch[] = [
+  { id: 'fbt', name: 'FBT 10/90', parentId: null, parentLeg: 'port', equip: 'FBT', ratio: '90:10', ports: null, ...zeros },
+  { id: 'plc', name: 'End PLC', parentId: 'fbt', parentLeg: 'through', equip: 'PLC', ratio: '1:8', ports: 8, fiberKm: 0, connectors: 2, fusionSplices: 0, mechanicalSplices: 0 },
+];
+const sim = simulateOpticalTree({ txDbm: 4, onuTxDbm: 2, branches: fbtThenPlc, refs: REF, minDbm: -28, maxDbm: -8 });
+assert.equal(sim.missing.length, 0);
+const fbtBranch = sim.branches[0];
+const plcBranch = sim.branches[1];
+const trunkOut = fbtBranch.outputs.find((o) => o.leg === 'through')!;
+const tapOut = fbtBranch.outputs.find((o) => o.leg === 'tap')!;
+near(trunkOut.outDbm, 4 - 0.6, 'simulator trunk side');
+near(tapOut.outDbm, 4 - 10.3, 'simulator tap side');
+assert.equal(trunkOut.role, 'continue');
+assert.equal(tapOut.role, 'drop');
+assert.match(trunkOut.label, /Trunk 90%/);
+assert.match(tapOut.label, /Tap 10%/);
+assert.match(tapOut.label, /10\/90/);
+near(fbtBranch.onuDbm, 4 - 10.3, 'a subscriber on the FBT tap');
+near(plcBranch.inputDbm, 4 - 0.6, 'end PLC is fed from the trunk, not the tap');
+near(plcBranch.onuDbm, 4 - 0.6 - 0.6 - 10.5, 'end PLC: trunk, then two connectors, then PLC once');
+assert.equal(plcBranch.outputs.length, 1, 'a PLC cassette has one balanced port level');
+assert.equal(plcBranch.outputs[0].leg, 'port');
+assert.match(plcBranch.onuLabel, /PLC cassette/);
+assert.equal(plcBranch.health, 'marginal', '−7.7 dBm is just above the −8 dBm ceiling');
+assert.ok(Number.isFinite(plcBranch.onuDbm as number) && !Number.isNaN(plcBranch.onuDbm as number));
+near(plcBranch.upstreamDbm, 2 - (0.6 + 0.6 + 10.5), 'upstream uses the same passive loss when fiber is 0');
+
+// End-of-line PLC with an empty ratio, and a direct branch: no throw, no NaN.
+const edge = simulateOpticalTree({
+  txDbm: 5,
+  branches: [
+    { id: 'bad', name: 'Bare PLC', parentId: null, parentLeg: 'port', equip: 'PLC', ratio: '', ports: 8, ...zeros },
+    { id: 'dir', name: 'Direct NAP', parentId: null, parentLeg: 'port', equip: 'direct', ratio: '', ports: null, fiberKm: 10, connectors: 0, fusionSplices: 0, mechanicalSplices: 0 },
+    { id: 'none', name: 'None', parentId: null, parentLeg: 'port', equip: 'direct', ratio: 'none', ports: null, ...zeros },
+  ],
+  refs: REF,
+});
+assert.equal(edge.branches[0].onuDbm, null, 'PLC with no ratio has no invented loss');
+assert.ok(edge.branches[0].missing.length > 0, 'and says why');
+assert.equal(edge.branches[0].health, 'unknown');
+near(edge.branches[1].onuDbm, 5 - 2.5, 'direct 10 km @ 1490 nm');
+assert.equal(edge.branches[1].fiberLoss1310Db, 3.5, '1310 nm fiber on the same 10 km');
+assert.equal(edge.branches[1].outputs[0].lossDb, 0);
+near(edge.branches[2].onuDbm, 5, 'direct with a stray ratio still has 0 splitter loss');
+for (const b of edge.branches) {
+  for (const o of b.outputs) {
+    assert.ok(o.outDbm == null || Number.isFinite(o.outDbm), `${b.name} output is finite or unknown`);
+  }
+}
+
+// A child hung off a PLC "tap" uses the single port level — it does not add a second splitter.
+const plcChild = simulateOpticalTree({
+  txDbm: 5,
+  branches: [
+    { id: 'p', name: 'PLC 1:4', parentId: null, parentLeg: 'port', equip: 'PLC', ratio: '1:4', ports: 4, ...zeros },
+    { id: 'c', name: 'Drop', parentId: 'p', parentLeg: 'tap', equip: 'direct', ratio: '', ports: null, ...zeros },
+  ],
+  refs: REF,
+});
+near(plcChild.branches[1].onuDbm, 5 - 7.3, 'child of a PLC sees the port power once');
+assert.ok(plcChild.branches[1].notes.some((n) => /PLC cassette/.test(n)), 'and the tap request is explained');
+
+// FBTC end of line: tap loss already includes the internal PLC, applied once.
+const fbtcEnd = simulateOpticalTree({
+  txDbm: 4,
+  branches: [{ id: 'c', name: 'FBTC', parentId: null, parentLeg: 'port', equip: 'FBTC', ratio: '90:10', ports: 8, ...zeros }],
+  refs: REF,
+});
+near(fbtcEnd.branches[0].onuDbm, 4 - 20.8, 'FBTC tap includes internal PLC once');
+near(fbtcEnd.branches[0].outputs.find((o) => o.leg === 'through')!.outDbm, 4 - 0.6, 'FBTC trunk is the coupler through leg only');
+assert.match(fbtcEnd.branches[0].outputs.find((o) => o.leg === 'tap')!.label, /internal PLC/);
+
+// Non-numeric launch and a loop do not throw.
+assert.doesNotThrow(() => simulateOpticalTree({ txDbm: Number.NaN, branches: fbtThenPlc, refs: REF }));
+const nanTx = simulateOpticalTree({ txDbm: Number.NaN, branches: fbtThenPlc, refs: REF });
+assert.equal(nanTx.txDbm, null);
+assert.ok(nanTx.branches.every((b) => b.onuDbm == null));
+const loop = simulateOpticalTree({
+  txDbm: 4,
+  branches: [
+    { id: 'a', name: 'A', parentId: 'b', parentLeg: 'through', equip: 'PLC', ratio: '1:2', ports: 2, ...zeros },
+    { id: 'b', name: 'B', parentId: 'a', parentLeg: 'port', equip: 'direct', ratio: '', ports: null, ...zeros },
+  ],
+  refs: REF,
+});
+assert.ok(loop.branches.every((b) => b.onuDbm == null), 'a loop yields no power');
+assert.ok(loop.branches.some((b) => b.missing.some((m) => /loop/i.test(m))), 'and says it looped');
+
+// Saved topology: direct NAP, PLC-only NAP, and an FBT whose trunk feeds an end PLC.
+const savedNaps: ChainNapLike[] = [
+  { id: 100, name: 'OLT-1', kind: 'olt', parentId: null, txDbm: 4 },
+  { id: 1, name: 'NAP-DIRECT', kind: 'nap', parentId: 100, splitterType: null, fiberKm: 2, connectors: 1 },
+  { id: 2, name: 'NAP-PLC', kind: 'nap', parentId: 100, splitterType: 'PLC', splitterRatio: '1:8', ports: 8 },
+  { id: 3, name: 'NAP-FBT', kind: 'nap', parentId: 100, splitterType: 'FBT', splitterRatio: '90:10' },
+  { id: 4, name: 'NAP-END', kind: 'nap', parentId: 3, splitterType: 'PLC', splitterRatio: '1:16', ports: 16, fbtcLeg: 'through' },
+];
+const loaded = topologyToBranches(savedNaps, [], 100);
+assert.equal(loaded.length, 4, 'four downstream boxes');
+assert.equal(loaded.find((b) => b.name === 'NAP-DIRECT')?.equip, 'direct');
+assert.equal(loaded.find((b) => b.name === 'NAP-DIRECT')?.fiberKm, 2);
+assert.equal(loaded.find((b) => b.name === 'NAP-PLC')?.equip, 'PLC');
+assert.equal(loaded.find((b) => b.name === 'NAP-END')?.parentLeg, 'through');
+assert.equal(loaded.find((b) => b.name === 'NAP-END')?.parentId, 'nap-3');
+const loadedSim = simulateOpticalTree({ txDbm: 4, branches: loaded, refs: REF, minDbm: -28, maxDbm: -8 });
+const loadedEnd = loadedSim.branches.find((b) => b.name === 'NAP-END')!;
+near(loadedEnd.onuDbm, 4 - 0.6 - 13.6, 'loaded end PLC is trunk loss plus 1:16');
+assert.equal(loadedEnd.health === 'unknown', false);
+assert.doesNotThrow(() => topologyToBranches(savedNaps, [], 999));
+assert.equal(topologyToBranches(savedNaps, [], 999).length, 0, 'an unknown OLT loads nothing');
+
+assert.equal(fbtFieldRatio('90:10'), '10/90');
+assert.equal(fbtFieldRatio('50:50'), '50/50');
+assert.equal(fbtFieldRatio('1:8'), null, 'a PLC ratio is not an FBT field marking');
+assert.equal(signalHealth(-18, -28, -8), 'optimal');
+assert.equal(signalHealth(-7, -28, -8), 'marginal');
+assert.equal(signalHealth(-29.5, -28, -8), 'marginal');
+assert.equal(signalHealth(-31, -28, -8), 'critical');
+assert.equal(signalHealth(3, -28, -8), 'critical');
+assert.equal(signalHealth(null, -28, -8), 'unknown');
+assert.equal(signalHealth(Number.NaN, -28, -8), 'unknown');
 
 console.log('opticalBudget.test.ts: ok');
