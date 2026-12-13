@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, SearchInput } from '../components/ui';
 import { api, peso } from '../api';
@@ -47,7 +47,8 @@ export default function OperationsDesk() {
     <Layout title="Operations desk">
       <p className="text-sm text-slate-600 mb-3 max-w-3xl">
         One place for the subscriber record, partial payments and official receipts, aging SMS,
-        NAP dispatch, daily collections, CGNAT lookup, and the public area-status page.
+        NAP dispatch, daily collections, and CGNAT lookup. Public area-outage notices are published
+        from Outage Monitor.
       </p>
       <div className="flex flex-wrap gap-1.5 mb-4">
         {tabs.map(([id, label]) => (
@@ -618,62 +619,24 @@ function CgnatTab() {
 }
 
 function StatusAdminTab() {
-  const [title, setTitle] = useState('');
-  const [detail, setDetail] = useState('');
-  const [rows, setRows] = useState<any[]>([]);
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const load = () =>
-    api
-      .get('/isp/outages')
-      .then((r) => setRows(r.data))
-      .catch((e) => setErr(apiError(e, 'Could not load outages.')));
-  useEffect(() => { void load(); }, []);
-  const publish = async () => {
-    if (!title.trim()) {
-      setErr('Give the outage a title.');
-      return;
-    }
-    setBusy(true);
-    setErr('');
-    try {
-      await api.post('/isp/outages', { title: title.trim(), detail });
-      setTitle('');
-      setDetail('');
-      await load();
-    } catch (e: unknown) {
-      setErr(apiError(e, 'Could not publish that outage.'));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const clear = async (id: number) => {
-    setErr('');
-    try {
-      await api.post(`/isp/outages/${id}/clear`);
-      await load();
-    } catch (e: unknown) {
-      setErr(apiError(e, 'Could not clear that outage.'));
-    }
-  };
   return (
-    <Card className="p-4 space-y-2">
-      <p className="text-sm">Public page: <a className="text-brand-600 underline" href="/area-status" target="_blank" rel="noreferrer">/area-status</a></p>
-      <Flash message={err} type="error" onDismiss={() => setErr('')} />
-      <input className="input" placeholder="Title (e.g. NAP 12 fiber cut)" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <input className="input" placeholder="Detail / ETA" value={detail} onChange={(e) => setDetail(e.target.value)} />
-      <button type="button" className="btn-primary text-sm" disabled={busy} onClick={() => void publish()}>
-        {busy ? 'Publishing…' : 'Publish outage'}
-      </button>
-      {rows.length === 0 && <p className="text-sm text-slate-500">No outages posted.</p>}
-      <ul className="text-sm">
-        {rows.map((o) => (
-          <li key={o.id} className="flex justify-between py-1">
-            <span>{o.status}: {o.title}</span>
-            {o.status === 'open' && <button type="button" className="text-xs underline" onClick={() => void clear(o.id)}>Clear</button>}
-          </li>
-        ))}
-      </ul>
+    <Card className="p-4 space-y-2 max-w-xl">
+      <h2 className="font-semibold text-slate-800">Area outages are published from Outage Monitor</h2>
+      <p className="text-sm text-slate-600">
+        Title, detail, NAP, PON, and ETA — plus clearing an active notice — live next to NAP broadcasts
+        and subscriber portal outage reports.
+      </p>
+      <p className="text-sm">
+        <Link className="text-brand-600 underline font-medium" to="/outage-monitor?tab=response#area-status-publish">
+          Open Outage Monitor
+        </Link>
+      </p>
+      <p className="text-sm">
+        Public page:{' '}
+        <a className="text-brand-600 underline" href="/area-status" target="_blank" rel="noreferrer">
+          /area-status
+        </a>
+      </p>
     </Card>
   );
 }

@@ -35,6 +35,9 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/isp\/finance(\/|$)/, perms: ['sales', 'invoices', 'finance'] },
   // Pushing config to a customer's router is a network action, not a billing one.
   { re: /^\/isp\/subscribers\/\d+\/cpe(\/|$)/, perms: ['network', 'tech-tools'] },
+  // Public area notices are published from Outage Monitor (uptime) and used to
+  // live on Operations Desk (pppoe). Either permission may post or clear them.
+  { re: /^\/isp\/outages(\/|$)/, perms: ['pppoe', 'uptime'] },
   { re: /^\/isp(\/|$)/, perms: ['pppoe'] },
   // TR-069 / GenieACS: same gate the sidebar uses for /cpe-tr069. Without this
   // any authenticated role could repoint the ACS or push parameters to any CPE.

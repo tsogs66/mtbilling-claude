@@ -77,7 +77,6 @@ export const NAV_SECTIONS: NavSection[] = [
     title: 'Monitoring',
     items: [
       { to: '/noc', label: 'NOC Suite', icon: Activity, permission: 'noc' },
-      { to: '/uptime', label: 'Uptime Monitor', icon: Activity, permission: 'uptime' },
       { to: '/status-hub', label: 'Status Hub', icon: Satellite, permission: 'uptime' },
       { to: '/outage-monitor', label: 'Outage Monitor', icon: RadioTower, permission: 'uptime' },
       { to: '/logs', label: 'System Logs', icon: ScrollText, permission: 'logs' },

@@ -34,7 +34,9 @@ assert.equal(need('/isp/settings', 'GET'), null, 'isp policy read is writeOnly-g
 // Everything else on the desk stays on the sidebar permission.
 assert.deepEqual(need('/isp/aging'), ['pppoe'], 'aging');
 assert.deepEqual(need('/isp/subscribers/12'), ['pppoe'], 'subscriber hub');
-assert.deepEqual(need('/isp/outages', 'POST'), ['pppoe'], 'outages');
+assert.deepEqual(need('/isp/outages', 'POST'), ['pppoe', 'uptime'], 'publish area outage');
+assert.deepEqual(need('/isp/outages/4/clear', 'POST'), ['pppoe', 'uptime'], 'clear area outage');
+assert.deepEqual(need('/isp/outages'), ['pppoe', 'uptime'], 'list area outages');
 
 // The generic /isp rule must no longer grant the desk to seven unrelated roles.
 assert.ok(!need('/isp/aging')!.includes('notifications'), 'notifications no longer opens the desk');
