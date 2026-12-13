@@ -85,6 +85,14 @@ type Telemetry = {
   hosts: LanHost[];
 };
 
+type AcsFaultRow = {
+  id: string;
+  code: string | null;
+  message: string | null;
+  detail: string | null;
+  timestamp: string | null;
+};
+
 type DeviceDetail = {
   parameters: { path: string; value: string }[];
   parametersTruncated?: boolean;
@@ -93,6 +101,7 @@ type DeviceDetail = {
   dataModelLabel: string;
   sparse: boolean;
   refreshQueued: boolean;
+  faults: AcsFaultRow[];
   telemetry: Telemetry;
 };
 
@@ -159,6 +168,9 @@ function asDetail(body: any): DeviceDetail {
     dataModelLabel: body?.dataModelLabel || telemetry.dataModelLabel || 'Unknown',
     sparse: body?.sparse ?? telemetry.sparse ?? false,
     refreshQueued: !!body?.refreshQueued,
+    faults: Array.isArray(body?.faults)
+      ? body.faults.filter((f: { id?: string }) => f && typeof f.id === 'string' && f.id !== '')
+      : [],
     telemetry,
   };
 }
@@ -489,6 +501,21 @@ export default function CpeTr069() {
     }
   };
 
+  const clearFaults = async () => {
+    if (!selectedId) return;
+    setDetailBusy(true);
+    try {
+      const r = await api.post(`/acs/devices/${encodeURIComponent(selectedId)}/faults/clear`, {});
+      const n = Number(r.data?.deletedFaults || 0);
+      flash(n > 0 ? `Cleared ${n} GenieACS fault${n === 1 ? '' : 's'}.` : 'GenieACS faults cleared.');
+      await loadDetail(selectedId, { fresh: true });
+    } catch (e: any) {
+      flash(e?.response?.data?.error || 'Could not clear GenieACS faults');
+    } finally {
+      setDetailBusy(false);
+    }
+  };
+
   const queueRefresh = async (kind: 'refresh' | 'fetch-all') => {
     if (!selectedId || !detail) return;
     const before = detailSignature(detail);
@@ -733,6 +760,45 @@ export default function CpeTr069() {
                 <div className="rounded-lg border border-amber-200 bg-amber-50 text-amber-950 text-xs px-3 py-2" role="status">
                   {refreshNote}
                 </div>
+              )}
+
+              {detail && detail.faults.length > 0 && (
+                <section className="rounded-xl border border-rose-200 bg-rose-50/70">
+                  <div className="px-3 py-2 border-b border-rose-100 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-rose-900">
+                      GenieACS faults
+                      <span className="ml-2 text-[10px] font-medium text-rose-700">{detail.faults.length}</span>
+                    </h3>
+                    <button
+                      type="button"
+                      className="btn-secondary text-xs text-rose-700 border-rose-200"
+                      onClick={clearFaults}
+                      disabled={busy}
+                    >
+                      Clear faults
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[28rem] text-xs text-left">
+                      <thead className="text-rose-800/70">
+                        <tr>
+                          <th className="py-1.5 px-3 font-medium">Code</th>
+                          <th className="py-1.5 pr-3 font-medium">Message</th>
+                          <th className="py-1.5 pr-3 font-medium">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody className="text-rose-950">
+                        {detail.faults.map((f) => (
+                          <tr key={f.id} className="border-t border-rose-100 align-top">
+                            <td className="py-1.5 px-3 font-mono whitespace-nowrap">{f.code || 'fault'}</td>
+                            <td className="py-1.5 pr-3">{f.message || '—'}</td>
+                            <td className="py-1.5 pr-3 break-all">{f.detail || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               )}
 
               <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3">

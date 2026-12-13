@@ -256,78 +256,110 @@ export function dataModelLabel(model: 'tr098' | 'tr181' | null): 'TR-098' | 'TR-
   return 'Unknown';
 }
 
-/** Roots to refreshObject. Fetch-all appends these after the targeted subtrees. */
+/**
+ * GenieACS v1.2 `Path.parse` rejects a `refreshObject` objectName that ends
+ * with ".". The empty segment never consumes the trailing dot, so the task
+ * faults with `script.Error` / "Invalid parameter path" and stays in the
+ * queue. Object paths are sent without that dot. The whole-device refresh
+ * is "" (no name at all), not "InternetGatewayDevice." or "Device.".
+ */
+export function normalizeRefreshObjectName(objectName: string): string {
+  let name = String(objectName ?? '').trim();
+  while (name.endsWith('.')) name = name.slice(0, -1).trimEnd();
+  return name;
+}
+
+/**
+ * Data-model roots for fetch-all, appended after the telemetry subtrees.
+ * These are object names, not the absolute root (`""`). A TR-098 ONU is
+ * asked for InternetGatewayDevice and is not also walked as Device.
+ */
 export function acsRefreshObjectNames(doc: unknown): string[] {
   const model = acsDataModel(doc);
-  if (model === 'tr181') return ['Device.'];
-  if (model === 'tr098') return ['InternetGatewayDevice.'];
-  return ['InternetGatewayDevice.', 'Device.'];
+  if (model === 'tr181') return ['Device'];
+  if (model === 'tr098') return ['InternetGatewayDevice'];
+  return ['InternetGatewayDevice', 'Device'];
 }
 
 const TR098_TELEMETRY_OBJECTS = [
-  'InternetGatewayDevice.DeviceInfo.',
-  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.',
-  'InternetGatewayDevice.LANDevice.1.WLANConfiguration.',
-  'InternetGatewayDevice.LANDevice.1.Hosts.',
-  'InternetGatewayDevice.ManagementServer.',
+  'InternetGatewayDevice.DeviceInfo',
+  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice',
+  'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
+  'InternetGatewayDevice.LANDevice.1.Hosts',
+  'InternetGatewayDevice.ManagementServer',
 ];
 
 const TR181_TELEMETRY_OBJECTS = [
-  'Device.DeviceInfo.',
-  'Device.Optical.',
-  'Device.PPP.',
-  'Device.IP.',
-  'Device.WiFi.',
-  'Device.Hosts.',
+  'Device.DeviceInfo',
+  'Device.Optical',
+  'Device.PPP',
+  'Device.IP',
+  'Device.WiFi',
+  'Device.Hosts',
 ];
 
-/** Vendor optical objects, most likely path first. Trailing dot = whole subtree. */
+/**
+ * Vendor optical objects, most likely path first.
+ * One Huawei path only: HG8145X6-10 implements X_GponInterafceConfig.
+ * X_HW_GponInterfaceConfig and X_HW_EponInterfaceConfig are not on that ONU.
+ * GenieACS answers a missing object with CWMP 9005 and rediscovers the path,
+ * which can use up the session before WAN, Wi-Fi, and hosts are read.
+ */
 const OPTICAL_OBJECTS_BY_VENDOR: Record<string, string[]> = {
-  huawei: [
-    // HG8145X6 / HG8145V5 / HG8245H: lowercase "pon" and Huawei's "Interafce" typo.
-    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.',
-  ],
+  huawei: ['InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig'],
   zte: [
-    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_Optical.',
-    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_Optical',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_GponInterfaceConfig',
   ],
   fiberhome: [
-    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig',
   ],
   // VSOL clones the Huawei typo path and the China Telecom / Mobile names.
   vsol: [
-    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig',
   ],
   ctcom: [
-    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig',
   ],
   unknown: [
-    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig',
+    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig',
   ],
 };
+
+/** Huawei EPON ONUs do not implement the GPON typo object. */
+function huaweiEponOnly(doc: unknown): boolean {
+  const blob = deviceTextBlob(doc);
+  return /\bepon\b/.test(blob) && !/\bgpon\b/.test(blob);
+}
+
+function guessedOpticalObjects(doc: unknown): string[] {
+  const vendor = opticalVendor(doc);
+  if (vendor === 'huawei' && huaweiEponOnly(doc)) {
+    return ['InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig'];
+  }
+  return OPTICAL_OBJECTS_BY_VENDOR[vendor] || OPTICAL_OBJECTS_BY_VENDOR.unknown;
+}
 
 function uniqueObjectNames(names: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of names) {
-    const name = raw.trim();
+    const name = normalizeRefreshObjectName(raw);
     if (!name) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
@@ -352,7 +384,7 @@ function discoverOpticalObjects(root: unknown): string[] {
       if (key.startsWith('_')) continue;
       const path = prefix ? `${prefix}${key}` : key;
       if (isOpticalObjectKey(key)) {
-        out.push(`${path}.`);
+        out.push(path);
         continue;
       }
       if (val && typeof val === 'object' && !Array.isArray(val) && !('_value' in (val as object))) {
@@ -420,17 +452,17 @@ export function acsOpticalRefreshObjects(doc: unknown): string[] {
   const model = acsDataModel(doc);
   if (model === 'tr181') {
     const found = discoverOpticalObjects(doc).filter((p) => p.startsWith('Device.'));
-    return uniqueObjectNames(found.length ? found : ['Device.Optical.']);
+    return uniqueObjectNames(found.length ? found : ['Device.Optical']);
   }
   const found = discoverOpticalObjects(doc).filter((p) => p.startsWith('InternetGatewayDevice.'));
   if (found.length) return uniqueObjectNames(found);
-  if (model === 'tr098' || model == null) return uniqueObjectNames(OPTICAL_OBJECTS_BY_VENDOR[opticalVendor(doc)] || []);
+  if (model === 'tr098' || model == null) return uniqueObjectNames(guessedOpticalObjects(doc));
   return [];
 }
 
 /**
  * Subtrees for the Refresh button. The data-model root is intentionally absent:
- * walking `InternetGatewayDevice.` on a Huawei ONU times out before the vendor
+ * walking InternetGatewayDevice on a Huawei ONU times out before the vendor
  * optical object is read.
  */
 export function acsTelemetryRefreshObjects(doc: unknown): string[] {

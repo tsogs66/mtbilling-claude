@@ -22,6 +22,10 @@ import {
   extractAcsTelemetry,
   queueSparseAcsRefresh,
   acsDataModel,
+  acsNeedsOpticalRefresh,
+  listAcsDeviceFaults,
+  clearAcsDeviceFaults,
+  normalizeRefreshObjectName,
 } from './genieacs.js';
 import { runAcsAutolink } from './acsAutolink.js';
 
@@ -92,10 +96,12 @@ async function buildAcsDeviceDetailPayload(
       ? String((doc as { _id: string })._id)
       : normalizeAcsDeviceId(deviceId);
   const telemetry = extractAcsTelemetry(doc);
+  let faults = await listAcsDeviceFaults(deviceId);
   let refreshQueued = false;
-  if (opts?.queueSparseRefresh && telemetry.sparse) {
+  if (opts?.queueSparseRefresh && (telemetry.sparse || acsNeedsOpticalRefresh(doc))) {
     try {
       refreshQueued = await queueSparseAcsRefresh(deviceId, doc);
+      if (refreshQueued) faults = await listAcsDeviceFaults(deviceId);
     } catch (e: unknown) {
       console.error('[acs] sparse refresh', deviceId, e);
     }
@@ -112,6 +118,7 @@ async function buildAcsDeviceDetailPayload(
     dataModelLabel: telemetry.dataModelLabel,
     sparse: telemetry.sparse,
     refreshQueued,
+    faults,
     telemetry,
   };
 }
@@ -269,13 +276,31 @@ acsRouter.post('/acs/devices/:deviceId/tasks', async (req, res) => {
   }
 });
 
+acsRouter.get('/acs/devices/:deviceId/faults', async (req, res) => {
+  try {
+    const deviceId = deviceIdFromClient(req.params.deviceId);
+    if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
+    res.json(await listAcsDeviceFaults(deviceId));
+  } catch (e: unknown) {
+    res.status(502).json({ error: e instanceof Error ? e.message : 'faults failed' });
+  }
+});
+
+acsRouter.post('/acs/devices/:deviceId/faults/clear', async (req, res) => {
+  try {
+    const deviceId = deviceIdFromClient(req.params.deviceId);
+    if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
+    res.json(await clearAcsDeviceFaults(deviceId));
+  } catch (e: unknown) {
+    res.status(502).json({ error: e instanceof Error ? e.message : 'clear faults failed' });
+  }
+});
+
 acsRouter.post('/acs/devices/:deviceId/refresh', async (req, res) => {
   try {
     const deviceId = deviceIdFromClient(req.params.deviceId);
-    const explicit =
-      req.body?.objectName != null && String(req.body.objectName).trim()
-        ? String(req.body.objectName).trim()
-        : undefined;
+    const rawName = req.body?.objectName != null ? String(req.body.objectName).trim() : '';
+    const explicit = rawName ? normalizeRefreshObjectName(rawName) || undefined : undefined;
     res.json(await refreshAcsDevice(deviceId, explicit));
   } catch (e: unknown) {
     res.status(502).json({ error: e instanceof Error ? e.message : 'refresh failed' });

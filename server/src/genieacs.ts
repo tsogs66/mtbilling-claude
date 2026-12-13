@@ -6,6 +6,7 @@ import {
   acsRefreshObjectNames,
   acsTelemetryRefreshObjects,
   extractAcsTelemetry,
+  normalizeRefreshObjectName,
   paramsLookSparse,
 } from './acsTelemetry.js';
 
@@ -19,6 +20,7 @@ export {
   extractAcsTelemetry,
   formatAcsUptime,
   lightweightAcsRefreshObjects,
+  normalizeRefreshObjectName,
   opticalRawToDbm,
   opticalVendor,
   paramsLookSparse,
@@ -530,18 +532,201 @@ export async function resolveAcsDeviceCanonicalId(deviceId: string): Promise<str
   return normalizeAcsDeviceId(deviceId) || String(deviceId).trim();
 }
 
+/**
+ * Last line of defense before the NBI. GenieACS v1.2 rejects a refreshObject
+ * objectName that ends with "."; every other task body is posted unchanged.
+ */
+export function acsTaskForNbi(task: Record<string, unknown>): Record<string, unknown> {
+  if (task.name !== 'refreshObject' || typeof task.objectName !== 'string') return task;
+  const objectName = normalizeRefreshObjectName(task.objectName);
+  if (objectName === task.objectName) return task;
+  return { ...task, objectName };
+}
+
 export async function postAcsTask(deviceId: string, task: Record<string, unknown>, connectionRequest = true) {
   const canonical = await resolveAcsDeviceCanonicalId(deviceId);
   const variants = acsDeviceIdLookupVariants(canonical);
   const q = connectionRequest ? { connection_request: 'true' } : undefined;
+  const body = acsTaskForNbi(task);
   let lastError = 'ACS task failed';
   for (const raw of variants) {
     const id = encodeAcsDeviceId(raw);
-    const r = await acsRequest('POST', `/devices/${id}/tasks`, task, q);
+    const r = await acsRequest('POST', `/devices/${id}/tasks`, body, q);
     if (r.ok) return r.data;
     lastError = r.error;
   }
   throw new Error(lastError);
+}
+
+export type AcsFaultView = {
+  id: string;
+  device: string;
+  channel: string | null;
+  code: string | null;
+  message: string | null;
+  detail: string | null;
+  timestamp: string | null;
+};
+
+export function isScriptErrorFault(fault: { code?: string | null }): boolean {
+  return String(fault.code ?? '').trim().toLowerCase() === 'script.error';
+}
+
+/** A refreshObject still carrying the trailing dot GenieACS v1.2 will reject. */
+export function isTrailingDotRefreshTask(task: { name?: unknown; objectName?: unknown }): boolean {
+  if (String(task.name ?? '') !== 'refreshObject') return false;
+  return String(task.objectName ?? '').trim().endsWith('.');
+}
+
+function formatFaultDetail(detail: unknown): string | null {
+  if (detail == null || detail === '') return null;
+  if (typeof detail === 'string') {
+    const text = detail.trim();
+    return text || null;
+  }
+  if (typeof detail !== 'object') return String(detail);
+  const d = detail as Record<string, unknown>;
+  const name = d.name != null ? String(d.name).trim() : '';
+  const message = d.message != null ? String(d.message).trim() : '';
+  if (name && message) return `name: ${name} message: ${message}`;
+  if (message) return message;
+  if (name) return `name: ${name}`;
+  const faultString = d.faultString != null ? String(d.faultString).trim() : '';
+  return faultString || null;
+}
+
+function asFaultView(row: unknown): AcsFaultView | null {
+  if (!row || typeof row !== 'object') return null;
+  const o = row as Record<string, unknown>;
+  const id = o._id != null ? String(o._id).trim() : '';
+  if (!id) return null;
+  const timestamp = o.timestamp == null || o.timestamp === '' ? null : String(o.timestamp);
+  return {
+    id,
+    device: o.device != null ? String(o.device) : '',
+    channel: o.channel != null && String(o.channel).trim() !== '' ? String(o.channel) : null,
+    code: o.code != null && String(o.code).trim() !== '' ? String(o.code) : null,
+    message: o.message != null && String(o.message).trim() !== '' ? String(o.message) : null,
+    detail: formatFaultDetail(o.detail),
+    timestamp,
+  };
+}
+
+function taskIdFromFaultChannel(channel: string | null): string | null {
+  if (!channel || !channel.startsWith('task_')) return null;
+  const id = channel.slice('task_'.length).trim();
+  return id || null;
+}
+
+async function acsIdVariants(deviceId: string): Promise<string[]> {
+  const canonical = await resolveAcsDeviceCanonicalId(deviceId);
+  const variants = acsDeviceIdLookupVariants(canonical || deviceId);
+  return variants.length ? variants : [String(deviceId).trim()].filter(Boolean);
+}
+
+function rowBelongsToDevice(
+  deviceField: unknown,
+  idField: unknown,
+  variants: string[],
+  kind: 'fault' | 'task'
+): boolean {
+  const device = deviceField != null ? String(deviceField) : '';
+  if (device && variants.some((v) => acsDeviceIdsEquivalent(device, v))) return true;
+  if (kind !== 'fault') return false;
+  const id = idField != null ? String(idField) : '';
+  const prefix = id.split(':')[0] || '';
+  return !!prefix && variants.some((v) => acsDeviceIdsEquivalent(prefix, v));
+}
+
+/** null when the NBI does not support the collection or the call fails. */
+async function fetchAcsCollection(collection: 'faults' | 'tasks', deviceId: string): Promise<unknown[] | null> {
+  try {
+    const variants = await acsIdVariants(deviceId);
+    if (!variants.length) return [];
+    const query = JSON.stringify({ $or: variants.map((device) => ({ device })) });
+    const r = await acsRequest('GET', `/${collection}/`, undefined, { query });
+    if (!r.ok) return null;
+    const rows = Array.isArray(r.data) ? r.data : [];
+    return rows.filter((row) => {
+      if (!row || typeof row !== 'object') return false;
+      const o = row as Record<string, unknown>;
+      return rowBelongsToDevice(o.device, o._id, variants, collection === 'faults' ? 'fault' : 'task');
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function deleteAcsResource(collection: 'faults' | 'tasks', id: string): Promise<boolean> {
+  try {
+    const r = await acsRequest('DELETE', `/${collection}/${encodeURIComponent(id)}`);
+    return r.ok || r.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+export async function listAcsDeviceFaults(deviceId: string): Promise<AcsFaultView[]> {
+  const rows = await fetchAcsCollection('faults', deviceId);
+  if (!rows) return [];
+  const out: AcsFaultView[] = [];
+  for (const row of rows) {
+    const fault = asFaultView(row);
+    if (fault) out.push(fault);
+  }
+  return out;
+}
+
+/**
+ * Drop faults that block the next CWMP session.
+ * Refresh passes onlyBlocking so a provision fault (cwmp.9005 on another
+ * channel) is left alone. The CPE page clears every fault for the device.
+ * A GenieACS that has no /faults or /tasks endpoint returns no deletions
+ * when onlyBlocking is set, and throws when the admin asked to clear.
+ */
+export async function clearAcsDeviceFaults(
+  deviceId: string,
+  opts?: { onlyBlocking?: boolean }
+): Promise<{ deletedFaults: number; deletedTasks: number; faults: AcsFaultView[] }> {
+  const onlyBlocking = opts?.onlyBlocking === true;
+  const [faultRows, taskRows] = await Promise.all([
+    fetchAcsCollection('faults', deviceId),
+    fetchAcsCollection('tasks', deviceId),
+  ]);
+  if (faultRows == null && taskRows == null) {
+    if (onlyBlocking) return { deletedFaults: 0, deletedTasks: 0, faults: [] };
+    throw new Error('GenieACS faults could not be read');
+  }
+
+  const faults = (faultRows ?? []).map(asFaultView).filter((f): f is AcsFaultView => !!f);
+  const tasks = (taskRows ?? []).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object');
+  const faultsToDelete = faults.filter((f) => !onlyBlocking || isScriptErrorFault(f));
+  const faultIds = new Set(faultsToDelete.map((f) => f.id));
+  const taskIdsFromFaults = new Set(
+    faultsToDelete.map((f) => taskIdFromFaultChannel(f.channel)).filter((id): id is string => !!id)
+  );
+  const taskIdsToDelete = new Set<string>();
+  for (const task of tasks) {
+    const id = task._id != null ? String(task._id).trim() : '';
+    if (!id) continue;
+    if (taskIdsFromFaults.has(id) || isTrailingDotRefreshTask(task)) taskIdsToDelete.add(id);
+  }
+  for (const fault of faults) {
+    const taskId = taskIdFromFaultChannel(fault.channel);
+    if (taskId && taskIdsToDelete.has(taskId)) faultIds.add(fault.id);
+  }
+
+  const [faultResults, taskResults] = await Promise.all([
+    Promise.all([...faultIds].map((id) => deleteAcsResource('faults', id))),
+    Promise.all([...taskIdsToDelete].map((id) => deleteAcsResource('tasks', id))),
+  ]);
+  const deletedFaults = faultResults.filter(Boolean).length;
+  const deletedTasks = taskResults.filter(Boolean).length;
+  if (!onlyBlocking && faultIds.size + taskIdsToDelete.size > 0 && deletedFaults + deletedTasks === 0) {
+    throw new Error('GenieACS did not accept the fault delete');
+  }
+  const remaining = onlyBlocking ? faults.filter((f) => !faultIds.has(f.id)) : await listAcsDeviceFaults(deviceId);
+  return { deletedFaults, deletedTasks, faults: remaining };
 }
 
 async function docForRefresh(deviceId: string): Promise<unknown> {
@@ -558,10 +743,16 @@ async function docForRefresh(deviceId: string): Promise<unknown> {
  * Queue refreshObject tasks, then wake the CPE once.
  *
  * A connection request on the first task starts the CWMP session before the
- * other objects are queued, so a root walk of InternetGatewayDevice. times out
+ * other objects are queued, so a root walk of InternetGatewayDevice times out
  * on a Huawei ONU before X_GponInterafceConfig is ever asked. Every object is
  * posted first; only the last post sets connection_request. Tasks already in
  * the queue run in that session, and anything still pending rides the next inform.
+ *
+ * Stuck script.Error faults (the trailing-dot refreshObject failures) and any
+ * refreshObject task whose objectName still ends with "." are deleted first.
+ * Those tasks are retried at the front of the next session and the new
+ * refresh never runs. A GenieACS that does not expose /faults or /tasks is
+ * left alone and the refresh is still queued.
  *
  * The cache is dropped after the tasks are accepted so the next read cannot
  * return the pre-refresh snapshot for ten minutes. postAcsTask itself re-reads
@@ -569,10 +760,15 @@ async function docForRefresh(deviceId: string): Promise<unknown> {
  * after the posts, not before.
  */
 async function runAcsRefreshTasks(deviceId: string, objectNames: string[]) {
+  try {
+    await clearAcsDeviceFaults(deviceId, { onlyBlocking: true });
+  } catch (e: unknown) {
+    console.error('[acs] clear stuck faults', deviceId, e);
+  }
   const names: string[] = [];
   const seen = new Set<string>();
   for (const raw of objectNames) {
-    const name = String(raw ?? '').trim();
+    const name = normalizeRefreshObjectName(String(raw ?? ''));
     if (!name) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
@@ -596,7 +792,7 @@ async function runAcsRefreshTasks(deviceId: string, objectNames: string[]) {
 }
 
 export async function refreshAcsDevice(deviceId: string, objectName?: string) {
-  const explicit = String(objectName ?? '').trim();
+  const explicit = normalizeRefreshObjectName(objectName == null ? '' : String(objectName));
   const names = explicit ? [explicit] : acsTelemetryRefreshObjects(await docForRefresh(deviceId));
   return runAcsRefreshTasks(deviceId, names);
 }
@@ -604,7 +800,7 @@ export async function refreshAcsDevice(deviceId: string, objectName?: string) {
 /**
  * Fetch-all asks for the same telemetry subtrees, then the data-model root.
  * The root is last, so the optical object is already queued when the session
- * starts and is read before a full InternetGatewayDevice. walk can time out.
+ * starts and is read before a full InternetGatewayDevice walk can time out.
  */
 export async function fetchAllAcsParameters(deviceId: string) {
   const doc = await docForRefresh(deviceId);
