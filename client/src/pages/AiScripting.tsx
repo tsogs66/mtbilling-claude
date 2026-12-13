@@ -14,26 +14,74 @@ const TABS = [
   { key: 'history', label: 'History', icon: History },
 ] as const;
 
+type ModelOption = { id: string; label: string };
+
 type AiConfig = {
   ai_enabled: boolean;
   ai_provider: string;
   ai_model: string;
   cursor_model: string;
+  grok_model?: string;
+  cursor_base_url?: string;
+  grok_base_url?: string;
+  grok_base_url_default?: string;
   cursor_repo_url: string;
   ai_api_key_set: boolean;
   cursor_api_key_set: boolean;
-  claude_models: { id: string; label: string }[];
-  cursor_models: { id: string; label: string }[];
+  grok_api_key_set?: boolean;
+  claude_models: ModelOption[];
+  cursor_models: ModelOption[];
+  grok_models?: ModelOption[];
   templates: { id: string; title: string; prompt: string }[];
 };
+
+function isGrokProviderId(id: string | undefined): boolean {
+  return id === 'grok' || id === 'cursor';
+}
+
+function canonicalProvider(id: string | undefined): string {
+  if (isGrokProviderId(id)) return 'grok';
+  if (id === 'claude') return 'anthropic';
+  return id || 'anthropic';
+}
+
+function grokModelOf(cfg: AiConfig): string {
+  return cfg.grok_model || cfg.cursor_model || '';
+}
+
+function grokModelsOf(cfg: AiConfig): ModelOption[] {
+  return cfg.grok_models?.length ? cfg.grok_models : cfg.cursor_models;
+}
+
+function grokKeySet(cfg: AiConfig): boolean {
+  return !!(cfg.grok_api_key_set || cfg.cursor_api_key_set);
+}
+
+function grokBaseOf(cfg: AiConfig): string {
+  return cfg.grok_base_url || cfg.cursor_base_url || '';
+}
+
+function providerLabel(provider: string): string {
+  if (isGrokProviderId(provider)) return 'Grok / Cursor';
+  if (provider === 'anthropic' || provider === 'claude') return 'Claude';
+  return provider;
+}
 
 export default function AiScripting() {
   const [tab, setTab] = useState<(typeof TABS)[number]['key']>('setup');
   const [cfg, setCfg] = useState<AiConfig | null>(null);
   const [banner, setBanner] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
 
-  const load = () => api.get('/ai/config').then((r) => setCfg(r.data));
+  const load = () =>
+    api.get('/ai/config').then((r) => {
+      setCfg(r.data);
+      setLoadError('');
+    }).catch((e: any) => {
+      setLoadError(e?.response?.data?.error || 'Could not load AI configuration.');
+    });
+
   useEffect(() => {
     load();
   }, []);
@@ -46,16 +94,19 @@ export default function AiScripting() {
       setBanner(m);
       setError('');
     }
+    const scroller = document.querySelector('main');
+    if (scroller) scroller.scrollTo({ top: 0, behavior: 'smooth' });
+    else window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => {
       setBanner('');
       setError('');
-    }, 5000);
+    }, 8000);
   };
 
   if (!cfg) {
     return (
       <Layout title="AI Scripting">
-        <LoadingPage label="Loading AI configuration…" />
+        {loadError ? <Flash message={loadError} type="error" /> : <LoadingPage label="Loading AI configuration…" />}
       </Layout>
     );
   }
@@ -65,7 +116,7 @@ export default function AiScripting() {
       <PageHeader
         title="AI Scripting"
         icon={Bot}
-        description="Generate MikroTik RouterOS scripts with Claude (Anthropic) for instant results, or launch Cursor Cloud Agents for complex repo-based automation."
+        description="Generate MikroTik RouterOS scripts with Claude (Anthropic) or Grok / Cursor (xAI and OpenAI-compatible gateways)."
       />
 
       <Flash message={banner} type="success" />
@@ -77,6 +128,57 @@ export default function AiScripting() {
       {tab === 'generate' && <GenerateTab cfg={cfg} flash={flash} />}
       {tab === 'history' && <HistoryTab flash={flash} />}
     </Layout>
+  );
+}
+
+function ModelPicker({
+  label,
+  value,
+  models,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  models: ModelOption[];
+  onChange: (id: string) => void;
+  placeholder: string;
+}) {
+  const known = models.some((m) => m.id === value);
+  return (
+    <div className="space-y-2">
+      <label className="block">
+        <span className="text-sm font-semibold text-slate-700 mb-1 block">{label}</span>
+        <select
+          className="input"
+          value={known ? value : '__custom__'}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (next === '__custom__') {
+              if (known) onChange('');
+              return;
+            }
+            onChange(next);
+          }}
+        >
+          {models.map((m) => (
+            <option key={m.id} value={m.id}>{m.label}</option>
+          ))}
+          <option value="__custom__">Custom model ID…</option>
+        </select>
+      </label>
+      {!known && (
+        <label className="block">
+          <span className="text-sm font-semibold text-slate-700 mb-1 block">Model ID</span>
+          <input
+            className="input font-mono text-sm"
+            placeholder={placeholder}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        </label>
+      )}
+    </div>
   );
 }
 
@@ -92,28 +194,36 @@ function SetupTab({
   onSaved: () => void;
 }) {
   const [claudeKey, setClaudeKey] = useState('');
-  const [cursorKey, setCursorKey] = useState('');
-  const [testing, setTesting] = useState<'claude' | 'cursor' | null>(null);
+  const [grokKey, setGrokKey] = useState('');
+  const [testing, setTesting] = useState<'claude' | 'grok' | null>(null);
   const [saving, setSaving] = useState(false);
+  const grokReady = grokKeySet(cfg);
 
   const patch = (p: Partial<AiConfig>) => setCfg({ ...cfg, ...p });
 
   const save = async () => {
     setSaving(true);
     try {
+      const model = grokModelOf(cfg);
+      const base = grokBaseOf(cfg).trim();
       const body: Record<string, unknown> = {
         ai_enabled: cfg.ai_enabled,
-        ai_provider: cfg.ai_provider,
+        ai_provider: isGrokProviderId(cfg.ai_provider) ? 'grok' : cfg.ai_provider,
         ai_model: cfg.ai_model,
-        cursor_model: cfg.cursor_model,
-        cursor_repo_url: cfg.cursor_repo_url,
+        grok_model: model,
+        cursor_model: model,
+        grok_base_url: base,
+        cursor_base_url: base,
       };
-      if (claudeKey) body.ai_api_key = claudeKey;
-      if (cursorKey) body.cursor_api_key = cursorKey;
+      if (claudeKey.trim()) body.ai_api_key = claudeKey.trim();
+      if (grokKey.trim()) {
+        body.grok_api_key = grokKey.trim();
+        body.cursor_api_key = grokKey.trim();
+      }
       const r = await api.put('/ai/config', body);
       setCfg(r.data);
       setClaudeKey('');
-      setCursorKey('');
+      setGrokKey('');
       flash('AI integration settings saved.');
       onSaved();
     } catch (e: any) {
@@ -123,16 +233,21 @@ function SetupTab({
     }
   };
 
-  const test = async (provider: 'claude' | 'cursor') => {
+  const test = async (provider: 'claude' | 'grok') => {
     setTesting(provider);
     try {
-      const r = await api.post('/ai/test', {
-        provider: provider === 'claude' ? 'anthropic' : 'cursor',
-        api_key: provider === 'claude' ? claudeKey || undefined : cursorKey || undefined,
-      });
+      const payload = provider === 'claude'
+        ? { provider: 'anthropic', api_key: claudeKey.trim() || undefined, model: cfg.ai_model }
+        : {
+            provider: 'grok',
+            api_key: grokKey.trim() || undefined,
+            model: grokModelOf(cfg),
+            base_url: grokBaseOf(cfg).trim() || undefined,
+          };
+      const r = await api.post('/ai/test', payload, { timeout: 60000 });
       flash(r.data.message || 'Connection successful.');
     } catch (e: any) {
-      flash(e?.response?.data?.error || 'Test failed.', true);
+      flash(e?.response?.data?.error || e?.response?.data?.message || 'Test failed.', true);
     } finally {
       setTesting(null);
     }
@@ -163,11 +278,11 @@ function SetupTab({
       <Card title="Claude API (Anthropic)">
         <div className="space-y-4">
           <p className="text-sm text-slate-500">
-            Best for instant RouterOS script generation. Get an API key from{' '}
+            Instant RouterOS script generation through the Anthropic Messages API. Get an API key from{' '}
             <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-0.5">
               Anthropic Console <ExternalLink size={12} />
             </a>
-            {' '}(separate from a claude.ai Pro subscription).
+            {' '}(a claude.ai subscription is not an API key).
           </p>
           <div className="flex items-center gap-2 text-sm">
             <StatusBadge status={cfg.ai_api_key_set ? 'active' : 'offline'} />
@@ -178,24 +293,24 @@ function SetupTab({
             <input
               className="input font-mono text-sm"
               type="password"
+              autoComplete="off"
               placeholder={cfg.ai_api_key_set ? '••••••• (leave blank to keep)' : 'sk-ant-api03-...'}
               value={claudeKey}
               onChange={(e) => setClaudeKey(e.target.value)}
             />
           </label>
-          <label className="block">
-            <span className="text-sm font-semibold text-slate-700 mb-1 block">Default model</span>
-            <select className="input" value={cfg.ai_model} onChange={(e) => patch({ ai_model: e.target.value })}>
-              {cfg.claude_models.map((m) => (
-                <option key={m.id} value={m.id}>{m.label}</option>
-              ))}
-            </select>
-          </label>
+          <ModelPicker
+            label="Model"
+            value={cfg.ai_model}
+            models={cfg.claude_models}
+            placeholder="claude-sonnet-5-5"
+            onChange={(ai_model) => patch({ ai_model })}
+          />
           <div className="flex justify-end gap-2">
             <button
               className="inline-flex items-center gap-1.5 text-sm border border-slate-200 rounded-lg px-3 py-2 hover:bg-slate-50 text-slate-600 disabled:opacity-50"
               onClick={() => test('claude')}
-              disabled={testing === 'claude' || (!claudeKey && !cfg.ai_api_key_set)}
+              disabled={testing === 'claude' || (!claudeKey.trim() && !cfg.ai_api_key_set)}
             >
               {testing === 'claude' ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
               Test connection
@@ -204,58 +319,62 @@ function SetupTab({
         </div>
       </Card>
 
-      <Card title="Cursor API (Cloud Agents)">
+      <Card title="Grok / Cursor (xAI)">
         <div className="space-y-4">
           <p className="text-sm text-slate-500">
-            Launch Cursor Cloud Agents for complex, repo-based MikroTik automation. Create a key at{' '}
-            <a href="https://cursor.com/dashboard?tab=integrations" target="_blank" rel="noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-0.5">
-              Cursor Dashboard → API Keys <ExternalLink size={12} />
-            </a>
-            . Keys start with <code className="text-xs bg-slate-100 px-1 rounded">crsr_</code>.
+            One setup for xAI Grok and for Cursor or any other OpenAI-compatible gateway.
+            The default endpoint is <code className="text-xs bg-slate-100 px-1 rounded">https://api.x.ai/v1</code>.
+            A key previously saved as Cursor is kept and used automatically. Create an xAI key at{' '}
+            <a href="https://console.x.ai/" target="_blank" rel="noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-0.5">
+              console.x.ai <ExternalLink size={12} />
+            </a>.
           </p>
           <div className="flex items-center gap-2 text-sm">
-            <StatusBadge status={cfg.cursor_api_key_set ? 'active' : 'offline'} />
-            <span className="text-slate-500">{cfg.cursor_api_key_set ? 'API key configured' : 'No API key saved'}</span>
+            <StatusBadge status={grokReady ? 'active' : 'offline'} />
+            <span className="text-slate-500">{grokReady ? 'API key configured' : 'No API key saved'}</span>
           </div>
           <label className="block">
             <span className="text-sm font-semibold text-slate-700 mb-1 block">API Key</span>
             <input
               className="input font-mono text-sm"
               type="password"
-              placeholder={cfg.cursor_api_key_set ? '••••••• (leave blank to keep)' : 'crsr_...'}
-              value={cursorKey}
-              onChange={(e) => setCursorKey(e.target.value)}
+              autoComplete="off"
+              placeholder={grokReady ? '••••••• (leave blank to keep)' : 'xai-...'}
+              value={grokKey}
+              onChange={(e) => setGrokKey(e.target.value)}
             />
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <ModelPicker
+              label="Model"
+              value={grokModelOf(cfg)}
+              models={grokModelsOf(cfg)}
+              placeholder="grok-4"
+              onChange={(id) => patch({ grok_model: id, cursor_model: id })}
+            />
             <label className="block">
-              <span className="text-sm font-semibold text-slate-700 mb-1 block">Agent model</span>
-              <select className="input" value={cfg.cursor_model} onChange={(e) => patch({ cursor_model: e.target.value })}>
-                {cfg.cursor_models.map((m) => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </select>
-            </label>
-            <label className="block sm:col-span-1">
-              <span className="text-sm font-semibold text-slate-700 mb-1 block">Git repository URL</span>
+              <span className="text-sm font-semibold text-slate-700 mb-1 block">Base URL</span>
               <input
-                className="input text-sm"
-                placeholder="https://github.com/org/mikrotik-configs"
-                value={cfg.cursor_repo_url || ''}
-                onChange={(e) => patch({ cursor_repo_url: e.target.value })}
+                className="input text-sm font-mono"
+                placeholder={cfg.grok_base_url_default || 'https://api.x.ai/v1'}
+                value={grokBaseOf(cfg)}
+                onChange={(e) => patch({ grok_base_url: e.target.value, cursor_base_url: e.target.value })}
               />
+              <span className="text-xs text-slate-400 mt-1 block">
+                Leave blank for xAI. For a Cursor or other OpenAI-compatible gateway, set its base URL (the /v1 prefix, not /chat/completions).
+              </span>
             </label>
           </div>
           <div className="rounded-lg bg-sky-50 border border-sky-100 px-4 py-3 text-xs text-sky-800">
-            Cursor agents work on a connected Git repo. For one-off RouterOS scripts, use Claude above. Cursor is ideal when scripts live in version control and need PR-based deployment.
+            Grok and Cursor share this key, model, and base URL. Requests use chat completions (<code>Authorization: Bearer</code>) at the base URL above. <code>grok</code> and the older <code>cursor</code> provider name both call this same integration.
           </div>
           <div className="flex justify-end gap-2">
             <button
               className="inline-flex items-center gap-1.5 text-sm border border-slate-200 rounded-lg px-3 py-2 hover:bg-slate-50 text-slate-600 disabled:opacity-50"
-              onClick={() => test('cursor')}
-              disabled={testing === 'cursor' || (!cursorKey && !cfg.cursor_api_key_set)}
+              onClick={() => test('grok')}
+              disabled={testing === 'grok' || (!grokKey.trim() && !grokReady)}
             >
-              {testing === 'cursor' ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
+              {testing === 'grok' ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
               Test connection
             </button>
           </div>
@@ -265,21 +384,24 @@ function SetupTab({
       <Card title="Default provider for generation">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {[
-            ['anthropic', 'Claude (Anthropic)', 'Instant RouterOS scripts via Messages API'],
-            ['cursor', 'Cursor Cloud Agents', 'Repo-based agent tasks with auto-PR'],
-          ].map(([id, title, desc]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => patch({ ai_provider: id })}
-              className={`text-left rounded-lg border p-4 transition-colors ${
-                cfg.ai_provider === id ? 'border-brand-500 bg-brand-50/50 ring-1 ring-brand-200' : 'border-slate-200 hover:border-slate-300'
-              }`}
-            >
-              <div className="font-medium text-slate-800">{title}</div>
-              <div className="text-xs text-slate-500 mt-1">{desc}</div>
-            </button>
-          ))}
+            ['anthropic', 'Claude (Anthropic)', 'Instant RouterOS scripts via the Messages API'],
+            ['grok', 'Grok / Cursor (xAI)', 'Chat completions on api.x.ai or a compatible gateway'],
+          ].map(([id, title, desc]) => {
+            const selected = id === 'grok' ? isGrokProviderId(cfg.ai_provider) : cfg.ai_provider === id || (id === 'anthropic' && cfg.ai_provider === 'claude');
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => patch({ ai_provider: id })}
+                className={`text-left rounded-lg border p-4 transition-colors ${
+                  selected ? 'border-brand-500 bg-brand-50/50 ring-1 ring-brand-200' : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="font-medium text-slate-800">{title}</div>
+                <div className="text-xs text-slate-500 mt-1">{desc}</div>
+              </button>
+            );
+          })}
         </div>
       </Card>
 
@@ -294,7 +416,7 @@ function SetupTab({
 
 function GenerateTab({ cfg, flash }: { cfg: AiConfig; flash: (m: string, isErr?: boolean) => void }) {
   const [prompt, setPrompt] = useState('');
-  const [provider, setProvider] = useState(cfg.ai_provider || 'anthropic');
+  const [provider, setProvider] = useState(canonicalProvider(cfg.ai_provider));
   const [routerId, setRouterId] = useState<number | ''>('');
   const [routers, setRouters] = useState<any[]>([]);
   const [script, setScript] = useState('');
@@ -302,10 +424,10 @@ function GenerateTab({ cfg, flash }: { cfg: AiConfig; flash: (m: string, isErr?:
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    api.get('/routers').then((r) => setRouters(r.data));
+    api.get('/routers').then((r) => setRouters(r.data)).catch(() => setRouters([]));
   }, []);
   useEffect(() => {
-    setProvider(cfg.ai_provider || 'anthropic');
+    setProvider(canonicalProvider(cfg.ai_provider));
   }, [cfg.ai_provider]);
 
   const generate = async () => {
@@ -324,15 +446,11 @@ function GenerateTab({ cfg, flash }: { cfg: AiConfig; flash: (m: string, isErr?:
         prompt,
         provider,
         router_id: routerId || undefined,
-      });
+      }, { timeout: 120000 });
       setScript(r.data.script);
-      if (r.data.agent) {
-        flash(`Cursor agent launched. Track at cursor.com/agents`);
-      } else {
-        flash('Script generated.');
-      }
+      flash(isGrokProviderId(r.data.provider || provider) ? 'Script generated with Grok / Cursor.' : 'Script generated.');
     } catch (e: any) {
-      flash(e?.response?.data?.error || 'Generation failed.', true);
+      flash(e?.response?.data?.error || e?.response?.data?.message || 'Generation failed.', true);
     } finally {
       setBusy(false);
     }
@@ -371,9 +489,9 @@ function GenerateTab({ cfg, flash }: { cfg: AiConfig; flash: (m: string, isErr?:
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block">
                 <span className="text-sm text-slate-600 mb-1 block">Provider</span>
-                <select className="input" value={provider} onChange={(e) => setProvider(e.target.value)}>
+                <select className="input" value={canonicalProvider(provider)} onChange={(e) => setProvider(e.target.value)}>
                   <option value="anthropic">Claude (Anthropic)</option>
-                  <option value="cursor">Cursor Cloud Agent</option>
+                  <option value="grok">Grok / Cursor (xAI)</option>
                 </select>
               </label>
               <label className="block">
@@ -423,8 +541,15 @@ function GenerateTab({ cfg, flash }: { cfg: AiConfig; flash: (m: string, isErr?:
 function HistoryTab({ flash }: { flash: (m: string, isErr?: boolean) => void }) {
   const [rows, setRows] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
+  const [loadError, setLoadError] = useState('');
 
-  const load = () => api.get('/ai/history').then((r) => setRows(r.data));
+  const load = () =>
+    api.get('/ai/history').then((r) => {
+      setRows(r.data);
+      setLoadError('');
+    }).catch((e: any) => {
+      setLoadError(e?.response?.data?.error || 'Could not load history.');
+    });
   useEffect(() => {
     load();
   }, []);
@@ -439,7 +564,9 @@ function HistoryTab({ flash }: { flash: (m: string, isErr?: boolean) => void }) 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
       <Card title="Recent generations">
-        {rows.length === 0 ? (
+        {loadError ? (
+          <div className="text-center text-rose-600 py-8 text-sm">{loadError}</div>
+        ) : rows.length === 0 ? (
           <div className="text-center text-slate-400 py-8 text-sm">No scripts generated yet.</div>
         ) : (
           <div className="divide-y divide-slate-100 -mx-5 -my-5">
@@ -453,7 +580,7 @@ function HistoryTab({ flash }: { flash: (m: string, isErr?: boolean) => void }) 
                 <div className="min-w-0">
                   <div className="text-sm font-medium text-slate-800 truncate">{r.prompt}</div>
                   <div className="text-xs text-slate-400 mt-0.5">
-                    {r.provider} · {r.model} · {new Date(r.created_at).toLocaleString()}
+                    {providerLabel(r.provider)} · {r.model} · {new Date(r.created_at).toLocaleString()}
                     {r.router_name ? ` · ${r.router_name}` : ''}
                   </div>
                 </div>
