@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Share2, Shield, Route, Bot, RefreshCw, Plus, Trash2, Copy, Check, Router as RouterIcon, Radio } from 'lucide-react';
+import { Share2, Shield, Route, FileCode2, RefreshCw, Plus, Trash2, Copy, Check, Router as RouterIcon, Radio } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, StatusBadge, TabBar, DataTable, Toggle } from '../components/ui';
 import { api } from '../api';
@@ -15,7 +15,7 @@ const TABS = [
   { key: 'wan', label: 'WAN & Failover', icon: Share2 },
   { key: 'firewall', label: 'Firewall', icon: Shield },
   { key: 'routes', label: 'Routes & VLANs', icon: Route },
-  { key: 'multiwan', label: 'AI Multi-WAN', icon: Bot },
+  { key: 'multiwan', label: 'Multi-WAN Script', icon: FileCode2 },
 ] as const;
 
 function formatBytes(n: number): string {
@@ -655,7 +655,7 @@ function MultiWan({ routerId }: { routerId: number }) {
       </div>
       {error && <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{error}</div>}
 
-      <Card title="AI Multi-WAN Script Assistant" interactive>
+      <Card title="Multi-WAN Script" interactive>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="space-y-3">
             <label className="block text-sm">
@@ -705,7 +705,7 @@ function MultiWan({ routerId }: { routerId: number }) {
         noPadding
       >
         <div className="px-5 pt-5 pb-4 text-sm text-slate-500 flex items-center gap-2">
-          <Bot size={16} className="text-brand-500" /> Strategy:{' '}
+          <Share2 size={16} className="text-brand-500" /> Strategy:{' '}
           <span className="font-medium text-slate-700">{data.strategy || '—'}</span>
         </div>
         <DataTable

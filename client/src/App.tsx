@@ -1,7 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
-import Layout from './components/Layout';
-import { PageStub } from './components/ui';
 import { permissionForPath } from './navConfig';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
@@ -97,12 +95,6 @@ function RequireAccess({ children }: { children: React.ReactNode }) {
   }
   return <>{children}</>;
 }
-
-const stub = (title: string, description: string) => (
-  <Layout title={title}>
-    <PageStub title={title} description={description} />
-  </Layout>
-);
 
 export default function App() {
   const { user } = useAuth();

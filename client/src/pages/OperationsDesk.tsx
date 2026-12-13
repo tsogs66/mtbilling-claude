@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, SearchInput } from '../components/ui';
+import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import { api, peso } from '../api';
+import { openReceiptForPrint } from '../lib/receiptPrint';
 import { useAuth } from '../context/AuthContext';
 
 const TABS = [
@@ -74,8 +76,8 @@ export default function OperationsDesk() {
 }
 
 function SubscriberTab({ initialId }: { initialId: number }) {
-  const { canAccess } = useAuth();
-  const canTakeMoney = canAccess('sales') || canAccess('invoices') || canAccess('finance');
+  const { canAccess, canWrite } = useAuth();
+  const canTakeMoney = canWrite && (canAccess('sales') || canAccess('invoices') || canAccess('finance'));
   const canPushCpe = canAccess('network') || canAccess('tech-tools');
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<any[]>([]);
@@ -85,6 +87,7 @@ function SubscriberTab({ initialId }: { initialId: number }) {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [receiptPreview, setReceiptPreview] = useState<any | null>(null);
 
   useEffect(() => {
     if (initialId > 0) {
@@ -155,10 +158,30 @@ function SubscriberTab({ initialId }: { initialId: number }) {
           ? `Receipt ${r.data.or_number} recorded — service restored and expiry re-armed.`
           : `Receipt ${r.data.or_number} recorded.`
       );
+      if (r.data.receipt) openReceiptForPrint(r.data.receipt, setReceiptPreview);
       setPay({ amount: '', method: pay.method, extendMonths: '0', note: '' });
       open(hub.user.id);
     } catch (e: unknown) {
       setErr(apiError(e, 'Payment failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reverseLedger = async (t: any) => {
+    const reason = window.prompt(
+      `Reverse this payment of ${peso(t.amount)}? Give a reason. The original row stays and an offsetting reversal is posted.`
+    );
+    if (reason == null || !reason.trim()) return;
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      await api.post(`/sales/transactions/${t.id}/reverse`, { reason: reason.trim() });
+      setMsg('Payment reversed. Invoice balance and any months this payment added were rolled back.');
+      if (hub?.user?.id) open(hub.user.id);
+    } catch (e: unknown) {
+      setErr(apiError(e, 'Reversal failed'));
     } finally {
       setBusy(false);
     }
@@ -274,6 +297,48 @@ function SubscriberTab({ initialId }: { initialId: number }) {
               )}
             </div>
             <div>
+              <div className="text-xs font-semibold text-slate-500 uppercase">Payment history</div>
+              {(hub.sales || []).length === 0 && <p className="text-xs text-slate-400">None yet.</p>}
+              <ul className="text-xs text-slate-700 space-y-0.5">
+                {(hub.sales || []).map((t: any) => {
+                  const src = t.channel === 'official-receipt'
+                    ? 'Official Receipt'
+                    : t.channel === 'pay-link'
+                      ? 'Pay Link'
+                      : t.channel === 'paymongo'
+                        ? 'PayMongo'
+                        : t.channel === 'merchant'
+                          ? 'Merchant'
+                          : t.channel === 'invoice'
+                            ? 'Invoice'
+                            : t.channel === 'counter'
+                              ? 'Counter'
+                              : t.type || 'Payment';
+                  const label = String(t.type) === 'reversal' ? `Reversal · ${src}` : src;
+                  const reversible = canTakeMoney && String(t.type) === 'payment' && !t.reversed_at && Number(t.amount) > 0;
+                  return (
+                    <li key={t.id} className="flex items-center justify-between gap-2">
+                      <span className={t.reversed_at || String(t.type) === 'reversal' ? 'text-slate-400' : ''}>
+                        {label} · {peso(t.amount)}
+                        {t.or_number ? ` · ${t.or_number}` : ''}
+                        {t.reversed_at && String(t.type) === 'payment' ? ' · reversed' : ''}
+                      </span>
+                      {reversible && (
+                        <button
+                          type="button"
+                          className="text-[11px] text-rose-700 underline shrink-0"
+                          disabled={busy}
+                          onClick={() => void reverseLedger(t)}
+                        >
+                          Reverse
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            <div>
               <div className="text-xs font-semibold text-slate-500 uppercase">Receipts</div>
               {(hub.payments || []).length === 0 && <p className="text-xs text-slate-400">None yet.</p>}
               <ul className="text-xs text-slate-700 space-y-0.5">
@@ -304,6 +369,7 @@ function SubscriberTab({ initialId }: { initialId: number }) {
           </>
         )}
       </Card>
+      {receiptPreview && <ReceiptPrintModal receipt={receiptPreview} onClose={() => setReceiptPreview(null)} />}
     </div>
   );
 }

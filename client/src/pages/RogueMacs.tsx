@@ -81,7 +81,7 @@ export default function RogueMacs() {
               e.address || '—',
               e.hostname || '—',
               String(e.last_seen || '').replace('T', ' ').slice(0, 19),
-              <StatusBadge status="Expired" />,
+              <StatusBadge status={e.status || 'open'} />,
               <div className="flex justify-end gap-2">
                 <button className="btn-secondary text-xs !py-1 inline-flex items-center gap-1" onClick={() => trust(e.id)}>
                   <Check size={12} /> Trust

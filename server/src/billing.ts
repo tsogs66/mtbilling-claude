@@ -20,6 +20,42 @@ import { notifyStaff, subscriberLabel } from './staffNotifications.js';
 import { pushPortalActivity } from './portalExtras.js';
 import { getPaymentMerchant, listPaymentMerchants } from './paymentMerchants.js';
 import { createCashierCollectible } from './cashierCollectibles.js';
+import { allocateOfficialReceiptNumber } from './officialReceipt.js';
+
+export const PAYMENT_CHANNEL_LABELS = {
+  counter: 'Counter',
+  'official-receipt': 'Official Receipt',
+  invoice: 'Invoice',
+  'pay-link': 'Pay Link',
+  paymongo: 'PayMongo',
+  merchant: 'Merchant',
+} as const;
+
+export type PaymentChannel = keyof typeof PAYMENT_CHANNEL_LABELS;
+
+export function paymentChannelLabel(channel: string | null | undefined): string {
+  const key = String(channel || '') as PaymentChannel;
+  return PAYMENT_CHANNEL_LABELS[key] || (channel ? String(channel) : 'Counter');
+}
+
+/** Map a free-form source string onto the ledger channel operators reconcile against. */
+export function inferPaymentChannel(source?: string | null, explicit?: string | null): PaymentChannel {
+  const raw = String(explicit || '').toLowerCase().trim();
+  if (raw in PAYMENT_CHANNEL_LABELS) return raw as PaymentChannel;
+  const s = String(source || '').toLowerCase();
+  if (s.startsWith('cashier')) return 'merchant';
+  if (s.includes('paymongo')) return 'paymongo';
+  if (s === 'pay-link' || s === 'paylink' || s === 'payment-link') return 'pay-link';
+  if (s === 'invoice' || s.startsWith('invoice')) return 'invoice';
+  if (s === 'official-receipt' || s === 'or' || s === 'isp') return 'official-receipt';
+  return 'counter';
+}
+
+/** Blank months stay at 1. An explicit 0 is a partial payment / balance credit. */
+function resolvePostedMonths(raw: unknown): number {
+  if (raw === 0 || raw === '0') return 0;
+  return normalizePayMonths(raw);
+}
 
 const SESSION_REFRESH_MS = 2000;
 /** Cap how long any single request will wait on a router call before responding anyway. */
@@ -1021,145 +1057,285 @@ export async function restoreServiceAfterPayment(
   return { sync, sessionRefresh };
 }
 
-export async function recordPppoePayment(
-  userId: number,
-  opts: {
-    months?: number;
-    plan?: string;
-    expiration_profile?: string;
-    payment_date?: string;
-    discount_days?: number;
-    external_ref?: string;
-    source?: string;
-    cashierUserId?: number | null;
-    cashierUsername?: string | null;
-    /**
-     * Cash actually collected (pay-link amount, including a mid-cycle
-     * plan-change proration). When set, this is the receipt total and the
-     * amount applied to open invoices — not the catalog plan price.
-     */
-    amount?: number | null;
-  } = {}
-) {
+type PaymentPostOptions = {
+  months?: number;
+  plan?: string;
+  expiration_profile?: string;
+  payment_date?: string;
+  discount_days?: number;
+  external_ref?: string;
+  source?: string;
+  /** Ledger source: counter, official-receipt, invoice, pay-link, paymongo, merchant. */
+  channel?: string;
+  method?: string | null;
+  note?: string | null;
+  cashierUserId?: number | null;
+  cashierUsername?: string | null;
+  /**
+   * Cash actually collected (pay-link amount, including a mid-cycle
+   * plan-change proration). When set, this is the receipt total and the
+   * amount applied to open invoices — not the catalog plan price.
+   */
+  amount?: number | null;
+  /** Allocate the next BIR official receipt number and mirror isp_payments. */
+  issueOfficialReceipt?: boolean;
+  paymentLinkId?: number | null;
+  /** Settle this invoice before older open invoices. */
+  invoiceId?: number | null;
+  /** Credit already collected. Does not move the due date. */
+  correction?: boolean;
+};
+
+/**
+ * The one ledger write for a subscriber payment: due date, sales row, AR,
+ * and (when this is an official receipt) the BIR number. Router restore
+ * stays with the caller so a slow MikroTik cannot roll the money back.
+ */
+function writePaymentLedger(userId: number, opts: PaymentPostOptions = {}) {
   const user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
   if (!user) throw new Error('User not found');
 
+  const channel = inferPaymentChannel(opts.source, opts.channel);
+  const months = resolvePostedMonths(opts.months);
+  const correction = !!opts.correction;
   const previousStatus = String(user.status || '');
-  const refreshSession = needsSessionRefresh(previousStatus);
-
-  const months = normalizePayMonths(opts.months);
   const previousDue: string = (user.subscription_due || new Date().toISOString().slice(0, 10)).slice(0, 10);
-  const newDue = addMonthsPreserveDay(previousDue, months);
-  const plan = opts.plan || user.profile;
-  const planMeta = getBillingPlan(plan);
-  if (!planMeta) throw new Error(`Billing plan "${plan}" not found`);
-  if (!planMeta.pppProfile) {
-    throw new Error(
-      `Billing plan "${plan}" has no linked MikroTik PPP profile. Edit the plan and select an existing profile.`
-    );
+  const newDue = months > 0 ? addMonthsPreserveDay(previousDue, months) : previousDue;
+  const plan = opts.plan || user.profile || '';
+  const planMeta = plan ? getBillingPlan(plan) : null;
+  const strictPlan = months > 0 && channel !== 'official-receipt' && channel !== 'invoice';
+  if (strictPlan) {
+    if (!planMeta) throw new Error(`Billing plan "${plan}" not found`);
+    if (!planMeta.pppProfile) {
+      throw new Error(
+        `Billing plan "${plan}" has no linked MikroTik PPP profile. Edit the plan and select an existing profile.`
+      );
+    }
   }
-  const unit = subscriptionMonthlyRate({ profile: plan, price: user.price });
-  const subtotal = unit * months;
-  const discountDays = Math.max(0, Math.floor(Number(opts.discount_days) || 0));
-  const discount = Math.round((unit / 30) * discountDays * 100) / 100;
-  const planTotal = Math.max(0, roundMoney(subtotal - discount));
-  const explicit = opts.amount != null ? Number(opts.amount) : NaN;
-  // A pay link already shows the prorated total (for example ₱817). Post that,
-  // not the catalog plan (₱700), or the difference stays on the next cycle.
-  // With no explicit amount, one open invoice above the plan charge is that
-  // same proration and has to be covered in full.
-  const total =
-    Number.isFinite(explicit) && explicit > 0
-      ? roundMoney(explicit)
-      : chargeCoveringOpenBill(userId, planTotal);
-  const adjustment = roundMoney(total - planTotal);
+
+  const unit = planMeta
+    ? subscriptionMonthlyRate({ profile: plan, price: user.price })
+    : Number(user.price) || 0;
+  const discountDays = months > 0 ? Math.max(0, Math.floor(Number(opts.discount_days) || 0)) : 0;
+  const discount = months > 0 ? Math.round((unit / 30) * discountDays * 100) / 100 : 0;
+  const catalogSubtotal = months > 0 ? unit * months : 0;
+  const planTotal = Math.max(0, roundMoney(catalogSubtotal - discount));
+  const explicit = opts.amount != null && opts.amount !== ('' as any) ? Number(opts.amount) : NaN;
+  let total: number;
+  if (correction) {
+    if (!Number.isFinite(explicit) || explicit <= 0) throw new Error('Enter the amount already paid');
+    total = roundMoney(explicit);
+  } else if (Number.isFinite(explicit) && explicit > 0) {
+    // A pay link already shows the prorated total (for example ₱817). Post that,
+    // not the catalog plan (₱700), or the difference stays on the next cycle.
+    total = roundMoney(explicit);
+  } else if (months === 0) {
+    throw new Error('Enter the amount collected');
+  } else {
+    // With no explicit amount, one open invoice above the plan charge is that
+    // same proration and has to be covered in full.
+    total = chargeCoveringOpenBill(userId, planTotal);
+  }
+  if (!(total > 0)) throw new Error('Enter the amount collected');
+
+  const subtotal = correction ? 0 : months === 0 ? total : catalogSubtotal;
+  const adjustment = correction ? total : months === 0 ? 0 : roundMoney(total - planTotal);
   const expirationProfile = opts.expiration_profile || user.expiration_profile || 'non-payments';
   const paymentDate = opts.payment_date
     ? new Date(`${String(opts.payment_date).slice(0, 10)}T00:00:00Z`).toISOString()
     : new Date().toISOString();
+  const issueOr = !!opts.issueOfficialReceipt || channel === 'official-receipt';
+  const method = opts.method ? String(opts.method) : null;
 
-  db.prepare(
-    `UPDATE pppoe_users SET subscription_due = ?, profile = ?, price = ?, expiration_profile = ?,
-       status = 'Active', online = 1, nonpayment_since = NULL, reminder_sent = NULL WHERE id = ?`
-  ).run(newDue, plan, unit, expirationProfile, userId);
+  const posted = db.transaction(() => {
+    const orNumber = issueOr ? allocateOfficialReceiptNumber() : null;
+    if (months > 0) {
+      if (planMeta?.pppProfile) {
+        db.prepare(
+          `UPDATE pppoe_users SET subscription_due = ?, profile = ?, price = ?, expiration_profile = ?,
+             status = 'Active', online = 1, nonpayment_since = NULL, reminder_sent = NULL WHERE id = ?`
+        ).run(newDue, plan, unit, expirationProfile, userId);
+      } else {
+        db.prepare(
+          `UPDATE pppoe_users SET subscription_due = ?, expiration_profile = ?,
+             status = 'Active', online = 1, nonpayment_since = NULL, reminder_sent = NULL WHERE id = ?`
+        ).run(newDue, expirationProfile, userId);
+      }
+    }
 
-  const updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
-  const company = db.prepare('SELECT * FROM company WHERE id = 1').get() as any;
-  const transactionAt = new Date().toISOString();
-  const receipt = {
-    company: company?.name || 'ISP Billing',
-    companyAddress: company?.address || null,
-    companyPhone: company?.phone || null,
-    companyEmail: company?.email || null,
-    account: updated.account_number,
-    customer: updated.customer_name || updated.username,
-    plan,
-    months,
-    paymentDate: paymentDate.slice(0, 10),
-    transactionAt,
-    previousDue,
-    newDue,
-    previousStatus,
-    subtotal,
-    discount,
-    discountDays,
-    adjustment,
-    total,
-  };
+    const updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
+    const company = db.prepare('SELECT * FROM company WHERE id = 1').get() as any;
+    const transactionAt = new Date().toISOString();
+    let invoiceNumber: string | null = null;
+    if (opts.invoiceId) {
+      const inv = db.prepare('SELECT number FROM invoices WHERE id = ?').get(Number(opts.invoiceId)) as
+        | { number?: string }
+        | undefined;
+      invoiceNumber = inv?.number || null;
+    }
+    const receipt = {
+      company: company?.name || 'ISP Billing',
+      companyAddress: company?.address || null,
+      companyPhone: company?.phone || null,
+      companyEmail: company?.email || null,
+      account: updated.account_number,
+      customer: updated.customer_name || updated.username,
+      plan: plan || updated.profile || '',
+      months,
+      paymentDate: paymentDate.slice(0, 10),
+      transactionAt,
+      previousDue,
+      newDue,
+      previousStatus,
+      subtotal,
+      discount,
+      discountDays,
+      adjustment,
+      total,
+      channel,
+      channelLabel: paymentChannelLabel(channel),
+      method,
+      source: opts.source || channel,
+      orNumber,
+      official: !!orNumber,
+      externalRef: opts.external_ref || null,
+      note: opts.note || null,
+      paymentLinkId: opts.paymentLinkId != null ? Number(opts.paymentLinkId) : null,
+      invoiceId: opts.invoiceId != null ? Number(opts.invoiceId) : null,
+      invoiceNumber,
+      partial: months === 0 && !correction,
+      correction: correction ? true : undefined,
+      cashier: opts.cashierUsername || null,
+      transactionId: null as number | null,
+    };
 
-  const txInfo = db.prepare(
-    'INSERT INTO transactions (pppoe_user_id, customer_name, amount, type, created_at, receipt_json, cashier_user_id, cashier_username) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(
-    userId,
-    user.customer_name || user.username,
-    total,
-    'payment',
-    paymentDate,
-    JSON.stringify(receipt),
-    opts.cashierUserId != null ? Number(opts.cashierUserId) : null,
-    opts.cashierUsername ? String(opts.cashierUsername) : null
-  );
-  const transactionId = Number(txInfo.lastInsertRowid);
+    const txInfo = db
+      .prepare(
+        `INSERT INTO transactions (
+           pppoe_user_id, customer_name, amount, type, created_at, receipt_json,
+           cashier_user_id, cashier_username, channel, method, external_ref, or_number,
+           payment_link_id, invoice_id
+         ) VALUES (?, ?, ?, 'payment', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        userId,
+        user.customer_name || user.username,
+        total,
+        paymentDate,
+        JSON.stringify(receipt),
+        opts.cashierUserId != null ? Number(opts.cashierUserId) : null,
+        opts.cashierUsername ? String(opts.cashierUsername) : null,
+        channel,
+        method,
+        opts.external_ref || null,
+        orNumber,
+        opts.paymentLinkId != null ? Number(opts.paymentLinkId) : null,
+        opts.invoiceId != null ? Number(opts.invoiceId) : null
+      );
+    const transactionId = Number(txInfo.lastInsertRowid);
+    receipt.transactionId = transactionId;
+    db.prepare('UPDATE transactions SET receipt_json = ? WHERE id = ?').run(JSON.stringify(receipt), transactionId);
 
-  // Clear AR too, otherwise Invoices keeps the period overdue and the dunning
-  // run keeps texting a subscriber who has already paid.
-  const settled = settleOpenInvoicesForUser(userId, total, {
-    method: opts.source || 'payment',
-    note: `Payment ${transactionId}`,
-    transactionId,
-  });
+    const settled = settleOpenInvoicesForUser(userId, total, {
+      method: method || opts.source || channel,
+      note: orNumber ? `OR ${orNumber}` : opts.note || `Payment ${transactionId}`,
+      transactionId,
+      preferInvoiceId: opts.invoiceId != null ? Number(opts.invoiceId) : null,
+    });
 
-  const cashierNote = opts.cashierUsername ? ` cashier=${opts.cashierUsername}` : '';
-  db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
-    'info',
-    'billing',
-    `Payment for ${user.username}: ${plan} (MT profile ${planMeta.pppProfile}) +${months}mo, due ${previousDue} → ${newDue}, total ${total}${opts.source ? ` (${opts.source})` : ''}${opts.external_ref ? ` ref=${opts.external_ref}` : ''}${cashierNote}`
-  );
+    let ispPaymentId: number | null = null;
+    if (orNumber) {
+      const isp = db
+        .prepare(
+          `INSERT INTO isp_payments
+             (pppoe_user_id, customer_name, amount, method, cashier_username, or_number, note, extend_months, transaction_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          userId,
+          user.customer_name || user.username,
+          total,
+          method || 'cash',
+          opts.cashierUsername || null,
+          orNumber,
+          opts.note || null,
+          months,
+          transactionId
+        );
+      ispPaymentId = Number(isp.lastInsertRowid);
+    }
 
-  const { sync, sessionRefresh } = await restoreServiceAfterPayment(user, updated, {
-    previousStatus,
-    expirationProfile,
-    refreshSession,
-  });
+    const cashierNote = opts.cashierUsername ? ` cashier=${opts.cashierUsername}` : '';
+    const profileNote = planMeta?.pppProfile ? ` (MT profile ${planMeta.pppProfile})` : '';
+    db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+      'info',
+      'billing',
+      `Payment for ${user.username}: ${plan || 'n/a'}${profileNote} +${months}mo, due ${previousDue} → ${newDue}, total ${total} [${paymentChannelLabel(channel)}]${opts.source ? ` (${opts.source})` : ''}${opts.external_ref ? ` ref=${opts.external_ref}` : ''}${orNumber ? ` ${orNumber}` : ''}${cashierNote}`
+    );
+
+    return {
+      transactionId,
+      receipt,
+      settled,
+      updated,
+      ispPaymentId,
+      orNumber,
+      newDue,
+      total,
+      months,
+      plan,
+      previousDue,
+      previousStatus,
+      subtotal,
+      discount,
+      adjustment,
+      channel,
+      expirationProfile,
+    };
+  })();
+
+  return posted;
+}
+
+export async function recordPppoePayment(userId: number, opts: PaymentPostOptions = {}) {
+  const before = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
+  if (!before) throw new Error('User not found');
+  const written = writePaymentLedger(userId, opts);
+
+  let sync: { ok: boolean; error?: string } = { ok: true };
+  let sessionRefresh: { bounced: boolean; waitMs: number; error?: string } | null = null;
+  if (written.months > 0) {
+    const restored = await restoreServiceAfterPayment(before, written.updated, {
+      previousStatus: written.previousStatus,
+      expirationProfile: written.expirationProfile,
+      refreshSession: needsSessionRefresh(written.previousStatus),
+    });
+    sync = restored.sync;
+    sessionRefresh = restored.sessionRefresh;
+  }
 
   return {
     ok: true,
-    months,
-    plan,
-    previousDue,
-    previousStatus,
-    subscriptionDue: newDue,
-    subtotal,
-    discount,
-    adjustment,
-    total,
-    amount: total,
-    transactionId,
-    invoicesSettled: settled,
+    months: written.months,
+    plan: written.plan,
+    previousDue: written.previousDue,
+    previousStatus: written.previousStatus,
+    subscriptionDue: written.newDue,
+    subtotal: written.subtotal,
+    discount: written.discount,
+    adjustment: written.adjustment,
+    total: written.total,
+    amount: written.total,
+    transactionId: written.transactionId,
+    invoicesSettled: written.settled,
     sync,
     sessionRefresh,
-    receipt,
-    user: updated,
+    receipt: written.receipt,
+    user: written.updated,
+    channel: written.channel,
+    channelLabel: paymentChannelLabel(written.channel),
+    orNumber: written.orNumber,
+    ispPaymentId: written.ispPaymentId,
   };
 }
 
@@ -1184,52 +1360,15 @@ export function creditAlreadyPaid(
   }
   const note = String(opts.note || '').trim() || 'Already collected on a previous payment';
   const due = String(user.subscription_due || '').slice(0, 10);
-  const company = db.prepare('SELECT * FROM company WHERE id = 1').get() as any;
-  const transactionAt = new Date().toISOString();
-  const receipt = {
-    company: company?.name || 'ISP Billing',
-    companyAddress: company?.address || null,
-    companyPhone: company?.phone || null,
-    companyEmail: company?.email || null,
-    account: user.account_number,
-    customer: user.customer_name || user.username,
-    plan: user.profile || '',
+  const written = writePaymentLedger(userId, {
     months: 0,
-    paymentDate: transactionAt.slice(0, 10),
-    transactionAt,
-    previousDue: due,
-    newDue: due,
-    subtotal: 0,
-    discount: 0,
-    discountDays: 0,
-    adjustment: amount,
-    total: amount,
+    amount,
+    note,
     correction: true,
-    note,
-  };
-  const txInfo = db
-    .prepare(
-      'INSERT INTO transactions (pppoe_user_id, customer_name, amount, type, created_at, receipt_json) VALUES (?, ?, ?, ?, ?, ?)'
-    )
-    .run(
-      userId,
-      user.customer_name || user.username,
-      amount,
-      'payment',
-      transactionAt,
-      JSON.stringify(receipt)
-    );
-  const transactionId = Number(txInfo.lastInsertRowid);
-  const settled = settleOpenInvoicesForUser(userId, amount, {
+    channel: 'counter',
+    source: 'correction',
     method: 'correction',
-    note,
-    transactionId,
   });
-  db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
-    'info',
-    'billing',
-    `Billing correction for ${user.username}: credited ${amount.toFixed(2)} already paid. ${note}`
-  );
   const after = openInvoiceSummaryForUser(userId);
   return {
     ok: true,
@@ -1237,46 +1376,443 @@ export function creditAlreadyPaid(
     amount,
     balance: after.balance,
     openInvoiceCount: after.count,
-    invoicesSettled: settled,
+    invoicesSettled: written.settled,
     subscriptionDue: due,
-    receipt,
-    transactionId,
+    receipt: written.receipt,
+    transactionId: written.transactionId,
   };
+}
+
+/** Fill a stored or legacy receipt so every channel prints the same shape. */
+function presentReceipt(tx: any, stored: any) {
+  const user = tx?.pppoe_user_id
+    ? (db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(tx.pppoe_user_id) as any)
+    : null;
+  const company = db.prepare('SELECT * FROM company WHERE id = 1').get() as any;
+  const snap = stored && typeof stored === 'object' ? stored : {};
+  const createdAt = String(snap.transactionAt || tx?.created_at || new Date().toISOString());
+  const amount = Number(tx?.amount) || Number(snap.total) || 0;
+  const channel = inferPaymentChannel(snap.source, snap.channel || tx?.channel);
+  const orNumber = snap.orNumber || snap.or || tx?.or_number || null;
+  const months = snap.months != null ? Number(snap.months) : snap.partial ? 0 : String(tx?.type) === 'reversal' ? 0 : 1;
+  const base = {
+    company: snap.company || company?.name || 'ISP Billing',
+    companyAddress: snap.companyAddress ?? company?.address ?? null,
+    companyPhone: snap.companyPhone ?? company?.phone ?? null,
+    companyEmail: snap.companyEmail ?? company?.email ?? null,
+    account: snap.account || user?.account_number || null,
+    customer: snap.customer || tx?.customer_name || user?.customer_name || user?.username || 'Customer',
+    plan: snap.plan || user?.profile || '',
+    months,
+    paymentDate: snap.paymentDate || createdAt.slice(0, 10),
+    transactionAt: snap.transactionAt || createdAt,
+    previousDue: snap.previousDue ?? null,
+    newDue: snap.newDue || user?.subscription_due || '',
+    previousStatus: snap.previousStatus ?? null,
+    subtotal: snap.subtotal != null ? Number(snap.subtotal) : amount,
+    discount: Number(snap.discount) || 0,
+    discountDays: Number(snap.discountDays) || 0,
+    adjustment: Number(snap.adjustment) || 0,
+    total: snap.total != null ? Number(snap.total) : amount,
+    channel,
+    channelLabel: snap.channelLabel || paymentChannelLabel(channel),
+    method: snap.method || tx?.method || null,
+    source: snap.source || tx?.channel || channel,
+    orNumber,
+    official: !!(snap.official || orNumber),
+    externalRef: snap.externalRef || tx?.external_ref || null,
+    note: snap.note || null,
+    transactionId: snap.transactionId || tx?.id || null,
+    paymentLinkId: snap.paymentLinkId || snap.fromPaymentLinkId || tx?.payment_link_id || null,
+    invoiceId: snap.invoiceId || tx?.invoice_id || null,
+    invoiceNumber: snap.invoiceNumber || snap.invoice || null,
+    partial: snap.partial != null ? !!snap.partial : months === 0 && !snap.correction,
+    correction: snap.correction || undefined,
+    reversal: snap.reversal || String(tx?.type) === 'reversal' || undefined,
+    reversedAt: snap.reversedAt || tx?.reversed_at || null,
+    reversedBy: snap.reversedBy || tx?.reversed_by || null,
+    reverseReason: snap.reverseReason || tx?.reverse_reason || null,
+    cashier: snap.cashier || tx?.cashier_username || null,
+  };
+  return { ...snap, ...base };
 }
 
 /** Load a stored receipt snapshot, or rebuild a best-effort receipt for older transactions. */
 export function getTransactionReceipt(txId: number) {
   const tx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txId) as any;
   if (!tx) return null;
+  let stored: any = null;
   if (tx.receipt_json) {
     try {
-      return JSON.parse(tx.receipt_json);
+      stored = JSON.parse(tx.receipt_json);
     } catch {
-      /* fall through */
+      stored = null;
     }
   }
+  return presentReceipt(tx, stored);
+}
+
+function unapplySettledInvoices(opts: { transactionId: number; orNumber?: string | null; pppoeUserId?: number | null }) {
+  const notePay = `Payment ${opts.transactionId}`;
+  const noteOr = opts.orNumber ? `OR ${opts.orNumber}` : null;
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT ip.id, ip.invoice_id, ip.amount
+       FROM invoice_payments ip
+       LEFT JOIN invoices i ON i.id = ip.invoice_id
+       WHERE ip.transaction_id = ?
+          OR ip.note = ?
+          OR (? IS NOT NULL AND i.pppoe_user_id = ? AND ip.note = ?)
+       ORDER BY ip.id DESC`
+    )
+    .all(opts.transactionId, notePay, noteOr, Number(opts.pppoeUserId) || 0, noteOr) as {
+    id: number;
+    invoice_id: number;
+    amount: number;
+  }[];
+  let restored = 0;
+  for (const r of rows) {
+    const back = roundMoney(Number(r.amount) || 0);
+    if (back <= 0) continue;
+    db.prepare('UPDATE invoices SET amount_paid = MAX(0, amount_paid - ?) WHERE id = ?').run(back, r.invoice_id);
+    db.prepare('DELETE FROM invoice_payments WHERE id = ?').run(r.id);
+    refreshInvoiceStatus(r.invoice_id);
+    restored = roundMoney(restored + back);
+  }
+  return restored;
+}
+
+function rollBackPaidMonths(user: any, receipt: any, months: number) {
+  const currentDue = String(user.subscription_due || '').slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  if (months <= 0) {
+    return {
+      restoredDue: currentDue,
+      restoredStatus: String(user.status || 'Active'),
+      dueRolledBack: false,
+      user,
+    };
+  }
+  const previousDue = receipt?.previousDue ? String(receipt.previousDue).slice(0, 10) : null;
+  const expectedNewDue = receipt?.newDue ? String(receipt.newDue).slice(0, 10) : null;
+  let restoredDue: string;
+  if (previousDue && expectedNewDue && currentDue === expectedNewDue) restoredDue = previousDue;
+  else if (previousDue && expectedNewDue && currentDue > expectedNewDue) restoredDue = addMonthsPreserveDay(currentDue, -months);
+  else if (previousDue && currentDue && currentDue === previousDue) restoredDue = previousDue;
+  else if (currentDue) restoredDue = addMonthsPreserveDay(currentDue, -months);
+  else if (previousDue) restoredDue = previousDue;
+  else throw new Error('Could not determine the original due date to reverse');
+
+  const receiptPrevStatus = String(receipt?.previousStatus || '')
+    .toLowerCase()
+    .replace(/\s+/g, '-');
+  let restoredStatus = 'Active';
+  let restoredOnline = 1;
+  let restoredNonpaymentSince: string | null = null;
+  if (restoredDue < today) {
+    if (receiptPrevStatus === 'disabled') {
+      restoredStatus = 'Disabled';
+      restoredOnline = 0;
+    } else if (receiptPrevStatus === 'expired') {
+      restoredStatus = 'Expired';
+      restoredOnline = 0;
+      restoredNonpaymentSince = new Date().toISOString();
+    } else {
+      restoredStatus = 'non-payment';
+      restoredOnline = 1;
+      restoredNonpaymentSince = new Date().toISOString();
+    }
+  }
+  db.prepare(
+    `UPDATE pppoe_users SET subscription_due = ?, status = ?, online = ?, nonpayment_since = ?, reminder_sent = NULL WHERE id = ?`
+  ).run(restoredDue, restoredStatus, restoredOnline, restoredNonpaymentSince, user.id);
+  const updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(user.id) as any;
+  return { restoredDue, restoredStatus, dueRolledBack: restoredDue !== currentDue, user: updated };
+}
+
+/**
+ * Mark a posted payment reversed and write an offsetting ledger row.
+ * The original amount stays so the sales history is still auditable;
+ * invoice balances and any months the payment bought are given back.
+ */
+export function reversePostedPaymentBooks(
+  transactionId: number,
+  opts: { reason: string; reversedBy?: string | null; cashierUserId?: number | null }
+) {
+  const reason = String(opts.reason || '').trim();
+  if (!reason) throw new Error('A reason is required to reverse a payment');
+  const tx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(transactionId) as any;
+  if (!tx) throw new Error('Transaction not found');
+  if (tx.reversed_at) throw new Error('This payment was already reversed');
+  if (String(tx.type || '') !== 'payment') throw new Error('Only posted payments can be reversed');
+  if (!(Number(tx.amount) > 0)) throw new Error('This payment has no amount to reverse');
+
+  let receipt: any = {};
+  try {
+    receipt = tx.receipt_json ? JSON.parse(String(tx.receipt_json)) : {};
+  } catch {
+    receipt = {};
+  }
+  const months = Math.max(0, Math.floor(Number(receipt.months) || 0));
+  const orNumber = receipt.orNumber || receipt.or || tx.or_number || null;
+  const channel = inferPaymentChannel(receipt.source, receipt.channel || tx.channel);
   const user = tx.pppoe_user_id
     ? (db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(tx.pppoe_user_id) as any)
     : null;
+
+  const out = db.transaction(() => {
+    const rolled = user ? rollBackPaidMonths(user, receipt, months) : {
+      restoredDue: null as string | null,
+      restoredStatus: null as string | null,
+      dueRolledBack: false,
+      user: null,
+    };
+    const unapplied = unapplySettledInvoices({
+      transactionId,
+      orNumber,
+      pppoeUserId: tx.pppoe_user_id,
+    });
+    const now = new Date().toISOString();
+    const patched = {
+      ...(receipt && typeof receipt === 'object' ? receipt : {}),
+      reversedAt: now,
+      reversedBy: opts.reversedBy || null,
+      reverseReason: reason,
+    };
+    db.prepare(
+      `UPDATE transactions SET reversed_at = ?, reversed_by = ?, reverse_reason = ?, receipt_json = ? WHERE id = ?`
+    ).run(now, opts.reversedBy || null, reason, JSON.stringify(patched), transactionId);
+
+    const reversalReceipt = presentReceipt(
+      {
+        ...tx,
+        amount: -Math.abs(Number(tx.amount) || 0),
+        type: 'reversal',
+        created_at: now,
+        channel,
+      },
+      {
+        ...patched,
+        reversal: true,
+        reversesTransactionId: transactionId,
+        total: -Math.abs(Number(tx.amount) || 0),
+        subtotal: 0,
+        discount: 0,
+        adjustment: 0,
+        note: reason,
+        transactionAt: now,
+        previousDue: rolled.user ? String(user?.subscription_due || '').slice(0, 10) : patched.previousDue,
+        newDue: rolled.restoredDue,
+        months,
+        orNumber,
+        channel,
+        channelLabel: paymentChannelLabel(channel),
+        official: !!orNumber,
+      }
+    );
+    const rev = db
+      .prepare(
+        `INSERT INTO transactions (
+           pppoe_user_id, customer_name, amount, type, created_at, receipt_json,
+           cashier_user_id, cashier_username, channel, method, external_ref, or_number,
+           payment_link_id, invoice_id, reverses_transaction_id
+         ) VALUES (?, ?, ?, 'reversal', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        tx.pppoe_user_id,
+        tx.customer_name,
+        -Math.abs(Number(tx.amount) || 0),
+        now,
+        JSON.stringify(reversalReceipt),
+        opts.cashierUserId != null ? Number(opts.cashierUserId) : tx.cashier_user_id,
+        opts.reversedBy || tx.cashier_username || null,
+        channel,
+        tx.method || receipt.method || null,
+        tx.external_ref || null,
+        orNumber,
+        tx.payment_link_id || receipt.paymentLinkId || null,
+        tx.invoice_id || receipt.invoiceId || null,
+        transactionId
+      );
+    const reversalTransactionId = Number(rev.lastInsertRowid);
+    reversalReceipt.transactionId = reversalTransactionId;
+    db.prepare('UPDATE transactions SET receipt_json = ? WHERE id = ?').run(
+      JSON.stringify(reversalReceipt),
+      reversalTransactionId
+    );
+
+    const linkId = Number(tx.payment_link_id || receipt.paymentLinkId || receipt.fromPaymentLinkId) || 0;
+    if (linkId) {
+      db.prepare(
+        `UPDATE payment_links SET status = 'reversed', reviewed_at = datetime('now'), review_note = ?
+         WHERE id = ? AND status = 'paid'`
+      ).run(reason, linkId);
+    }
+    try {
+      db.prepare(
+        `UPDATE isp_payments SET reversed_at = datetime('now'), reverse_reason = ?
+         WHERE reversed_at IS NULL AND (transaction_id = ? OR (? IS NOT NULL AND or_number = ?))`
+      ).run(reason, transactionId, orNumber, orNumber);
+    } catch {
+      /* Operations desk creates isp_payments; a ledger-only database has no OR rows. */
+    }
+
+    db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
+      'warning',
+      'billing',
+      `Reversed ${paymentChannelLabel(channel)} payment #${transactionId} for ${tx.customer_name || tx.pppoe_user_id} (${reason})${months > 0 ? `; rolled back ${months} month(s) to ${rolled.restoredDue}` : ''}`
+    );
+
+    return {
+      ok: true,
+      transactionId,
+      reversalTransactionId,
+      amount: Number(tx.amount) || 0,
+      months,
+      channel,
+      channelLabel: paymentChannelLabel(channel),
+      orNumber,
+      subscriptionDue: rolled.restoredDue,
+      status: rolled.restoredStatus,
+      dueRolledBack: rolled.dueRolledBack,
+      user: rolled.user,
+      receipt: reversalReceipt,
+      invoicesUnapplied: unapplied,
+    };
+  })();
+  return out;
+}
+
+/** Reverse a ledger payment and, when months were added, push the restored subscriber to the router. */
+export async function reversePostedPayment(
+  transactionId: number,
+  opts: { reason: string; reversedBy?: string | null; cashierUserId?: number | null }
+) {
+  const books = reversePostedPaymentBooks(transactionId, opts);
+  const routerSync =
+    books.dueRolledBack && books.user ? await pushReversedSubscriber(books.user) : { ok: true as boolean, error: undefined as string | undefined };
+  return { ...books, routerSync };
+}
+
+/** Best-effort router update after a reversal. Safe to fire without awaiting. */
+export async function pushReversedSubscriber(user: any): Promise<{ ok: boolean; error?: string }> {
+  if (!user) return { ok: true };
+  scheduleRouterExpiry(user, user.expiration_profile).catch(() => undefined);
+  const routerSync = await withTimeout(syncReversedSubscriberToRouter(user), ROUTER_CALL_BUDGET_MS, {
+    ok: false,
+    error: 'Router is slow — continuing in the background',
+  });
+  if (!routerSync.ok) {
+    try {
+      enqueueRouterSync(user.router_id, user.id, routerSync.error || 'Payment reversal sync failed');
+    } catch {
+      /* ignore */
+    }
+  }
+  return routerSync;
+}
+
+/** Invoice Record Pay — same poster as the counter, with this invoice settled first. */
+export async function recordInvoicePayment(
+  invoiceId: number,
+  opts: { amount?: number | null; method?: string | null; note?: string | null; months?: number | null; extendMonths?: number | null } = {}
+) {
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as any;
+  if (!inv) throw new Error('Invoice not found');
+  if (inv.status === 'void') throw new Error('Invoice is void');
+  const balance = Math.max(0, roundMoney((Number(inv.amount) || 0) - (Number(inv.amount_paid) || 0)));
+  const raw = opts.amount;
+  const amount = raw == null || raw === ('' as any) ? balance : Number(raw);
+  if (!(amount > 0)) throw new Error('Invalid amount');
+  const monthsRaw = opts.extendMonths != null && opts.extendMonths !== ('' as any) ? opts.extendMonths : opts.months;
+  const months = monthsRaw == null || monthsRaw === ('' as any) ? 0 : Number(monthsRaw);
+
+  if (inv.pppoe_user_id) {
+    const payment = await recordPppoePayment(Number(inv.pppoe_user_id), {
+      months,
+      amount,
+      channel: 'invoice',
+      method: opts.method || 'cash',
+      note: opts.note || `Invoice ${inv.number}`,
+      invoiceId,
+      source: 'invoice',
+      external_ref: inv.number,
+    });
+    return {
+      ...payment,
+      invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId),
+    };
+  }
+
   const company = db.prepare('SELECT * FROM company WHERE id = 1').get() as any;
-  const createdAt = String(tx.created_at || new Date().toISOString());
-  const amount = Number(tx.amount) || 0;
+  const now = new Date().toISOString();
+  const posted = db.transaction(() => {
+    const pay = Math.min(amount, balance > 0 ? balance : amount);
+    const receipt = presentReceipt(
+      { amount, type: 'payment', created_at: now, customer_name: inv.customer_name, channel: 'invoice' },
+      {
+        company: company?.name || 'ISP Billing',
+        companyAddress: company?.address || null,
+        companyPhone: company?.phone || null,
+        companyEmail: company?.email || null,
+        account: inv.account_number,
+        customer: inv.customer_name || 'Customer',
+        plan: '',
+        months: 0,
+        paymentDate: now.slice(0, 10),
+        transactionAt: now,
+        subtotal: amount,
+        discount: 0,
+        discountDays: 0,
+        adjustment: 0,
+        total: amount,
+        channel: 'invoice',
+        channelLabel: paymentChannelLabel('invoice'),
+        method: opts.method || 'cash',
+        source: 'invoice',
+        invoiceId,
+        invoiceNumber: inv.number,
+        partial: true,
+        note: opts.note || `Invoice ${inv.number}`,
+        official: false,
+      }
+    );
+    const txInfo = db
+      .prepare(
+        `INSERT INTO transactions (
+           pppoe_user_id, customer_name, amount, type, created_at, receipt_json, channel, method, external_ref, invoice_id
+         ) VALUES (NULL, ?, ?, 'payment', ?, ?, 'invoice', ?, ?, ?)`
+      )
+      .run(
+        inv.customer_name,
+        amount,
+        now,
+        JSON.stringify(receipt),
+        opts.method || 'cash',
+        inv.number,
+        invoiceId
+      );
+    const transactionId = Number(txInfo.lastInsertRowid);
+    receipt.transactionId = transactionId;
+    db.prepare('UPDATE transactions SET receipt_json = ? WHERE id = ?').run(JSON.stringify(receipt), transactionId);
+    if (pay > 0) {
+      db.prepare(
+        `INSERT INTO invoice_payments (invoice_id, amount, method, transaction_id, note) VALUES (?, ?, ?, ?, ?)`
+      ).run(invoiceId, pay, opts.method || 'cash', transactionId, opts.note || `Payment ${transactionId}`);
+      db.prepare('UPDATE invoices SET amount_paid = amount_paid + ? WHERE id = ?').run(pay, invoiceId);
+      refreshInvoiceStatus(invoiceId);
+    }
+    return { transactionId, receipt, total: amount, amount };
+  })();
   return {
-    company: company?.name || 'ISP Billing',
-    companyAddress: company?.address || null,
-    companyPhone: company?.phone || null,
-    companyEmail: company?.email || null,
-    account: user?.account_number || null,
-    customer: tx.customer_name || user?.customer_name || user?.username || 'Customer',
-    plan: user?.profile || '',
-    months: 1,
-    paymentDate: createdAt.slice(0, 10),
-    transactionAt: createdAt,
-    newDue: user?.subscription_due || '',
-    subtotal: amount,
-    discount: 0,
-    discountDays: 0,
-    total: amount,
+    ok: true,
+    ...posted,
+    months: 0,
+    channel: 'invoice',
+    channelLabel: paymentChannelLabel('invoice'),
+    sync: { ok: true },
+    sessionRefresh: null,
+    invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId),
   };
 }
 
@@ -1368,7 +1904,13 @@ export function refreshInvoiceStatus(id: number) {
 export function settleOpenInvoicesForUser(
   pppoeUserId: number | null | undefined,
   amount: number,
-  opts: { method?: string | null; note?: string | null; transactionId?: number | null } = {}
+  opts: {
+    method?: string | null;
+    note?: string | null;
+    transactionId?: number | null;
+    /** Pay this invoice before older ones (invoice Record Pay). */
+    preferInvoiceId?: number | null;
+  } = {}
 ): { applied: number; invoices: number } {
   const userId = Number(pppoeUserId) || 0;
   let left = Math.round((Number(amount) || 0) * 100) / 100;
@@ -1381,6 +1923,10 @@ export function settleOpenInvoicesForUser(
        ORDER BY COALESCE(due_date, period_start, created_at), id`
     )
     .all(userId) as { id: number; amount: number; amount_paid: number }[];
+  if (opts.preferInvoiceId) {
+    const prefer = Number(opts.preferInvoiceId);
+    open.sort((a, b) => (a.id === prefer ? -1 : b.id === prefer ? 1 : 0));
+  }
   if (!open.length) return { applied: 0, invoices: 0 };
 
   let applied = 0;
@@ -1695,10 +2241,14 @@ export function submitPaymentProof(
   };
 }
 
-export async function markPaymentLinkPaid(token: string, externalRef?: string) {
+export async function markPaymentLinkPaid(
+  token: string,
+  externalRef?: string,
+  opts?: { channel?: PaymentChannel | string }
+) {
   const link = db.prepare('SELECT * FROM payment_links WHERE token = ?').get(token) as any;
   if (!link) throw new Error('Payment link not found');
-  if (link.status === 'paid') {
+  if (link.status === 'paid' || link.status === 'reversed') {
     return { ok: true, alreadyPaid: true, link };
   }
   // Allow approving submitted/rejected proofs even if the original link expiry passed
@@ -1707,12 +2257,23 @@ export async function markPaymentLinkPaid(token: string, externalRef?: string) {
       throw new Error('Payment link expired');
     }
   }
+  const linkChannel = String(link.pay_channel || '').toLowerCase();
+  const channel: PaymentChannel = opts?.channel
+    ? inferPaymentChannel(undefined, opts.channel)
+    : linkChannel === 'paymongo' || linkChannel === 'qrph'
+      ? 'paymongo'
+      : 'pay-link';
   const collected = Number(link.amount);
   const result = await recordPppoePayment(link.pppoe_user_id, {
     months: link.months || 1,
     amount: Number.isFinite(collected) && collected > 0 ? collected : undefined,
-    source: 'pay-link',
+    channel,
+    source: channel,
+    method: link.pay_channel || channel,
     external_ref: externalRef || link.external_ref || undefined,
+    paymentLinkId: Number(link.id),
+    cashierUserId: link.cashier_user_id != null ? Number(link.cashier_user_id) : null,
+    cashierUsername: link.cashier_username || null,
   });
   db.prepare(
     `UPDATE payment_links SET status = 'paid', paid_at = datetime('now'),
@@ -2048,8 +2609,11 @@ export async function cashierCollectPayment(opts: {
   const payment = await recordPppoePayment(opts.pppoeUserId, {
     months: link.months || 1,
     amount,
+    channel: 'merchant',
+    method: channel,
     source: `cashier:${opts.cashier.username}`,
     external_ref: reference,
+    paymentLinkId: link.id,
     cashierUserId: opts.cashier.id,
     cashierUsername: opts.cashier.username,
   });
@@ -2254,7 +2818,7 @@ function findCashierPaymentTransaction(link: any): { id: number; receipt: any } 
 
   const rows = db
     .prepare(
-      `SELECT id, receipt_json, amount, created_at, type FROM transactions
+      `SELECT id, receipt_json, amount, created_at, type, reversed_at FROM transactions
        WHERE pppoe_user_id = ?
          AND type IN ('payment', 'payment_cancelled')
          AND (? IS NULL OR cashier_user_id = ? OR cashier_user_id IS NULL)
@@ -2271,8 +2835,9 @@ function findCashierPaymentTransaction(link: any): { id: number; receipt: any } 
     } catch {
       receipt = null;
     }
+    if (row.reversed_at) continue;
     if (receipt?.reassignedToUserId) continue;
-    if (receipt?.cancelledAt && String(row.type) === 'payment_cancelled') continue;
+    if (receipt?.cancelledAt || receipt?.reversedAt) continue;
     if (receipt?.fromPaymentLinkId != null && Number(receipt.fromPaymentLinkId) === linkId) {
       return { id: Number(row.id), receipt: receipt || getTransactionReceipt(Number(row.id)) };
     }
@@ -2439,8 +3004,11 @@ export async function reassignCashierPayment(opts: {
   const payment = await recordPppoePayment(newUserId, {
     months,
     amount: Number.isFinite(reassignedAmount) && reassignedAmount > 0 ? reassignedAmount : undefined,
+    channel: 'merchant',
+    method: link.pay_channel || 'cash',
     source: `cashier-reassign:${opts.cashier.username}:link:${link.id}`,
     external_ref: link.external_ref || undefined,
+    paymentLinkId: link.id,
     cashierUserId: opts.cashier.id,
     cashierUsername: opts.cashier.username,
   });
@@ -2531,110 +3099,107 @@ export async function cancelCashierCashPayment(opts: {
 
   const found = findCashierPaymentTransaction(link);
   const receipt = found?.receipt || {};
-  if (receipt?.cancelledAt) {
+  if (receipt?.cancelledAt || receipt?.reversedAt) {
     throw new Error('This payment was already cancelled');
   }
   if (found?.id) {
-    const txRow = db.prepare('SELECT type FROM transactions WHERE id = ?').get(found.id) as { type?: string } | undefined;
-    if (String(txRow?.type || '') === 'payment_cancelled') {
+    const txRow = db.prepare('SELECT type, reversed_at AS reversedAt FROM transactions WHERE id = ?').get(found.id) as
+      | { type?: string; reversedAt?: string | null }
+      | undefined;
+    if (txRow?.reversedAt || String(txRow?.type || '') === 'payment_cancelled') {
       throw new Error('This payment was already cancelled');
     }
   }
 
-  const months = Math.max(1, Math.floor(Number(receipt.months) || Number(link.months) || 1));
-  const previousDue = receipt.previousDue ? String(receipt.previousDue).slice(0, 10) : null;
-  const expectedNewDue = receipt.newDue ? String(receipt.newDue).slice(0, 10) : null;
-  const currentDue = String(user.subscription_due || '').slice(0, 10);
-  const today = new Date().toISOString().slice(0, 10);
-  const amount = Number(link.amount) || Number(receipt.originalAmount) || Number(receipt.total) || 0;
-
-  let restoredDue: string;
-  if (previousDue && expectedNewDue && currentDue === expectedNewDue) {
-    restoredDue = previousDue;
-  } else if (previousDue && expectedNewDue && currentDue > expectedNewDue) {
-    restoredDue = addMonthsPreserveDay(currentDue, -months);
-  } else if (previousDue && currentDue && currentDue === previousDue) {
-    // Due already matches pre-payment — still cancel the payment records (no further peel).
-    restoredDue = previousDue;
-  } else if (currentDue) {
-    restoredDue = addMonthsPreserveDay(currentDue, -months);
-  } else if (previousDue) {
-    restoredDue = previousDue;
-  } else {
-    throw new Error('Could not determine the original due date to reverse');
-  }
-
-  const reason = opts.reason ? String(opts.reason).trim().slice(0, 240) : null;
-
-  // Restore panel subscriber fields (due + status), not just the due date.
-  const receiptPrevStatus = String(receipt.previousStatus || '')
-    .toLowerCase()
-    .replace(/\s+/g, '-');
-  let restoredStatus = 'Active';
-  let restoredOnline = 1;
-  let restoredNonpaymentSince: string | null = null;
-  if (restoredDue < today) {
-    if (receiptPrevStatus === 'disabled') {
-      restoredStatus = 'Disabled';
-      restoredOnline = 0;
-    } else if (receiptPrevStatus === 'expired') {
-      restoredStatus = 'Expired';
-      restoredOnline = 0;
-      restoredNonpaymentSince = new Date().toISOString();
-    } else {
-      restoredStatus = 'non-payment';
-      restoredOnline = 1;
-      restoredNonpaymentSince = new Date().toISOString();
+  if (!found?.id) {
+    const prior = db
+      .prepare(
+        `SELECT id, reversed_at AS reversedAt, type FROM transactions
+         WHERE payment_link_id = ? AND type = 'payment'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(Number(link.id)) as { reversedAt?: string | null; type?: string } | undefined;
+    if (prior?.reversedAt || String(prior?.type || '') === 'payment_cancelled') {
+      throw new Error('This payment was already cancelled');
     }
   }
 
-  db.prepare(
-    `UPDATE pppoe_users SET
-       subscription_due = ?,
-       status = ?,
-       online = ?,
-       nonpayment_since = ?,
-       reminder_sent = NULL
-     WHERE id = ?`
-  ).run(restoredDue, restoredStatus, restoredOnline, restoredNonpaymentSince, userId);
-  const updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
+  const reason = opts.reason ? String(opts.reason).trim().slice(0, 240) : null;
+  const currentDue = String(user.subscription_due || '').slice(0, 10);
+  let restoredDue = currentDue;
+  let restoredStatus = String(user.status || 'Active');
+  let updated = user;
+  let amount = Number(link.amount) || Number(receipt.originalAmount) || Number(receipt.total) || 0;
+  let months = Math.max(0, Math.floor(Number(receipt.months) || Number(link.months) || 1));
 
-  const cancelReceipt = {
-    ...(typeof receipt === 'object' && receipt ? receipt : {}),
-    type: 'payment_cancelled',
-    months,
-    previousDue: currentDue,
-    newDue: restoredDue,
-    restoredStatus,
-    originalAmount: amount,
-    amount: 0,
-    fromPaymentLinkId: Number(link.id),
-    cancelledAt: new Date().toISOString(),
-    cancelledBy: opts.cashier.username,
-    cancelReason: reason,
-  };
-
-  // Mark the original payment transaction as cancelled (keep the row; zero the amount).
   if (found?.id) {
-    db.prepare(
-      `UPDATE transactions SET
-         type = 'payment_cancelled',
-         amount = 0,
-         receipt_json = ?,
-         cashier_user_id = COALESCE(cashier_user_id, ?),
-         cashier_username = COALESCE(cashier_username, ?)
-       WHERE id = ?`
-    ).run(JSON.stringify(cancelReceipt), opts.cashier.id, opts.cashier.username, found.id);
+    const books = reversePostedPaymentBooks(found.id, {
+      reason: reason || `Cancelled by merchant ${opts.cashier.username}`,
+      reversedBy: opts.cashier.username,
+      cashierUserId: opts.cashier.id,
+    });
+    restoredDue = String(books.subscriptionDue || currentDue);
+    restoredStatus = String(books.status || restoredStatus);
+    updated = books.user || user;
+    amount = Number(books.amount) || amount;
+    months = Number(books.months) || months;
   } else {
+    const previousDue = receipt.previousDue ? String(receipt.previousDue).slice(0, 10) : null;
+    const expectedNewDue = receipt.newDue ? String(receipt.newDue).slice(0, 10) : null;
+    const today = new Date().toISOString().slice(0, 10);
+    if (previousDue && expectedNewDue && currentDue === expectedNewDue) restoredDue = previousDue;
+    else if (previousDue && expectedNewDue && currentDue > expectedNewDue) restoredDue = addMonthsPreserveDay(currentDue, -months);
+    else if (previousDue && currentDue && currentDue === previousDue) restoredDue = previousDue;
+    else if (currentDue) restoredDue = addMonthsPreserveDay(currentDue, -months);
+    else if (previousDue) restoredDue = previousDue;
+    else throw new Error('Could not determine the original due date to reverse');
+
+    const receiptPrevStatus = String(receipt.previousStatus || '')
+      .toLowerCase()
+      .replace(/\s+/g, '-');
+    let restoredOnline = 1;
+    let restoredNonpaymentSince: string | null = null;
+    if (restoredDue < today) {
+      if (receiptPrevStatus === 'disabled') {
+        restoredStatus = 'Disabled';
+        restoredOnline = 0;
+      } else if (receiptPrevStatus === 'expired') {
+        restoredStatus = 'Expired';
+        restoredOnline = 0;
+        restoredNonpaymentSince = new Date().toISOString();
+      } else {
+        restoredStatus = 'non-payment';
+        restoredOnline = 1;
+        restoredNonpaymentSince = new Date().toISOString();
+      }
+    }
+    db.prepare(
+      `UPDATE pppoe_users SET subscription_due = ?, status = ?, online = ?, nonpayment_since = ?, reminder_sent = NULL WHERE id = ?`
+    ).run(restoredDue, restoredStatus, restoredOnline, restoredNonpaymentSince, userId);
+    updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
+    const cancelReceipt = {
+      ...(typeof receipt === 'object' && receipt ? receipt : {}),
+      type: 'payment_cancelled',
+      months,
+      previousDue: currentDue,
+      newDue: restoredDue,
+      restoredStatus,
+      originalAmount: amount,
+      fromPaymentLinkId: Number(link.id),
+      cancelledAt: new Date().toISOString(),
+      cancelledBy: opts.cashier.username,
+      cancelReason: reason,
+      channel: 'merchant',
+      channelLabel: paymentChannelLabel('merchant'),
+    };
     db.prepare(
       `INSERT INTO transactions
-         (pppoe_user_id, customer_name, amount, type, created_at, receipt_json, cashier_user_id, cashier_username)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         (pppoe_user_id, customer_name, amount, type, created_at, receipt_json, cashier_user_id, cashier_username, channel)
+       VALUES (?, ?, ?, 'reversal', ?, ?, ?, ?, 'merchant')`
     ).run(
       userId,
       user.customer_name || user.username,
-      0,
-      'payment_cancelled',
+      -Math.abs(amount),
       new Date().toISOString(),
       JSON.stringify(cancelReceipt),
       opts.cashier.id,

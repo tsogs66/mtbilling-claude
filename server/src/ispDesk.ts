@@ -12,10 +12,10 @@ import {
 } from './notify.js';
 import { rebootAcsDevice, refreshAcsDevice, setAcsWifiCredentials } from './genieacs.js';
 import {
-  enqueueRouterSync,
+  pushReversedSubscriber,
+  recordPppoePayment,
   refreshInvoiceStatus,
-  restoreServiceAfterPayment,
-  settleOpenInvoicesForUser,
+  reversePostedPaymentBooks,
 } from './billing.js';
 
 function columnExists(table: string, col: string): boolean {
@@ -50,6 +50,7 @@ export function initIspDesk() {
       extend_months INTEGER DEFAULT 0,
       reversed_at TEXT,
       reverse_reason TEXT,
+      transaction_id INTEGER,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -118,6 +119,9 @@ export function initIspDesk() {
   if (!columnExists('pppoe_users', 'onu_serial')) {
     db.exec('ALTER TABLE pppoe_users ADD COLUMN onu_serial TEXT');
   }
+  if (!columnExists('isp_payments', 'transaction_id')) {
+    db.exec('ALTER TABLE isp_payments ADD COLUMN transaction_id INTEGER');
+  }
 
   // Copy any saved dunning columns into the unified policy once. BIR / RADIUS
   // stay on this table. Safe to call on every boot; the marker makes it a no-op
@@ -164,14 +168,6 @@ export function getIspSettings() {
   } catch {
     return row;
   }
-}
-
-function nextOfficialReceipt(): string {
-  const s = getIspSettings();
-  const n = Number(s.bir_or_next) || 1;
-  const prefix = String(s.bir_or_prefix || 'OR').replace(/[^A-Za-z0-9-]/g, '') || 'OR';
-  db.prepare('UPDATE isp_settings SET bir_or_next = ? WHERE id = 1').run(n + 1);
-  return `${prefix}-${String(n).padStart(6, '0')}`;
 }
 
 function addMonths(iso: string, months: number): string {
@@ -276,7 +272,8 @@ export function subscriberHub(id: number) {
     .all(id);
   const sales = db
     .prepare(
-      `SELECT id, amount, type, created_at FROM transactions WHERE pppoe_user_id = ? ORDER BY id DESC LIMIT 8`
+      `SELECT id, amount, type, channel, method, or_number, reversed_at, created_at
+       FROM transactions WHERE pppoe_user_id = ? ORDER BY id DESC LIMIT 12`
     )
     .all(id);
   const jobs = db
@@ -317,87 +314,25 @@ export async function recordIspPayment(body: {
   note?: string;
   extendMonths?: number;
 }) {
-  const user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(body.pppoeUserId) as
-    | Record<string, any>
-    | undefined;
+  initIspDesk();
+  const user = db.prepare('SELECT id FROM pppoe_users WHERE id = ?').get(body.pppoeUserId) as { id: number } | undefined;
   if (!user) throw new Error('subscriber-not-found');
   const amount = Number(body.amount);
   if (!(amount > 0)) throw new Error('amount-required');
   const months = Math.max(0, Math.min(24, Number(body.extendMonths) || 0));
-  const method = body.method || 'cash';
-  const previousStatus = String(user.status || '');
-
-  // Allocate the OR number and write both ledger rows atomically, so a failure
-  // halfway through can never burn a BIR receipt number on a payment that
-  // was not recorded.
-  const write = db.transaction(() => {
-    const orNumber = nextOfficialReceipt();
-    const info = db
-      .prepare(
-        `INSERT INTO isp_payments
-         (pppoe_user_id, customer_name, amount, method, cashier_username, or_number, note, extend_months)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        user.id,
-        user.customer_name || user.username,
-        amount,
-        method,
-        body.cashier || null,
-        orNumber,
-        body.note || null,
-        months
-      );
-    const tx = db
-      .prepare(
-        `INSERT INTO transactions (pppoe_user_id, customer_name, amount, type, receipt_json)
-         VALUES (?, ?, ?, 'payment', ?)`
-      )
-      .run(
-        user.id,
-        user.customer_name || user.username,
-        amount,
-        JSON.stringify({ or: orNumber, method, cashier: body.cashier || null, partial: months === 0 })
-      );
-    return { paymentId: Number(info.lastInsertRowid), orNumber, transactionId: Number(tx.lastInsertRowid) };
+  const posted = await recordPppoePayment(user.id, {
+    months,
+    amount,
+    channel: 'official-receipt',
+    method: body.method || 'cash',
+    source: 'official-receipt',
+    cashierUsername: body.cashier || null,
+    note: body.note || null,
+    issueOfficialReceipt: true,
   });
-  const { paymentId, orNumber, transactionId } = write();
-
-  // Counter cash clears AR the same way a panel or gateway payment does.
-  settleOpenInvoicesForUser(user.id, amount, {
-    method,
-    note: `OR ${orNumber}`,
-    transactionId,
-  });
-
-  if (months > 0) {
-    const due = addMonths(user.subscription_due, months);
-    const expirationProfile = String(user.expiration_profile || 'non-payments');
-    db.prepare(
-      `UPDATE pppoe_users SET subscription_due = ?, status = 'Active', online = 1,
-         nonpayment_since = NULL, reminder_sent = NULL WHERE id = ?`
-    ).run(due, user.id);
-    const updated = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(user.id) as Record<string, any>;
-
-    // Moving the due date is not the same as restoring service. Without this
-    // the subscriber stays on the non-payment profile behind the captive
-    // portal, and the grace/disable one-shot armed for the OLD due date still
-    // fires — so they pay at the counter and stay cut off.
-    try {
-      await restoreServiceAfterPayment(user, updated, { previousStatus, expirationProfile });
-    } catch (e: unknown) {
-      db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
-        'warning',
-        'billing',
-        `OR ${orNumber}: subscription extended for ${user.username} but the MikroTik restore failed — ${
-          e instanceof Error ? e.message : String(e)
-        }. Queued for retry.`
-      );
-      enqueueRouterSync(user.router_id, Number(user.id), 'Operations desk payment restore failed');
-    }
-  }
-
-  return db.prepare('SELECT * FROM isp_payments WHERE id = ?').get(paymentId);
+  const row = db.prepare('SELECT * FROM isp_payments WHERE transaction_id = ?').get(posted.transactionId) as any;
+  if (!row) throw new Error('payment-failed');
+  return { ...row, receipt: posted.receipt, transactionId: posted.transactionId };
 }
 
 export function reverseIspPayment(id: number, reason: string, cashier: string) {
@@ -409,9 +344,18 @@ export function reverseIspPayment(id: number, reason: string, cashier: string) {
     customer_name: string;
     or_number: string;
     extend_months: number | null;
+    transaction_id?: number | null;
   } | undefined;
   if (!row) throw new Error('not-found');
   if (row.reversed_at) throw new Error('already-reversed');
+  if (row.transaction_id) {
+    const books = reversePostedPaymentBooks(Number(row.transaction_id), {
+      reason: reason || 'reversal',
+      reversedBy: cashier || null,
+    });
+    if (books.dueRolledBack && books.user) void pushReversedSubscriber(books.user);
+    return db.prepare('SELECT * FROM isp_payments WHERE id = ?').get(id);
+  }
   const months = Math.max(0, Number(row.extend_months) || 0);
 
   const out = db.transaction(() => {
