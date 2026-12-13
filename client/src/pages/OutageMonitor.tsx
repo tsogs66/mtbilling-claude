@@ -14,8 +14,11 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import { TabBar } from '../components/ui';
+import { NapSubscriberPicker } from '../components/NapSubscriberPicker';
+import { ReminderComposer } from '../components/ReminderComposer';
 import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
+import { useMergeFields, useNotifyAudience, useReminderCatalog } from '../lib/reminders';
 
 type OutageLevel = 'no_problems' | 'possible_problems' | 'problems' | 'unknown';
 
@@ -120,6 +123,205 @@ const OUTAGE_TABS = [
   { key: 'status', label: 'Service status', icon: Activity },
 ] as const;
 
+interface AreaOutageRow {
+  id: number;
+  nap_id: number | null;
+  pon: string | null;
+  title: string;
+  detail: string | null;
+  status: string;
+  eta: string | null;
+  created_at?: string;
+}
+
+function outageApiError(e: unknown, fallback: string): string {
+  const err = e as { response?: { data?: { error?: string; message?: string } } };
+  return err?.response?.data?.message || err?.response?.data?.error || fallback;
+}
+
+/** Public /area-status notices. Same page as NAP broadcasts and portal reports. */
+function AreaStatusPublish({
+  naps,
+}: {
+  naps: { id: number; name: string; code?: string | null }[];
+}) {
+  const [title, setTitle] = useState('');
+  const [detail, setDetail] = useState('');
+  const [napId, setNapId] = useState('');
+  const [pon, setPon] = useState('');
+  const [eta, setEta] = useState('');
+  const [rows, setRows] = useState<AreaOutageRow[]>([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () =>
+    api
+      .get('/isp/outages')
+      .then((r) => setRows(Array.isArray(r.data) ? r.data : []))
+      .catch((e) => setErr(outageApiError(e, 'Could not load area outages.')));
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const napLabel = (id: number | null) => {
+    if (!id) return '';
+    const nap = naps.find((n) => n.id === id);
+    return nap ? nap.name : `NAP #${id}`;
+  };
+
+  const publish = async () => {
+    if (!title.trim()) {
+      setErr('Give the outage a title.');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      await api.post('/isp/outages', {
+        title: title.trim(),
+        detail: detail.trim() || null,
+        napId: napId ? Number(napId) : null,
+        pon: pon.trim() || null,
+        eta: eta.trim() || null,
+      });
+      setTitle('');
+      setDetail('');
+      setNapId('');
+      setPon('');
+      setEta('');
+      await load();
+    } catch (e: unknown) {
+      setErr(outageApiError(e, 'Could not publish that outage.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clear = async (id: number) => {
+    setErr('');
+    try {
+      await api.post(`/isp/outages/${id}/clear`);
+      await load();
+    } catch (e: unknown) {
+      setErr(outageApiError(e, 'Could not clear that outage.'));
+    }
+  };
+
+  const openRows = rows.filter((o) => o.status === 'open');
+  const clearedRows = rows.filter((o) => o.status !== 'open');
+
+  return (
+    <section id="area-status-publish" className="card p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2 mb-1">
+        <RadioTower size={16} className="text-rose-500" />
+        <h2 className="text-sm font-semibold text-slate-800">Publish public area status</h2>
+        <a
+          className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700"
+          href="/area-status"
+          target="_blank"
+          rel="noreferrer"
+        >
+          <ExternalLink size={12} /> /area-status
+        </a>
+      </div>
+      <p className="text-xs text-slate-500 mb-3 leading-relaxed">
+        Notices here show on the public area-status page. NAP broadcasts above still text the subscribers
+        on the boxes you select — this does not send SMS by itself.
+      </p>
+      {err && (
+        <div className="mb-3 text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{err}</div>
+      )}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-2">
+          <input
+            className="input"
+            placeholder="Title (e.g. NAP 12 fiber cut)"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          <textarea
+            className="input min-h-[88px]"
+            placeholder="Detail shown on the public page"
+            value={detail}
+            onChange={(e) => setDetail(e.target.value)}
+          />
+          <select className="input" value={napId} onChange={(e) => setNapId(e.target.value)}>
+            <option value="">NAP (optional)</option>
+            {naps.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.name}
+                {n.code ? ` · ${n.code}` : ''}
+              </option>
+            ))}
+          </select>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              className="input"
+              placeholder="PON (optional)"
+              value={pon}
+              onChange={(e) => setPon(e.target.value)}
+            />
+            <input
+              className="input"
+              placeholder="ETA (optional)"
+              value={eta}
+              onChange={(e) => setEta(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+            disabled={busy || !title.trim()}
+            onClick={() => void publish()}
+          >
+            {busy ? 'Publishing…' : 'Publish outage'}
+          </button>
+        </div>
+        <div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
+            Active notices {openRows.length ? `(${openRows.length})` : ''}
+          </div>
+          {openRows.length === 0 && <p className="text-sm text-slate-500">No outages posted.</p>}
+          <ul className="space-y-2">
+            {openRows.map((o) => (
+              <li key={o.id} className="rounded-xl border border-rose-100 bg-rose-50/50 px-3 py-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800 truncate">{o.title}</div>
+                    {o.detail && <div className="text-xs text-slate-600 mt-0.5">{o.detail}</div>}
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {napLabel(o.nap_id) || 'Area'}
+                      {o.pon ? ` · PON ${o.pon}` : ''}
+                      {o.eta ? ` · ETA ${o.eta}` : ''}
+                    </div>
+                  </div>
+                  <button type="button" className="text-xs font-semibold text-rose-700 underline shrink-0" onClick={() => void clear(o.id)}>
+                    Clear
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {clearedRows.length > 0 && (
+            <div className="mt-3">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-400 mb-1">Cleared</div>
+              <ul className="text-xs text-slate-400 space-y-1">
+                {clearedRows.slice(0, 6).map((o) => (
+                  <li key={o.id} className="truncate">
+                    {o.title}
+                    {napLabel(o.nap_id) ? ` · ${napLabel(o.nap_id)}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function OutageMonitor() {
   // The notify step, inbound reports and "most reported" are one workflow and
   // stay together — hiding who is reporting while you pick NAP boxes to notify
@@ -138,13 +340,13 @@ export default function OutageMonitor() {
   const [category, setCategory] = useState<string>('all');
   const [selected, setSelected] = useState<OutageService | null>(null);
   const [busy, setBusy] = useState(false);
-  const [naps, setNaps] = useState<
-    { id: number; name: string; code?: string; subscriberCount?: number }[]
-  >([]);
+  const audience = useNotifyAudience();
+  const catalog = useReminderCatalog();
   const [selectedNapIds, setSelectedNapIds] = useState<number[]>([]);
-  const [noticeTitle, setNoticeTitle] = useState('Network outage');
+  const [selectedClientIds, setSelectedClientIds] = useState<number[]>([]);
+  const [noticeTitle, setNoticeTitle] = useState('');
   const [noticeBody, setNoticeBody] = useState('');
-  const [noticeChannels, setNoticeChannels] = useState<string[]>(['sms']);
+  const [channel, setChannel] = useState<'email' | 'sms' | 'both'>('sms');
   const [noticeBusy, setNoticeBusy] = useState(false);
   const [noticeMsg, setNoticeMsg] = useState('');
   const [recentNotices, setRecentNotices] = useState<any[]>([]);
@@ -184,14 +386,27 @@ export default function OutageMonitor() {
 
   useEffect(() => {
     void api
-      .get('/outage-notices/naps')
-      .then((r) => setNaps(r.data.naps || []))
-      .catch(() => setNaps([]));
-    void api
       .get('/outage-notices')
       .then((r) => setRecentNotices(r.data.notices || []))
       .catch(() => setRecentNotices([]));
   }, []);
+
+  useEffect(() => {
+    if (view !== 'response' || window.location.hash !== '#area-status-publish') return;
+    const el = document.getElementById('area-status-publish');
+    if (el) el.scrollIntoView({ block: 'start' });
+  }, [view]);
+
+  useEffect(() => {
+    if (!selectedNapIds.length) {
+      setSelectedClientIds([]);
+      return;
+    }
+    const allow = new Set(selectedNapIds);
+    setSelectedClientIds(
+      audience.subscribers.filter((s) => s.napId != null && allow.has(s.napId)).map((s) => s.id)
+    );
+  }, [selectedNapIds, audience.subscribers]);
 
   useEffect(() => {
     if (!highlightReportId || !subscriberReports.length) return;
@@ -201,32 +416,27 @@ export default function OutageMonitor() {
     }
   }, [highlightReportId, subscriberReports]);
 
-  const toggleNap = (id: number) => {
-    setSelectedNapIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const recipientPreview = useMemo(
-    () =>
-      naps
-        .filter((n) => selectedNapIds.includes(n.id))
-        .reduce((s, n) => s + (Number(n.subscriberCount) || 0), 0),
-    [naps, selectedNapIds]
-  );
+  const previewId = useMemo(() => {
+    const match = audience.subscribers.find((s) => selectedClientIds.includes(s.id));
+    return match?.id ?? null;
+  }, [audience.subscribers, selectedClientIds]);
+  const { fields, caption } = useMergeFields(previewId, selectedClientIds.length > 0);
 
   const sendNapNotice = async () => {
     setNoticeBusy(true);
     setNoticeMsg('');
     try {
+      const channels = channel === 'both' ? ['sms', 'email'] : [channel];
       const r = await api.post('/outage-notices/send', {
         title: noticeTitle,
         body: noticeBody,
         napIds: selectedNapIds,
-        channels: noticeChannels,
+        clientIds: selectedClientIds,
+        channels,
       });
       setNoticeMsg(
-        `Sent to ${r.data.recipientCount} subscriber${r.data.recipientCount === 1 ? '' : 's'} on selected NAP boxes.`
+        `Sent to ${r.data.recipientCount} subscriber${r.data.recipientCount === 1 ? '' : 's'} on the selected NAP boxes.`
       );
-      setNoticeBody('');
       const list = await api.get('/outage-notices');
       setRecentNotices(list.data.notices || []);
     } catch (e: any) {
@@ -278,8 +488,8 @@ export default function OutageMonitor() {
               </div>
               <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Outage Monitor</h1>
               <p className="mt-2 text-slate-300 text-sm sm:text-base max-w-xl leading-relaxed">
-                Crowdsourced public outages plus subscriber reports from the client portal — PH ISPs,
-                banks, apps, and global platforms. Separate from Status Hub router probes.
+                Crowdsourced public outages, subscriber reports from the client portal, and the public
+                area-status page. Separate from Status Hub router probes.
               </p>
             </div>
             <button
@@ -335,94 +545,50 @@ export default function OutageMonitor() {
             <h2 className="text-sm font-semibold text-slate-800">Notify subscribers by NAP box</h2>
           </div>
           <p className="text-xs text-slate-500 mb-3 leading-relaxed">
-            Select affected NAP boxes — only clients linked to those NAPs get the SMS/email and an in-portal
-            activity notice.
+            Pick the affected NAP boxes, then untick any subscriber who should not get this notice.
+            SMS, email, and the in-portal activity use that subscriber’s own name, account, and portal address.
           </p>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">NAP boxes</span>
-                <div className="flex gap-2 text-xs">
-                  <button
-                    type="button"
-                    className="text-brand-600 font-semibold"
-                    onClick={() => setSelectedNapIds(naps.map((n) => n.id))}
-                  >
-                    Select all
-                  </button>
-                  <button type="button" className="text-slate-400" onClick={() => setSelectedNapIds([])}>
-                    Clear
-                  </button>
-                </div>
-              </div>
-              <div className="max-h-56 overflow-y-auto border border-slate-100 rounded-xl divide-y divide-slate-100">
-                {naps.map((n) => {
-                  const on = selectedNapIds.includes(n.id);
-                  return (
-                    <label
-                      key={n.id}
-                      className={`flex items-center gap-2 px-3 py-2 text-sm cursor-pointer ${
-                        on ? 'bg-orange-50' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <input type="checkbox" checked={on} onChange={() => toggleNap(n.id)} />
-                      <span className="min-w-0 flex-1 truncate font-medium text-slate-800">
-                        {n.name}
-                        {n.code ? <span className="text-slate-400 font-normal"> · {n.code}</span> : null}
-                      </span>
-                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                        {n.subscriberCount ?? 0} clients
-                      </span>
-                    </label>
-                  );
-                })}
-                {!naps.length && (
-                  <div className="px-3 py-6 text-sm text-slate-400 text-center">No NAP boxes found.</div>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 mt-2">
-                Selected {selectedNapIds.length} NAP
-                {selectedNapIds.length === 1 ? '' : 's'} · ~{recipientPreview} subscriber
-                {recipientPreview === 1 ? '' : 's'}
-              </p>
-            </div>
-            <div className="space-y-2">
-              <input
-                className="input"
-                value={noticeTitle}
-                onChange={(e) => setNoticeTitle(e.target.value)}
-                placeholder="Notice title"
+            <NapSubscriberPicker
+              naps={audience.naps}
+              subscribers={audience.subscribers}
+              selectedNapIds={selectedNapIds}
+              onNapIds={setSelectedNapIds}
+              selectedIds={selectedClientIds}
+              onSelectedIds={setSelectedClientIds}
+              napMode="required"
+              loading={audience.loading}
+            />
+            <div className="space-y-3">
+              <ReminderComposer
+                templates={catalog.templates}
+                tokens={catalog.tokens}
+                moreTokens={catalog.moreTokens}
+                channel={channel}
+                onChannel={setChannel}
+                subject={noticeTitle}
+                onSubject={setNoticeTitle}
+                subjectLabel="Notice title"
+                forceSubject
+                message={noticeBody}
+                onMessage={setNoticeBody}
+                fields={fields}
+                previewCaption={caption}
+                initialTemplateKey="outage"
+                allowManage
+                onCreate={async (label) => { await catalog.save({ label, subject: noticeTitle, message: noticeBody }); }}
+                onUpdate={async (t) => { await catalog.update(t.id, { label: t.label, subject: noticeTitle, message: noticeBody }); }}
+                onReset={(t) => catalog.reset(t.id)}
+                onDelete={async (t) => { await catalog.remove(t.id); }}
               />
-              <textarea
-                className="input min-h-[120px]"
-                value={noticeBody}
-                onChange={(e) => setNoticeBody(e.target.value)}
-                placeholder="Message shown in portal + SMS/email (e.g. fiber cut on feeder, ETA 2 hours)…"
-              />
-              <div className="flex flex-wrap gap-4 text-sm text-slate-600">
-                {(['sms', 'email'] as const).map((ch) => (
-                  <label key={ch} className="inline-flex items-center gap-2 capitalize">
-                    <input
-                      type="checkbox"
-                      checked={noticeChannels.includes(ch)}
-                      onChange={(e) =>
-                        setNoticeChannels((prev) =>
-                          e.target.checked ? [...prev, ch] : prev.filter((x) => x !== ch)
-                        )
-                      }
-                    />
-                    {ch}
-                  </label>
-                ))}
-              </div>
               <button
                 type="button"
-                disabled={noticeBusy || !selectedNapIds.length || !noticeBody.trim()}
+                disabled={noticeBusy || !selectedNapIds.length || !selectedClientIds.length || !noticeBody.trim() || !noticeTitle.trim()}
                 onClick={() => void sendNapNotice()}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-orange-500 text-white hover:bg-orange-600 disabled:opacity-50"
               >
                 <Send size={15} />
-                {noticeBusy ? 'Sending…' : 'Send to selected NAPs'}
+                {noticeBusy ? 'Sending…' : `Send to ${selectedClientIds.length} subscriber${selectedClientIds.length === 1 ? '' : 's'}`}
               </button>
               {noticeMsg && <p className="text-xs text-slate-600">{noticeMsg}</p>}
             </div>
@@ -449,6 +615,8 @@ export default function OutageMonitor() {
             </div>
           )}
         </section>
+
+        <AreaStatusPublish naps={audience.naps} />
 
         {subscriberReports.length > 0 && (
           <section className="card p-4">

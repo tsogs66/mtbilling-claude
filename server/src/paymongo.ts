@@ -758,7 +758,7 @@ export async function handlePaymongoWebhook(payload: any) {
       `UPDATE payment_links SET pay_channel = ?, external_ref = COALESCE(?, external_ref) WHERE token = ?`
     ).run(String(sourceType).slice(0, 32), String(payId), resolvedToken);
 
-    const result = await markPaymentLinkPaid(resolvedToken, String(payId));
+    const result = await markPaymentLinkPaid(resolvedToken, String(payId), { channel: 'paymongo' });
     db.prepare('INSERT INTO logs (level, source, message) VALUES (?, ?, ?)').run(
       'info',
       'paymongo',

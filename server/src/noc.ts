@@ -4,6 +4,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { db } from './db.js';
 import { probeOlt } from './olt.js';
+import { listNocOlts, persistOltProbe } from './oltLink.js';
 import { probeRouter } from './mikrotik.js';
 import { getApplianceProfile } from './appliance.js';
 
@@ -304,12 +305,7 @@ async function probeLinkedOlts(): Promise<
     error?: string;
   }[]
 > {
-  const olts = db
-    .prepare(
-      `SELECT id, name, host, snmp_port, snmp_community, vendor, model, status
-       FROM naps WHERE kind = 'olt' ORDER BY name`
-    )
-    .all() as any[];
+  const olts = listNocOlts(db);
   const out: any[] = [];
   for (const o of olts) {
     if (!o.host) {
@@ -364,18 +360,7 @@ async function probeLinkedOlts(): Promise<
     });
     recordHistory(`olt:${o.id}`, p.online, p.online ? Date.now() - t0 : null);
     try {
-      db.prepare(
-        `UPDATE naps SET status = ?, last_probe_at = CURRENT_TIMESTAMP, probe_error = ?,
-           vendor = COALESCE(?, vendor), model = COALESCE(?, model), sys_name = COALESCE(?, sys_name)
-         WHERE id = ?`
-      ).run(
-        p.online ? 'online' : 'offline',
-        p.error || null,
-        p.vendor,
-        p.model,
-        p.sysName,
-        o.id
-      );
+      persistOltProbe(db, o.id, p);
     } catch {
       /* older schema may lack some cols */
     }
@@ -455,7 +440,7 @@ nocRouter.get('/noc/summary', async (_req, res) => {
     )
     .get() as { total: number; online: number; offline: number };
   const routers = (db.prepare('SELECT COUNT(*) AS c FROM routers').get() as any).c as number;
-  const olts = (db.prepare("SELECT COUNT(*) AS c FROM naps WHERE kind = 'olt'").get() as any).c as number;
+  const olts = listNocOlts(db).length;
   res.json({
     customTotal: custom.total || 0,
     customOnline: custom.online || 0,
@@ -508,12 +493,7 @@ nocRouter.get('/noc', async (req, res) => {
         note: 'Refresh with live probe for status',
       }))
     );
-    const olts = db
-      .prepare(
-        `SELECT id, name, host, vendor, model, status, last_probe_at, probe_error
-         FROM naps WHERE kind = 'olt' ORDER BY name`
-      )
-      .all() as any[];
+    const olts = listNocOlts(db);
     linked.push(
       ...olts.map((o) => ({
         source: 'olt',

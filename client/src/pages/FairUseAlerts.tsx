@@ -18,6 +18,7 @@ export default function FairUseAlerts({ embedded = false }: { embedded?: boolean
   const [throttle, setThrottle] = useState({ autoThrottle: false, throttleProfile: '' });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
+  const [saveError, setSaveError] = useState('');
 
   const load = () =>
     api.get('/usage/alerts').then((r) => {
@@ -43,23 +44,34 @@ export default function FairUseAlerts({ embedded = false }: { embedded?: boolean
 
   const save = async () => {
     setBusy(true);
+    setSaveError('');
+    setToast('');
     try {
       const r = await api.put('/usage/settings', settings);
       setSettings(r.data);
-      try {
-        const t = await api.put('/usage/fair-use-throttle', {
-          autoThrottle: throttle.autoThrottle,
-          throttleProfile: throttle.throttleProfile,
-        });
-        setThrottle({
-          autoThrottle: !!t.data.autoThrottle,
-          throttleProfile: t.data.throttleProfile || '',
-        });
-      } catch {
-        /* parent may add route — thresholds still saved */
-      }
+    } catch (e: any) {
+      setSaveError(e?.response?.data?.error || 'Could not save fair-use thresholds.');
+      setBusy(false);
+      return;
+    }
+    try {
+      const t = await api.put('/usage/fair-use-throttle', {
+        autoThrottle: throttle.autoThrottle,
+        throttleProfile: throttle.throttleProfile,
+      });
+      setThrottle({
+        autoThrottle: !!t.data.autoThrottle,
+        throttleProfile: t.data.throttleProfile || '',
+      });
       setToast('Fair-use settings saved.');
       setTimeout(() => setToast(''), 3000);
+    } catch (e: any) {
+      const detail = e?.response?.data?.error;
+      setSaveError(
+        detail
+          ? `Thresholds were saved, but the throttle settings could not be saved: ${detail}`
+          : 'Thresholds were saved, but the throttle settings could not be saved. Try again.'
+      );
     } finally {
       setBusy(false);
     }
@@ -74,6 +86,11 @@ export default function FairUseAlerts({ embedded = false }: { embedded?: boolean
     <>
       {toast && (
         <div className="mb-4 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{toast}</div>
+      )}
+      {saveError && (
+        <div className="mb-4 text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2" role="alert">
+          {saveError}
+        </div>
       )}
 
       <div className="grid lg:grid-cols-3 gap-4 mb-6">

@@ -6,7 +6,7 @@ import {
   Loader2, Lock, User, ArrowRight, Shield, Copy, CheckCircle2, KeyRound, ArrowLeft,
   Network, Users, BarChart3, TerminalSquare, Wifi, Map, Bot, X, Menu, Sparkles,
   LayoutDashboard, Share2, PieChart, FileText, TrendingUp, Link2, Bell,
-  ClipboardList, Boxes, Cable, FileCode2, ServerCog, Globe2, Globe, Cloud,
+  ClipboardList, Boxes, Cable, FileCode2, Globe2, Globe, Cloud,
   Activity, Satellite, RadioTower, ScrollText, Building2, Settings, ShieldCheck, DownloadCloud,
 } from 'lucide-react';
 import { FormField } from '../components/ui';
@@ -111,13 +111,11 @@ const ALL_FEATURES: { icon: typeof Users; title: string; text: string; group: st
   { group: 'Network & Infrastructure', icon: TerminalSquare, title: 'Network Terminal', text: 'In-browser terminal to routers for quick diagnostics.' },
   { group: 'Network & Infrastructure', icon: Bot, title: 'AI Scripting', text: 'Generate and review RouterOS scripts with AI assistance.' },
   { group: 'Network & Infrastructure', icon: FileCode2, title: 'Mikrotik Files', text: 'Browse and manage files on connected routers.' },
-  { group: 'Network & Infrastructure', icon: ServerCog, title: 'Super Router', text: 'Advanced multi-WAN / edge router helpers.' },
   { group: 'Remote Access', icon: Globe2, title: 'Twingate', text: 'Zero-trust remote access for staff without exposing the LAN.' },
   { group: 'Remote Access', icon: Globe, title: 'ZeroTier', text: 'Overlay network for routers and technicians.' },
   { group: 'Remote Access', icon: Cloud, title: 'Cloudflare Tunnel', text: 'Public pay links (and staff login when nginx is full-panel) without opening ports.' },
   { group: 'Monitoring', icon: Activity, title: 'NOC Suite', text: 'Probe custom hosts, linked routers, and OLTs for up/down state.' },
-  { group: 'Monitoring', icon: Activity, title: 'Uptime Monitor', text: 'Continuous reachability checks with history.' },
-  { group: 'Monitoring', icon: Satellite, title: 'Status Hub', text: 'Public-facing status groups for outages and maintenance.' },
+  { group: 'Monitoring', icon: Satellite, title: 'Status Hub', text: 'Service feeds, backbone health, and global / Asia / Philippines reachability in one place.' },
   { group: 'Monitoring', icon: RadioTower, title: 'Outage Monitor', text: 'Correlate mass offline events across the access network.' },
   { group: 'Monitoring', icon: ScrollText, title: 'System Logs', text: 'Panel and router-related audit/event logs.' },
   { group: 'System', icon: Building2, title: 'Company', text: 'Branding, logo, and business details on receipts and login.' },

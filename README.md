@@ -3,13 +3,15 @@
 A self-hosted **MikroTik billing and PPPoE/IPoE management panel** (branding: *Pa-North*),
 designed to run on **Ubuntu** (e.g. an Ubuntu VM/LXC on Proxmox).
 
-It gives WISP / fiber ISP operators a single dashboard to manage RouterOS devices,
-PPPoE & IPoE subscribers, billing plans, a fiber clients map (OLT → NAP → client
-topology), sales reporting, hotspot vouchers, inventory and more.
+It gives WISP / fiber ISP operators a licensed **Command Center** home screen to
+manage RouterOS devices, PPPoE & IPoE subscribers, billing plans, a fiber clients
+map (OLT → NAP → client topology), sales reporting, hotspot vouchers, inventory
+and more. The classic dashboard (host stats, per-router status, sales chart,
+queue-tree ranking) stays one click away from that home.
 
 ## Features
 
-- **Dashboard** – live host stats, per-router status, sales overview, queue-tree ranking
+- **Command Center** – licensed home screen for collections, aging, outages, and the work that needs a person today. The classic dashboard (live host stats, per-router status, sales overview, queue-tree ranking) is the alternate view on the same home route
 - **PPPoE & IPoE Management** – users, active sessions, profiles, billing plans
 - **Clients Map** – OLT → NAP → ONU topology with live online/offline markers
 - **Billing / Payments** – day-of-month preserving renewals; payment links with proof review

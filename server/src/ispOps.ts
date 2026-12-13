@@ -18,6 +18,7 @@ import {
   changePppoeUserPlan,
   ensureFreshPayLink,
   openInvoiceBalanceForUser,
+  recordInvoicePayment,
   refreshInvoiceStatus,
   syncPendingPaymentLinkAmount,
 } from './billing.js';
@@ -827,29 +828,22 @@ ispOpsRouter.post('/invoices/batch', (req, res) => {
   res.json({ ok: true, created });
 });
 
-ispOpsRouter.post('/invoices/:id/pay', (req, res) => {
+ispOpsRouter.post('/invoices/:id/pay', async (req, res) => {
   const id = Number(req.params.id);
-  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as any;
-  if (!inv) return res.status(404).json({ error: 'not found' });
-  if (inv.status === 'void') return res.status(400).json({ error: 'Invoice is void' });
-  const amount = Number(req.body?.amount ?? inv.amount - inv.amount_paid);
-  if (!(amount > 0)) return res.status(400).json({ error: 'Invalid amount' });
-  db.prepare(
-    `INSERT INTO invoice_payments (invoice_id, amount, method, transaction_id, note) VALUES (?, ?, ?, ?, ?)`
-  ).run(id, amount, req.body?.method || 'cash', req.body?.transaction_id || null, req.body?.note || null);
-  db.prepare('UPDATE invoices SET amount_paid = amount_paid + ? WHERE id = ?').run(amount, id);
-  refreshInvoiceStatus(id);
-  // Mirror into sales transactions for reports
-  db.prepare(
-    `INSERT INTO transactions (pppoe_user_id, customer_name, amount, type, receipt_json)
-     VALUES (?, ?, ?, 'payment', ?)`
-  ).run(
-    inv.pppoe_user_id,
-    inv.customer_name,
-    amount,
-    JSON.stringify({ invoice: inv.number, method: req.body?.method || 'cash' })
-  );
-  res.json(db.prepare('SELECT * FROM invoices WHERE id = ?').get(id));
+  try {
+    const result = await recordInvoicePayment(id, {
+      amount: req.body?.amount,
+      method: req.body?.method,
+      note: req.body?.note,
+      months: req.body?.months,
+      extendMonths: req.body?.extendMonths,
+    });
+    res.json({ ...(result.invoice as object), receipt: result.receipt, transactionId: result.transactionId, payment: result });
+  } catch (e: any) {
+    const msg = e?.message || 'payment-failed';
+    const code = /not found/i.test(msg) ? 404 : 400;
+    res.status(code).json({ error: msg });
+  }
 });
 
 ispOpsRouter.post('/invoices/:id/void', (req, res) => {

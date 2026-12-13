@@ -32,23 +32,30 @@ export function OltsPanel() {
   const [scanBusy, setScanBusy] = useState(false);
   const [onus, setOnus] = useState<{ olt: any; data: any | null; error: string } | null>(null);
   const [onusBusy, setOnusBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [onuQuery, setOnuQuery] = useState('');
   const [onuFilter, setOnuFilter] = useState<'all' | 'offline' | 'weak' | 'unmatched' | 'ambiguous'>('all');
   /** OLT whose ONUs the inline table shows; defaults to the first readable one. */
   const [onuOltId, setOnuOltId] = useState<number | null>(null);
 
-  const load = () => {
+  const load = (live = false) => {
     setBusy(true);
+    setLoadError('');
     return api
-      .get('/olts')
-      .then((r) => setOlts(r.data || []))
-      .catch(() => setOlts([]))
+      .get(`/olts${live ? '?live=1' : ''}`, { timeout: live ? 180000 : 20000 })
+      .then((r) => {
+        setOlts(r.data || []);
+        setLoadError('');
+      })
+      .catch((e: any) => {
+        setLoadError(e?.response?.data?.error || e?.message || 'Could not load OLTs');
+      })
       .finally(() => setBusy(false));
   };
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 30000);
+    const t = setInterval(() => load(), 30000);
     return () => clearInterval(t);
   }, []);
 
@@ -147,7 +154,7 @@ export function OltsPanel() {
   return (
     <div>
       <div className="flex justify-end gap-2 mb-4">
-        <button type="button" className="btn-secondary text-sm" onClick={load} disabled={busy}>
+        <button type="button" className="btn-secondary text-sm" onClick={() => load(true)} disabled={busy}>
           <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Refresh status
         </button>
         <button
@@ -180,7 +187,12 @@ export function OltsPanel() {
         </div>
       )}
 
-      {olts.length === 0 ? (
+      {loadError ? (
+        <div className="text-sm text-rose-700 bg-rose-50 border border-rose-100 rounded-xl px-4 py-3 mb-4">{loadError}</div>
+      ) : null}
+      {olts.length === 0 && busy ? (
+        <div className="text-sm text-slate-500 py-10 text-center">Reading OLT status…</div>
+      ) : olts.length === 0 && !loadError ? (
         <EmptyState message='No OLTs configured. Click "Add OLT" and enter the management IP.' icon={Radio} />
       ) : view === 'inventory' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -568,7 +580,7 @@ function OltModal({ olt, onClose, onSaved }: any) {
       footer={<ModalFooter onCancel={onClose} onConfirm={save} confirmLabel="Save OLT" busy={busy} />}
     >
       <div className="space-y-4">
-        <FormField label="Name" required>
+        <FormField label="Name" required hint="The same OLT as the Topology map pin. Coordinates stay where the map left them.">
           <input className="input" value={form.name || ''} onChange={(e) => set({ name: e.target.value })} placeholder="OLT Main" />
         </FormField>
         <FormField label="IP Address / Host" required hint="Management IP of the OLT (SNMP / Telnet / Web).">

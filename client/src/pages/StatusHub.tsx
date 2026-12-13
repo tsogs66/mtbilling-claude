@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Plus, RefreshCw, Radio, Satellite, Trash2, Wifi, 
+  Plus, RefreshCw, Radio, Satellite, Trash2, Wifi,
   CheckCircle2, AlertTriangle, XCircle, Clock, Network, Gamepad2,
-  Globe2, Server,
+  Globe2, Server, Activity,
 } from 'lucide-react';
 import Layout from '../components/Layout';
+import UptimeScopePanel from '../components/UptimeScopePanel';
 import { Modal, ModalFooter, FormField } from '../components/ui';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useRouterDevice } from '../context/RouterContext';
+import { usePageTab } from '../lib/usePageTab';
 
-type Tab = 'services' | 'uplink' | 'manage';
+const STATUS_TABS = ['services', 'uplink', 'uptime', 'manage'] as const;
 type Status = 'up' | 'down' | 'degraded' | 'pending';
 
 interface Monitor {
@@ -150,6 +152,7 @@ function StatusDot({ status }: { status: Status }) {
 
 type ProbeMode = 'auto' | 'router' | 'panel';
 const PROBE_MODE_KEY = 'mt_status_hub_probe_mode';
+const LEGACY_UPTIME_PROBE_KEY = 'mt_uptime_probe_mode';
 const PROBE_MODES: { id: ProbeMode; label: string }[] = [
   { id: 'auto', label: 'Auto' },
   { id: 'router', label: 'Via Router' },
@@ -162,7 +165,7 @@ export default function StatusHub() {
   const routerId = current?.id ?? null;
   const [probeMode, setProbeMode] = useState<ProbeMode>(() => {
     try {
-      const saved = localStorage.getItem(PROBE_MODE_KEY);
+      const saved = localStorage.getItem(PROBE_MODE_KEY) || localStorage.getItem(LEGACY_UPTIME_PROBE_KEY);
       if (saved === 'auto' || saved === 'router' || saved === 'panel') return saved;
     } catch {
       /* ignore */
@@ -171,7 +174,7 @@ export default function StatusHub() {
   });
   const routerParams = { ...(routerId ? { routerId } : {}), probeMode };
   const viaRouter = probeMode === 'panel' ? false : !!routerId;
-  const [tab, setTab] = useState<Tab>('services');
+  const [tab, setTab] = usePageTab('statusHub', STATUS_TABS, 'services');
   const [groups, setGroups] = useState<Group[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [summary, setSummary] = useState<any>(null);
@@ -320,6 +323,7 @@ export default function StatusHub() {
                 {viaRouter
                   ? `Reachability and latency tests run through the active MikroTik router (“${current?.name}”) — your subscribers’ WAN perspective.`
                   : 'Crowdsourced and official outage data from the internet. Select a router in the top bar to probe services from your network edge.'}
+                {' '}The Uptime tab holds Global, Asia, and Philippines reachability and uses this same probe mode.
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] uppercase tracking-wider text-cyan-300/60 mr-1">Probe mode:</span>
@@ -429,9 +433,10 @@ export default function StatusHub() {
           <div className="flex flex-wrap gap-1 p-1 rounded-2xl border border-white/10 bg-black/30 mb-6 w-full sm:w-auto">
             {(
               [
-                { id: 'services' as Tab, label: 'Services & Games', icon: Gamepad2 },
-                { id: 'uplink' as Tab, label: 'Backbone', icon: Wifi },
-                { id: 'manage' as Tab, label: 'Manage', icon: Server },
+                { id: 'services', label: 'Services & Games', icon: Gamepad2 },
+                { id: 'uplink', label: 'Backbone', icon: Wifi },
+                { id: 'uptime', label: 'Uptime', icon: Activity },
+                { id: 'manage', label: 'Manage', icon: Server },
               ] as const
             ).map((t) => (
               <button
@@ -542,6 +547,10 @@ export default function StatusHub() {
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'uptime' && (
+            <UptimeScopePanel probeMode={probeMode} routerId={routerId} routerName={current?.name} />
           )}
 
           {tab === 'uplink' && (

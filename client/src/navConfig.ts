@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Bot, TerminalSquare, Network, Users, Share2, Map,
   BarChart3, Boxes, Wifi, FileCode2, Globe, Building2, Settings, ShieldCheck,
-  DownloadCloud, ServerCog, ScrollText, KeyRound, Activity, Bell, Link2,
+  DownloadCloud, ScrollText, KeyRound, Activity, Bell, Link2,
   Cloud, Satellite, RadioTower, Cable, ClipboardList, FileText,
   TrendingUp, Globe2, UserRoundCog, Wrench,
 } from 'lucide-react';
@@ -59,7 +59,6 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/cpe-tr069', label: 'CPE / TR-069', icon: RadioTower, permission: 'network' },
       { to: '/ai-scripting', label: 'AI Scripting', icon: Bot, permission: 'ai' },
       { to: '/files', label: 'Mikrotik Files', icon: FileCode2, permission: 'files' },
-      { to: '/super-router', label: 'Super Router', icon: ServerCog, permission: 'super-router' },
     ],
   },
   {
@@ -74,7 +73,6 @@ export const NAV_SECTIONS: NavSection[] = [
     title: 'Monitoring',
     items: [
       { to: '/noc', label: 'NOC Suite', icon: Activity, permission: 'noc' },
-      { to: '/uptime', label: 'Uptime Monitor', icon: Activity, permission: 'uptime' },
       { to: '/status-hub', label: 'Status Hub', icon: Satellite, permission: 'uptime' },
       { to: '/outage-monitor', label: 'Outage Monitor', icon: RadioTower, permission: 'uptime' },
       { to: '/logs', label: 'System Logs', icon: ScrollText, permission: 'logs' },
@@ -178,7 +176,7 @@ export function permissionForPath(pathname: string): string {
     '/noc': 'noc',
     '/twingate': 'twingate',
     '/zerotier': 'zerotier',
-    '/super-router': 'super-router',
+    '/super-router': 'network',
     '/tech-tools': 'tech-tools',
     '/files': 'files',
     '/sales': 'sales',

@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Activity, Globe2, RefreshCw, Users, X } from 'lucide-react';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useEffect, useMemo, useState } from 'react';
+import { Globe2, RefreshCw, Users } from 'lucide-react';
 import Layout from '../components/Layout';
 import LiveTrafficDetailSheet from '../components/LiveTrafficDetailSheet';
 import { Card, TabBar, Toolbar, DataTable } from '../components/ui';
@@ -18,25 +16,10 @@ function formatBytes(n: number): string {
   return `${Math.round(v)} B`;
 }
 
-function fmtAxis(bps: number): string {
-  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(0)}M`;
-  if (bps >= 1_000) return `${(bps / 1_000).toFixed(0)}k`;
-  return `${Math.round(bps)}`;
-}
-
 const TABS = [
   { key: 'users', label: 'Per User', icon: Users },
   { key: 'services', label: 'Websites & Platforms', icon: Globe2 },
 ];
-
-type TrafficPoint = { t: string; label: string; downloadBps: number; uploadBps: number };
-type LiveService = {
-  id: string;
-  name: string;
-  category: string;
-  hits: number;
-  destinations: string[];
-};
 
 export default function UsageStats({ embedded = false }: { embedded?: boolean }) {
   const { current } = useRouterDevice();
@@ -48,68 +31,9 @@ export default function UsageStats({ embedded = false }: { embedded?: boolean })
   const [sampleCount, setSampleCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<any | null>(null);
-  const [history, setHistory] = useState<any[]>([]);
-  const [trafficSeries, setTrafficSeries] = useState<TrafficPoint[]>([]);
-  const [liveServices, setLiveServices] = useState<LiveService[]>([]);
-  const [live, setLive] = useState<{
-    downloadBps: number;
-    uploadBps: number;
-    online: boolean;
-    address: string | null;
-    uptime: string | null;
-  } | null>(null);
-  const [servicesNote, setServicesNote] = useState('');
-  const [detailBusy, setDetailBusy] = useState(false);
   const [toast, setToast] = useState('');
-  const panelSlotRef = useRef<HTMLDivElement>(null);
-  /** Horizontal box for the floating panel — vertical stays viewport-centered so it remains visible while scrolling. */
-  const [panelBox, setPanelBox] = useState<{ left: number; width: number; anchored: boolean } | null>(null);
 
-  const closeDetail = () => {
-    setSelected(null);
-    setHistory([]);
-    setTrafficSeries([]);
-    setLiveServices([]);
-    setLive(null);
-  };
-
-  // Keep the floating panel aligned to the table’s right slot (inside the card), while staying
-  // vertically centered in the viewport so it remains visible as the page scrolls.
-  useEffect(() => {
-    if (!selected || tab !== 'users') {
-      setPanelBox(null);
-      return;
-    }
-
-    const sync = () => {
-      const slot = panelSlotRef.current;
-      const wide = window.matchMedia('(min-width: 1024px)').matches;
-      if (wide && slot) {
-        const r = slot.getBoundingClientRect();
-        if (r.width > 40) {
-          setPanelBox({ left: r.left, width: r.width, anchored: true });
-          return;
-        }
-      }
-      setPanelBox({ left: 0, width: 0, anchored: false });
-    };
-
-    sync();
-    const t1 = window.setTimeout(sync, 50);
-    const t2 = window.setTimeout(sync, 350); // after table shrink transition
-    window.addEventListener('resize', sync);
-    const ro = new ResizeObserver(sync);
-    if (panelSlotRef.current) ro.observe(panelSlotRef.current);
-    const split = panelSlotRef.current?.parentElement;
-    if (split) ro.observe(split);
-
-    return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.removeEventListener('resize', sync);
-      ro.disconnect();
-    };
-  }, [selected, tab, users.length]);
+  const closeDetail = () => setSelected(null);
 
   const load = () => {
     setBusy(true);
@@ -130,10 +54,6 @@ export default function UsageStats({ embedded = false }: { embedded?: boolean })
 
   useEffect(() => {
     setSelected(null);
-    setHistory([]);
-    setTrafficSeries([]);
-    setLiveServices([]);
-    setLive(null);
     load();
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible') load();
@@ -142,140 +62,7 @@ export default function UsageStats({ embedded = false }: { embedded?: boolean })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days, current?.id]);
 
-  const applyDetail = (d: any, opts?: { silent?: boolean }) => {
-    if (!opts?.silent) {
-      setHistory(d.history || []);
-      const samples: TrafficPoint[] = (d.samples || []).map((s: any) => ({
-        t: s.t,
-        label: s.label || String(s.t || '').slice(11, 16),
-        downloadBps: Number(s.downloadBps) || 0,
-        uploadBps: Number(s.uploadBps) || 0,
-      }));
-      if (d.live && (d.live.downloadBps || d.live.uploadBps || d.live.online)) {
-        const nowLabel = new Date().toISOString().slice(11, 19);
-        samples.push({
-          t: new Date().toISOString(),
-          label: nowLabel,
-          downloadBps: Number(d.live.downloadBps) || 0,
-          uploadBps: Number(d.live.uploadBps) || 0,
-        });
-      }
-      setTrafficSeries(samples.slice(-120));
-      setLiveServices(d.services || []);
-      setServicesNote(d.servicesNote || '');
-    } else {
-      // 1s silent polls: update live rates + append graph point; refresh services occasionally via full samples.
-      if (Array.isArray(d.samples) && d.samples.length) {
-        /* keep stored history samples as baseline on first silent after open — handled by initial load */
-      }
-      if (d.live) {
-        const nowIso = new Date().toISOString();
-        const nowLabel = nowIso.slice(11, 19);
-        setTrafficSeries((prev) => {
-          const point: TrafficPoint = {
-            t: nowIso,
-            label: nowLabel,
-            downloadBps: Number(d.live.downloadBps) || 0,
-            uploadBps: Number(d.live.uploadBps) || 0,
-          };
-          const next = prev.length ? [...prev, point] : [
-            ...(d.samples || []).map((s: any) => ({
-              t: s.t,
-              label: s.label || String(s.t || '').slice(11, 16),
-              downloadBps: Number(s.downloadBps) || 0,
-              uploadBps: Number(s.uploadBps) || 0,
-            })),
-            point,
-          ];
-          return next.slice(-120);
-        });
-      }
-      if (Array.isArray(d.services)) setLiveServices(d.services);
-      if (d.servicesNote != null) setServicesNote(d.servicesNote);
-      if (Array.isArray(d.history) && d.history.length) setHistory(d.history);
-    }
-    setLive(d.live || null);
-  };
-
-  const loadDetail = async (username: string, opts?: { silent?: boolean }) => {
-    if (!opts?.silent) setDetailBusy(true);
-    try {
-      const r = await api.get('/usage/detail', {
-        params: { username, days: 30, hours: 6, ...(current?.id ? { routerId: current.id } : {}) },
-      });
-      applyDetail(r.data, opts);
-    } catch {
-      if (!opts?.silent) {
-        setHistory([]);
-        setTrafficSeries([]);
-        setLiveServices([]);
-        setLive(null);
-        setServicesNote('Could not load user detail.');
-      }
-    } finally {
-      if (!opts?.silent) setDetailBusy(false);
-    }
-  };
-
-  const openUser = (u: any) => {
-    setSelected(u);
-    setHistory([]);
-    setTrafficSeries([]);
-    setLiveServices([]);
-    setLive(null);
-    setServicesNote('');
-  };
-
-  /* Detail polling + chart UI moved to LiveTrafficDetailSheet (mobile-safe bottom sheet). */
-  const _legacyDetailPollingDisabled = true;
-  useEffect(() => {
-    if (_legacyDetailPollingDisabled) return;
-    if (!selected?.username || tab !== 'users') return;
-    let cancelled = false;
-    let timer: number | null = null;
-    let inFlight = false;
-
-    const clearTimer = () => {
-      if (timer != null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    };
-
-    const schedule = () => {
-      clearTimer();
-      if (cancelled || document.visibilityState !== 'visible') return;
-      timer = window.setTimeout(tick, 1000);
-    };
-
-    const tick = async () => {
-      if (cancelled || document.visibilityState !== 'visible' || inFlight) {
-        if (!cancelled && document.visibilityState === 'visible' && inFlight) schedule();
-        return;
-      }
-      inFlight = true;
-      try {
-        await loadDetail(selected.username, { silent: true });
-      } finally {
-        inFlight = false;
-        if (!cancelled && document.visibilityState === 'visible') schedule();
-      }
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void tick();
-      else clearTimer();
-    };
-
-    document.addEventListener('visibilitychange', onVisibility);
-    void tick();
-    return () => {
-      cancelled = true;
-      clearTimer();
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.username, tab, current?.id]);
+  const openUser = (u: any) => setSelected(u);
 
   const poll = async () => {
     setBusy(true);
@@ -296,7 +83,6 @@ export default function UsageStats({ embedded = false }: { embedded?: boolean })
   };
 
   const maxServiceHits = Math.max(1, ...services.map((s) => Number(s.hits) || 0));
-  const maxLiveHits = Math.max(1, ...liveServices.map((s) => Number(s.hits) || 0));
 
   const userColumns = useMemo(
     () => [
@@ -347,7 +133,6 @@ export default function UsageStats({ embedded = false }: { embedded?: boolean })
           ],
         };
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [users, selected?.username]
   );
 
