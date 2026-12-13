@@ -82,4 +82,16 @@ db.prepare(
 ).run(c, new Date(Date.now() + 60_000).toISOString());
 assert.equal(extensionsUsed(c), 3, 'cancelled payment keeps the count');
 
+// Staff can grant fewer days than the policy default, and cannot exceed it.
+const dana = addUser('dana', day(2));
+const short = grantExtension(dana, { note: 'short', days: 1 });
+assert.ok(short.ok && short.grantedDays === 1, 'a one-day grant is honored');
+assert.equal(
+  (db.prepare('SELECT subscription_due FROM pppoe_users WHERE id = ?').get(dana) as any).subscription_due,
+  day(3),
+  'one day is added to the due date'
+);
+const capped = grantExtension(dana, { note: 'cap', days: 9 });
+assert.ok(capped.ok && capped.grantedDays === 3, 'a grant cannot exceed the 3-day policy');
+
 console.log('extensionLimit.test.ts: ok');
