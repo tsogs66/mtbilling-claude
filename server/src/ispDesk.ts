@@ -737,7 +737,10 @@ export async function cpeAction(
   if (!user?.acs_device_id) throw new Error('cpe-not-linked');
   const id = user.acs_device_id;
   if (body.action === 'reboot') return rebootAcsDevice(id);
-  if (body.action === 'refresh') return refreshAcsDevice(id);
+  if (body.action === 'refresh') {
+    // Object name comes from the CPE's data model (TR-098 or TR-181).
+    return refreshAcsDevice(id);
+  }
   if (body.action === 'wifi') {
     // Resolves TR-098 vs TR-181 from the device itself — the desk used to
     // hardcode InternetGatewayDevice paths and fail on TR-181 CPEs.

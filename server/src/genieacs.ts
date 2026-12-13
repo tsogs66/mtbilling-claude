@@ -1,4 +1,29 @@
 import { db } from './db.js';
+import {
+  acsDataModel,
+  acsRefreshObjectNames,
+  lightweightAcsRefreshObjects,
+  paramsLookSparse,
+} from './acsTelemetry.js';
+
+export {
+  acsDataModel,
+  acsRefreshObjectNames,
+  dataModelLabel,
+  extractAcsTelemetry,
+  formatAcsUptime,
+  lightweightAcsRefreshObjects,
+  opticalRawToDbm,
+  paramsLookSparse,
+} from './acsTelemetry.js';
+export type {
+  AcsLanHost,
+  AcsOptical,
+  AcsTelemetry,
+  AcsWanLink,
+  AcsWifiRadio,
+  OpticalUnit,
+} from './acsTelemetry.js';
 
 export type AcsSettings = {
   acs_enabled: number;
@@ -262,8 +287,8 @@ export function rememberAcsDeviceDocs(devices: unknown[]): void {
 
 /**
  * Forget a device's cached document so the next read goes back to GenieACS.
- * Used after a Wi-Fi push: staff read the saved password from this document,
- * and the 10-minute cache would otherwise keep showing the old one.
+ * Refresh, fetch-all, and set-parameter all clear this. A Wi-Fi push used to
+ * be the only writer, so Refresh could keep serving a 10-minute-old tree.
  */
 export function forgetAcsDeviceDoc(deviceId: string): void {
   for (const key of acsDeviceIdLookupVariants(deviceId)) acsDocCache.delete(key);
@@ -352,13 +377,18 @@ export function acsDeviceIdsEquivalent(a: string, b: string): boolean {
 const ACS_DETAIL_PROJECTION = [
   '_id',
   '_lastInform',
+  '_deviceId',
   '_tags',
-  'InternetGatewayDevice.DeviceInfo',
+  'InternetGatewayDevice.DeviceInfo.',
   'InternetGatewayDevice.LANDevice.1.WLANConfiguration.',
-  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.',
-  'Device.DeviceInfo',
+  'InternetGatewayDevice.LANDevice.1.Hosts.',
+  'InternetGatewayDevice.WANDevice.',
+  'Device.DeviceInfo.',
   'Device.WiFi.',
-  'Device.IP.Interface.1.',
+  'Device.Optical.',
+  'Device.PPP.',
+  'Device.IP.',
+  'Device.Hosts.',
 ].join(',');
 
 function pickDeviceFromList(data: unknown, variants: string[]): unknown | null {
@@ -409,10 +439,12 @@ async function fetchAcsDeviceDocumentAttempt(
 }
 
 async function fetchAcsDeviceDocument(idVariant: string, variants: string[]): Promise<unknown | null> {
-  return (
-    (await fetchAcsDeviceDocumentAttempt(idVariant, variants, true)) ??
-    (await fetchAcsDeviceDocumentAttempt(idVariant, variants, false))
-  );
+  const projected = await fetchAcsDeviceDocumentAttempt(idVariant, variants, true);
+  // A projection that only caught the inform leaves hides WAN instance 2,
+  // 5 GHz WLAN, optical, and hosts. Pull the full document in that case.
+  if (projected && !acsDocumentIsSparse(projected)) return projected;
+  const full = await fetchAcsDeviceDocumentAttempt(idVariant, variants, false);
+  return full ?? projected;
 }
 
 /** Resolve canonical `_id` from a lightweight device list (projection `_id` only). */
@@ -442,12 +474,15 @@ async function fetchAcsDeviceByOrQuery(variants: string[]): Promise<unknown | nu
   return null;
 }
 
-export async function getAcsDevice(deviceId: string) {
+export async function getAcsDevice(deviceId: string, opts?: { fresh?: boolean }) {
   const variants = acsDeviceIdLookupVariants(deviceId);
   if (!variants.length) throw new Error('device-id-required');
 
-  const cached = cachedAcsDeviceDoc(deviceId);
-  if (cached) return cached;
+  if (opts?.fresh) forgetAcsDeviceDoc(deviceId);
+  else {
+    const cached = cachedAcsDeviceDoc(deviceId);
+    if (cached) return cached;
+  }
 
   // The device list already succeeds in the UI. Reuse that same NBI call
   // instead of many per-id queries that time out on large Huawei documents.
@@ -502,8 +537,67 @@ export async function postAcsTask(deviceId: string, task: Record<string, unknown
   throw new Error(lastError);
 }
 
-export async function refreshAcsDevice(deviceId: string, objectName = 'InternetGatewayDevice.') {
-  return postAcsTask(deviceId, { name: 'refreshObject', objectName });
+async function docForRefresh(deviceId: string): Promise<unknown> {
+  const cached = cachedAcsDeviceDoc(deviceId);
+  if (cached) return cached;
+  try {
+    return await getAcsDevice(deviceId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Queue refreshObject tasks. The first task wakes the CPE; the rest ride that
+ * session. The cache is dropped after the tasks are accepted so the next read
+ * cannot return the pre-refresh snapshot for ten minutes.
+ * postAcsTask itself re-reads the device to learn the canonical id, which
+ * fills the cache again — forget after the posts, not before.
+ */
+async function runAcsRefreshTasks(deviceId: string, objectNames: string[]) {
+  const tasks: unknown[] = [];
+  const errors: string[] = [];
+  for (let i = 0; i < objectNames.length; i++) {
+    try {
+      tasks.push(
+        await postAcsTask(deviceId, { name: 'refreshObject', objectName: objectNames[i] }, i === 0)
+      );
+    } catch (e: unknown) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  forgetAcsDeviceDoc(deviceId);
+  if (!tasks.length) throw new Error(errors[0] || 'refresh failed');
+  return { ok: true as const, objectNames, tasks, errors };
+}
+
+export async function refreshAcsDevice(deviceId: string, objectName?: string) {
+  const explicit = String(objectName ?? '').trim();
+  const names = explicit ? [explicit] : acsRefreshObjectNames(await docForRefresh(deviceId));
+  return runAcsRefreshTasks(deviceId, names);
+}
+
+const sparseRefreshAt = new Map<string, number>();
+const SPARSE_REFRESH_COOLDOWN_MS = 60_000;
+
+/**
+ * When GenieACS only stored the inform (serial, model, …), ask the CPE for
+ * WAN, Wi-Fi, optical, and host subtrees. Cooldown keeps a page reload from
+ * connection-requesting the ONU on every poll.
+ */
+export async function queueSparseAcsRefresh(deviceId: string, doc: unknown): Promise<boolean> {
+  if (!acsDocumentIsSparse(doc)) return false;
+  const key = canonicalAcsDeviceId(deviceId) || String(deviceId);
+  const now = Date.now();
+  const prev = sparseRefreshAt.get(key) || 0;
+  if (now - prev < SPARSE_REFRESH_COOLDOWN_MS) return false;
+  sparseRefreshAt.set(key, now);
+  try {
+    const result = await runAcsRefreshTasks(deviceId, lightweightAcsRefreshObjects(doc));
+    return result.tasks.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export async function rebootAcsDevice(deviceId: string) {
@@ -518,7 +612,15 @@ export async function setAcsParameterValues(
   deviceId: string,
   parameterValues: [string, string, string][]
 ) {
-  return postAcsTask(deviceId, { name: 'setParameterValues', parameterValues });
+  const out = await postAcsTask(deviceId, { name: 'setParameterValues', parameterValues });
+  forgetAcsDeviceDoc(deviceId);
+  return out;
+}
+
+/** Inform-only trees have a data-model root but no WAN, Wi-Fi, optical, or hosts. */
+export function acsDocumentIsSparse(doc: unknown): boolean {
+  if (!acsDataModel(doc)) return true;
+  return paramsLookSparse(flattenAcsParameters(doc, '', 0, [], 4000));
 }
 
 export async function addAcsDeviceTag(deviceId: string, tag: string) {
@@ -706,21 +808,52 @@ export function readAcsParam(root: unknown, dotted: string): FlatParam | undefin
   };
 }
 
-export const ACS_PARAMETER_PRESETS: { id: string; label: string; paths: string[]; writable?: boolean }[] = [
+export const ACS_PARAMETER_PRESETS: {
+  id: string;
+  label: string;
+  paths: string[];
+  writable?: boolean;
+  /** Password nodes are usually blank: the CPE accepts a write and hides the value. */
+  writeOnly?: boolean;
+}[] = [
   {
     id: 'wifi-ssid-igd',
-    label: 'Wi‑Fi SSID (TR-098)',
+    label: 'Wi‑Fi SSID 2.4 GHz (TR-098)',
     paths: ['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID'],
     writable: true,
   },
   {
     id: 'wifi-pass-igd',
-    label: 'Wi‑Fi password (TR-098)',
+    label: 'Wi‑Fi password 2.4 GHz (TR-098)',
     paths: [
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase',
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey',
     ],
     writable: true,
+    writeOnly: true,
+  },
+  {
+    id: 'wifi-ssid-igd-5',
+    label: 'Wi‑Fi SSID 5 GHz (TR-098)',
+    paths: [
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.3.SSID',
+    ],
+    writable: true,
+  },
+  {
+    id: 'wifi-pass-igd-5',
+    label: 'Wi‑Fi password 5 GHz (TR-098)',
+    paths: [
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.PreSharedKey.1.KeyPassphrase',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.PreSharedKey.1.PreSharedKey',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.PreSharedKey.1.KeyPassphrase',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.PreSharedKey.1.PreSharedKey',
+      'InternetGatewayDevice.LANDevice.1.WLANConfiguration.3.PreSharedKey.1.KeyPassphrase',
+    ],
+    writable: true,
+    writeOnly: true,
   },
   {
     id: 'wifi-ssid-tr181',
@@ -731,8 +864,17 @@ export const ACS_PARAMETER_PRESETS: { id: string; label: string; paths: string[]
   {
     id: 'wifi-pass-tr181',
     label: 'Wi‑Fi password (TR-181)',
-    paths: ['Device.WiFi.AccessPoint.1.Security.KeyPassphrase'],
+    paths: [
+      'Device.WiFi.AccessPoint.1.Security.KeyPassphrase',
+      'Device.WiFi.AccessPoint.2.Security.KeyPassphrase',
+    ],
     writable: true,
+    writeOnly: true,
+  },
+  {
+    id: 'manufacturer',
+    label: 'Manufacturer',
+    paths: ['InternetGatewayDevice.DeviceInfo.Manufacturer', 'Device.DeviceInfo.Manufacturer'],
   },
   {
     id: 'serial',
@@ -748,12 +890,60 @@ export const ACS_PARAMETER_PRESETS: { id: string; label: string; paths: string[]
     paths: ['InternetGatewayDevice.DeviceInfo.ModelName', 'Device.DeviceInfo.ModelName'],
   },
   {
+    id: 'software',
+    label: 'Firmware / software version',
+    paths: [
+      'InternetGatewayDevice.DeviceInfo.SoftwareVersion',
+      'Device.DeviceInfo.SoftwareVersion',
+    ],
+  },
+  {
+    id: 'hardware',
+    label: 'Hardware version',
+    paths: [
+      'InternetGatewayDevice.DeviceInfo.HardwareVersion',
+      'Device.DeviceInfo.HardwareVersion',
+    ],
+  },
+  {
+    id: 'uptime',
+    label: 'Uptime',
+    paths: ['InternetGatewayDevice.DeviceInfo.UpTime', 'Device.DeviceInfo.UpTime'],
+  },
+  {
     id: 'wan-ip',
     label: 'WAN IP',
     paths: [
-      'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.ExternalIPAddress',
       'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress',
+      'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.ExternalIPAddress',
+      'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.ExternalIPAddress',
+      'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANIPConnection.1.ExternalIPAddress',
+      'Device.PPP.Interface.1.IPCP.LocalIPAddress',
       'Device.IP.Interface.1.IPv4Address.1.IPAddress',
+      'Device.IP.Interface.2.IPv4Address.1.IPAddress',
+    ],
+  },
+  {
+    id: 'pppoe-user',
+    label: 'PPPoE username',
+    paths: [
+      'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username',
+      'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username',
+      'Device.PPP.Interface.1.Username',
+      'Device.PPP.Interface.2.Username',
+    ],
+  },
+  {
+    id: 'optical-rx',
+    label: 'Optical Rx power',
+    paths: [
+      'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_GPonInterafceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_HW_WANPONInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_Optical.RXPower',
+      'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower',
+      'Device.Optical.Interface.1.OpticalSignalLevel',
     ],
   },
 ];
@@ -765,15 +955,6 @@ export function pickFirstParam(params: FlatParam[], paths: string[]): FlatParam 
     if (hit && hit.value !== '') return hit;
   }
   return undefined;
-}
-
-/** Which TR-069 data model a device document speaks. */
-export function acsDataModel(doc: unknown): 'tr098' | 'tr181' | null {
-  if (!doc || typeof doc !== 'object') return null;
-  const o = doc as Record<string, unknown>;
-  if (o.InternetGatewayDevice && typeof o.InternetGatewayDevice === 'object') return 'tr098';
-  if (o.Device && typeof o.Device === 'object') return 'tr181';
-  return null;
 }
 
 /**

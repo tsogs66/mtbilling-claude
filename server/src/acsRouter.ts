@@ -18,6 +18,9 @@ import {
   linkSubscriberDevice,
   normalizeAcsDeviceId,
   acsDeviceIdsEquivalent,
+  extractAcsTelemetry,
+  queueSparseAcsRefresh,
+  acsDataModel,
 } from './genieacs.js';
 import { runAcsAutolink } from './acsAutolink.js';
 
@@ -51,25 +54,35 @@ function deviceIdFromClient(input: unknown): string {
   return String(input ?? '').trim();
 }
 
-async function buildAcsDeviceDetailPayload(deviceIdInput: string) {
+function wantsFreshRead(req: express.Request): boolean {
+  const q = req.query?.fresh ?? req.query?.bypassCache;
+  const b = req.body?.fresh ?? req.body?.bypassCache;
+  return q === '1' || q === 'true' || b === true || b === '1' || b === 'true';
+}
+
+async function buildAcsDeviceDetailPayload(
+  deviceIdInput: string,
+  opts?: { fresh?: boolean; queueSparseRefresh?: boolean }
+) {
   const deviceId = deviceIdFromClient(deviceIdInput);
-  const doc = await getAcsDevice(deviceId);
-  const PARAM_CAP = 400;
+  const doc = await getAcsDevice(deviceId, { fresh: opts?.fresh });
+  const PARAM_CAP = 8000;
   let params: ReturnType<typeof flattenAcsParameters> = [];
   let parametersTruncated = false;
   try {
-    params = flattenAcsParameters(doc, '', 0, [], PARAM_CAP);
-    parametersTruncated = params.length >= PARAM_CAP;
+    const flat = flattenAcsParameters(doc, '', 0, [], PARAM_CAP + 1);
+    parametersTruncated = flat.length > PARAM_CAP;
+    params = parametersTruncated ? flat.slice(0, PARAM_CAP) : flat;
   } catch (flatErr: unknown) {
     console.error('[acs] flatten device', deviceId, flatErr);
   }
   const presets = ACS_PARAMETER_PRESETS.map((p) => {
     const direct = p.paths
       .map((path) => readAcsParam(doc, path))
-      .find((hit) => hit && hit.value !== '');
+      .find((hit) => hit && (p.writeOnly || hit.value !== ''));
     return {
       ...p,
-      current: direct || pickFirstParam(params, p.paths),
+      current: direct || pickFirstParam(params, p.paths) || null,
     };
   });
   const sub = subscriberForAcsDevice(deviceId);
@@ -77,6 +90,15 @@ async function buildAcsDeviceDetailPayload(deviceIdInput: string) {
     doc && typeof doc === 'object' && (doc as { _id?: string })._id != null
       ? String((doc as { _id: string })._id)
       : normalizeAcsDeviceId(deviceId);
+  const telemetry = extractAcsTelemetry(doc);
+  let refreshQueued = false;
+  if (opts?.queueSparseRefresh && telemetry.sparse) {
+    try {
+      refreshQueued = await queueSparseAcsRefresh(deviceId, doc);
+    } catch (e: unknown) {
+      console.error('[acs] sparse refresh', deviceId, e);
+    }
+  }
   return {
     deviceId: canonicalId,
     displayId: normalizeAcsDeviceId(canonicalId) || canonicalId,
@@ -84,6 +106,12 @@ async function buildAcsDeviceDetailPayload(deviceIdInput: string) {
     parametersTruncated,
     presets,
     subscriber: sub || null,
+    lastInform: telemetry.lastInform,
+    dataModel: telemetry.dataModel,
+    dataModelLabel: telemetry.dataModelLabel,
+    sparse: telemetry.sparse,
+    refreshQueued,
+    telemetry,
   };
 }
 
@@ -159,10 +187,12 @@ acsRouter.get('/acs/devices', async (req, res) => {
     const enriched = (devices as Record<string, unknown>[]).map((d) => {
       const id = String(d._id || '');
       const sub = links.find((l) => acsDeviceIdsEquivalent(l.acs_device_id, id));
+      const model = acsDataModel(d);
       return {
         id,
         displayId: normalizeAcsDeviceId(id) || id,
         lastInform: d._lastInform ?? null,
+        dataModel: model === 'tr098' ? 'TR-098' : model === 'tr181' ? 'TR-181' : null,
         tags: d._tags ?? [],
         subscriber: sub
           ? { id: sub.id, name: sub.customer_name, username: sub.username }
@@ -180,8 +210,9 @@ acsRouter.get('/acs/devices', async (req, res) => {
 async function respondAcsDeviceDetail(req: express.Request, res: express.Response, deviceIdRaw: unknown) {
   const deviceId = deviceIdFromClient(deviceIdRaw);
   if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
+  const fresh = wantsFreshRead(req);
   try {
-    res.json(await buildAcsDeviceDetailPayload(deviceId));
+    res.json(await buildAcsDeviceDetailPayload(deviceId, { fresh, queueSparseRefresh: !fresh }));
   } catch (e: unknown) {
     res.status(502).json({ error: e instanceof Error ? e.message : 'fetch failed' });
   }
@@ -240,10 +271,22 @@ acsRouter.post('/acs/devices/:deviceId/tasks', async (req, res) => {
 acsRouter.post('/acs/devices/:deviceId/refresh', async (req, res) => {
   try {
     const deviceId = deviceIdFromClient(req.params.deviceId);
-    const objectName = String(req.body?.objectName || 'InternetGatewayDevice.');
-    res.json(await refreshAcsDevice(deviceId, objectName));
+    const explicit =
+      req.body?.objectName != null && String(req.body.objectName).trim()
+        ? String(req.body.objectName).trim()
+        : undefined;
+    res.json(await refreshAcsDevice(deviceId, explicit));
   } catch (e: unknown) {
     res.status(502).json({ error: e instanceof Error ? e.message : 'refresh failed' });
+  }
+});
+
+acsRouter.post('/acs/devices/:deviceId/fetch-all', async (req, res) => {
+  try {
+    const deviceId = deviceIdFromClient(req.params.deviceId);
+    res.json(await refreshAcsDevice(deviceId));
+  } catch (e: unknown) {
+    res.status(502).json({ error: e instanceof Error ? e.message : 'fetch-all failed' });
   }
 });
 
