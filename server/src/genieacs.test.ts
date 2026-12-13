@@ -27,6 +27,13 @@ import {
   saveAcsConfig,
   setAcsParameterValues,
   setAcsWifiCredentials,
+  normalizeRefreshObjectName,
+  acsTaskForNbi,
+  isScriptErrorFault,
+  isTrailingDotRefreshTask,
+  listAcsDeviceFaults,
+  clearAcsDeviceFaults,
+  postAcsTask,
 } from './genieacs.js';
 import {
   buildProvisionTags,
@@ -423,11 +430,33 @@ const cmcc = extractAcsTelemetry({
 assert.equal(cmcc.optical.rxDbm, -20.5, 'CMCC EPON string dBm');
 assert.equal(cmcc.optical.txDbm, 2.2);
 
+assert.equal(normalizeRefreshObjectName('InternetGatewayDevice.DeviceInfo.'), 'InternetGatewayDevice.DeviceInfo');
+assert.equal(normalizeRefreshObjectName('InternetGatewayDevice.'), 'InternetGatewayDevice');
+assert.equal(normalizeRefreshObjectName('Device.'), 'Device');
+assert.equal(normalizeRefreshObjectName('Device.Optical...'), 'Device.Optical');
+assert.equal(normalizeRefreshObjectName('  Device.WiFi. '), 'Device.WiFi');
+assert.equal(normalizeRefreshObjectName(''), '');
+assert.equal(normalizeRefreshObjectName('.'), '');
+assert.equal(
+  (acsTaskForNbi({ name: 'refreshObject', objectName: 'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.' }) as { objectName: string }).objectName,
+  'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig'
+);
+assert.equal(
+  (acsTaskForNbi({ name: 'setParameterValues', parameterValues: [] }) as { name: string }).name,
+  'setParameterValues',
+  'only refreshObject objectNames are rewritten'
+);
+assert.equal(isScriptErrorFault({ code: 'script.Error' }), true);
+assert.equal(isScriptErrorFault({ code: 'cwmp.9005' }), false);
+assert.equal(isTrailingDotRefreshTask({ name: 'refreshObject', objectName: 'Device.Optical.' }), true);
+assert.equal(isTrailingDotRefreshTask({ name: 'refreshObject', objectName: 'Device.Optical' }), false);
+assert.equal(isTrailingDotRefreshTask({ name: 'reboot', objectName: 'Device.' }), false);
+
 assert.equal(opticalVendor({ InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('VSOL') } } }), 'vsol');
 assert.ok(
   acsOpticalRefreshObjects({
     InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('VSOL') } },
-  }).includes('InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.'),
+  }).includes('InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig'),
   'VSOL refresh includes the CT-COM GPON object'
 );
 assert.equal(opticalVendor({ InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('FiberHome') } } }), 'fiberhome');
@@ -551,25 +580,27 @@ assert.equal(tr181.hosts.length, 1);
 assert.equal(tr181.hosts[0].hostname, 'laptop');
 assert.equal(tr181.hosts[0].mac, 'AA:AA:AA:AA:AA:AA');
 
-assert.deepEqual(acsRefreshObjectNames(huaweiDoc), ['InternetGatewayDevice.']);
-assert.deepEqual(acsRefreshObjectNames(tr181Doc), ['Device.']);
-assert.deepEqual(acsRefreshObjectNames({ _id: 'bare' }), ['InternetGatewayDevice.', 'Device.']);
+assert.deepEqual(acsRefreshObjectNames(huaweiDoc), ['InternetGatewayDevice']);
+assert.deepEqual(acsRefreshObjectNames(tr181Doc), ['Device']);
+assert.deepEqual(acsRefreshObjectNames({ _id: 'bare' }), ['InternetGatewayDevice', 'Device']);
 assert.deepEqual(acsTelemetryRefreshObjects(huaweiDoc), [
-  'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
-  'InternetGatewayDevice.DeviceInfo.',
-  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.',
-  'InternetGatewayDevice.LANDevice.1.WLANConfiguration.',
-  'InternetGatewayDevice.LANDevice.1.Hosts.',
-  'InternetGatewayDevice.ManagementServer.',
+  'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig',
+  'InternetGatewayDevice.DeviceInfo',
+  'InternetGatewayDevice.WANDevice.1.WANConnectionDevice',
+  'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
+  'InternetGatewayDevice.LANDevice.1.Hosts',
+  'InternetGatewayDevice.ManagementServer',
 ]);
 assert.deepEqual(acsTelemetryRefreshObjects(tr181Doc), [
-  'Device.Optical.',
-  'Device.DeviceInfo.',
-  'Device.PPP.',
-  'Device.IP.',
-  'Device.WiFi.',
-  'Device.Hosts.',
+  'Device.Optical',
+  'Device.DeviceInfo',
+  'Device.PPP',
+  'Device.IP',
+  'Device.WiFi',
+  'Device.Hosts',
 ]);
+assert.ok(!acsTelemetryRefreshObjects(tr181Doc).some((n) => n.endsWith('.')));
+assert.ok(!acsTelemetryRefreshObjects(huaweiDoc).some((n) => n.endsWith('.')));
 assert.ok(!acsTelemetryRefreshObjects(tr181Doc).some((n) => n.startsWith('InternetGatewayDevice')));
 assert.equal(acsNeedsOpticalRefresh(huaweiDoc), false, 'cached optical power does not queue another optical refresh');
 assert.equal(opticalVendor(huaweiDoc), 'huawei');
@@ -594,7 +625,16 @@ saveAcsConfig({ enabled: true, nbiUrl: 'http://127.0.0.1:7557', autolinkEnabled:
 type FetchCall = { url: string; method: string; body?: string };
 const calls: FetchCall[] = [];
 let catalog: Record<string, unknown>[] = [];
+let faultStore: Record<string, unknown>[] = [];
+let taskStore: Record<string, unknown>[] = [];
+let nbiCollections: 'ok' | 'missing' = 'ok';
 const originalFetch = globalThis.fetch;
+
+function nbiIdFrom(url: string, collection: 'faults' | 'tasks'): string {
+  const part = url.split(`/${collection}/`)[1] || '';
+  return decodeURIComponent(part.split('?')[0]);
+}
+
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const method = String(init?.method || 'GET').toUpperCase();
@@ -602,6 +642,32 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   calls.push({ url, method, body });
   if (method === 'GET' && url.includes('/devices')) {
     return new Response(JSON.stringify(catalog), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  if (method === 'GET' && /\/faults\/?/.test(url)) {
+    if (nbiCollections !== 'ok') {
+      return new Response(JSON.stringify({ message: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify(faultStore), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  if (method === 'GET' && /\/tasks\/?/.test(url) && !url.includes('/devices/')) {
+    if (nbiCollections !== 'ok') {
+      return new Response(JSON.stringify({ message: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify(taskStore), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  if (method === 'DELETE' && url.includes('/faults/')) {
+    const id = nbiIdFrom(url, 'faults');
+    const before = faultStore.length;
+    faultStore = faultStore.filter((f) => String(f._id) !== id);
+    const gone = faultStore.length < before;
+    return new Response(gone ? '' : JSON.stringify({ message: 'not found' }), { status: gone ? 200 : 404 });
+  }
+  if (method === 'DELETE' && url.includes('/tasks/') && !url.includes('/devices/')) {
+    const id = nbiIdFrom(url, 'tasks');
+    const before = taskStore.length;
+    taskStore = taskStore.filter((t) => String(t._id) !== id);
+    const gone = taskStore.length < before;
+    return new Response(gone ? '' : JSON.stringify({ message: 'not found' }), { status: gone ? 200 : 404 });
   }
   if (method === 'POST' && url.includes('/tasks')) {
     return new Response(JSON.stringify({ status: 'queued' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -611,6 +677,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 function taskBodies() {
   return calls.filter((c) => c.method === 'POST' && c.url.includes('/tasks')).map((c) => c.body || '');
+}
+
+function assertNoTrailingDotRefresh(bodies: string[]) {
+  for (const body of bodies) {
+    const task = JSON.parse(body) as { name?: string; objectName?: unknown };
+    if (task.name !== 'refreshObject') continue;
+    const name = String(task.objectName ?? '');
+    assert.ok(!name.endsWith('.'), body);
+  }
 }
 
 try {
@@ -626,16 +701,19 @@ try {
   assert.ok(posts098.slice(0, -1).every((p) => !p.url.includes('connection_request')), 'only the last refresh wakes the CPE');
   assert.ok(posts098[posts098.length - 1].url.includes('connection_request=true'));
   const bodies098 = taskBodies();
-  assert.ok(bodies098.some((b) => b.includes('X_HW_GponInterfaceConfig.')), bodies098.join('\n'));
+  assert.ok(bodies098.some((b) => b.includes('"objectName":"InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig"')), bodies098.join('\n'));
+  assertNoTrailingDotRefresh(bodies098);
   assert.ok(!bodies098.some((b) => b.includes('"objectName":"InternetGatewayDevice."')), 'Refresh does not walk the TR-098 root');
   assert.ok(!bodies098.some((b) => b.includes('"objectName":"Device."')), 'TR-098 refresh does not target Device.');
   calls.length = 0;
   const fetched = await fetchAllAcsParameters('CACHE-TR098');
-  assert.deepEqual(fetched.objectNames, [...acsTelemetryRefreshObjects(live098), 'InternetGatewayDevice.']);
+  assert.deepEqual(fetched.objectNames, [...acsTelemetryRefreshObjects(live098), 'InternetGatewayDevice']);
   const fetchPosts = calls.filter((c) => c.method === 'POST' && c.url.includes('/tasks'));
-  assert.ok(fetchPosts[fetchPosts.length - 1].body?.includes('"objectName":"InternetGatewayDevice."'));
+  const fetchLast = JSON.parse(fetchPosts[fetchPosts.length - 1].body || '{}') as { objectName?: string };
+  assert.equal(fetchLast.objectName, 'InternetGatewayDevice');
   assert.ok(fetchPosts[fetchPosts.length - 1].url.includes('connection_request=true'));
-  assert.ok(fetchPosts.some((p) => p.body?.includes('X_HW_GponInterfaceConfig.')));
+  assert.ok(fetchPosts.some((p) => p.body?.includes('"objectName":"InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig"')));
+  assertNoTrailingDotRefresh(fetchPosts.map((p) => p.body || ''));
   live098._lastInform = '2026-12-13T09:00:00.000Z';
   const afterRefresh = (await getAcsDevice('CACHE-TR098')) as { _lastInform?: string };
   assert.equal(afterRefresh._lastInform, '2026-12-13T09:00:00.000Z', 'refresh drops the 10-minute cache');
@@ -659,25 +737,34 @@ try {
   const refreshed181 = await refreshAcsDevice('TR181-CPE');
   assert.deepEqual(refreshed181.objectNames, acsTelemetryRefreshObjects(live181));
   const bodies181 = taskBodies();
-  assert.ok(bodies181.some((b) => b.includes('"objectName":"Device.Optical."')));
+  assert.ok(bodies181.some((b) => b.includes('"objectName":"Device.Optical"')));
+  assert.ok(!bodies181.some((b) => b.includes('"objectName":"Device.Optical."')));
   assert.ok(!bodies181.some((b) => b.includes('"objectName":"Device."')), 'TR-181 refresh does not walk the Device root');
   assert.ok(!bodies181.some((b) => b.includes('InternetGatewayDevice')), 'TR-181 refresh does not target InternetGatewayDevice');
+  assertNoTrailingDotRefresh(bodies181);
 
   calls.length = 0;
   const explicit = await refreshAcsDevice('TR181-CPE', 'Device.WiFi.');
-  assert.deepEqual(explicit.objectNames, ['Device.WiFi.']);
-  assert.ok(taskBodies().some((b) => b.includes('"objectName":"Device.WiFi."')));
+  assert.deepEqual(explicit.objectNames, ['Device.WiFi']);
+  const explicitTask = JSON.parse(taskBodies()[0] || '{}') as { objectName?: string };
+  assert.equal(explicitTask.objectName, 'Device.WiFi');
+  calls.length = 0;
+  await postAcsTask('TR181-CPE', { name: 'refreshObject', objectName: 'Device.Optical.' }, false);
+  const forced = JSON.parse(taskBodies()[0] || '{}') as { name?: string; objectName?: string };
+  assert.equal(forced.name, 'refreshObject');
+  assert.equal(forced.objectName, 'Device.Optical', 'NBI poster strips a trailing dot the caller still sent');
 
   const bare = { _id: 'BARE-CPE', _lastInform: '2026-12-13T00:00:00.000Z' };
   catalog = [bare];
   rememberAcsDeviceDocs([structuredClone(bare)]);
   calls.length = 0;
   const both = await refreshAcsDevice('BARE-CPE');
-  assert.ok(both.objectNames.includes('InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.'));
-  assert.ok(both.objectNames.includes('Device.Optical.'));
-  assert.ok(both.objectNames.includes('Device.WiFi.'));
-  assert.ok(!both.objectNames.includes('InternetGatewayDevice.'), 'unknown model refresh skips the TR-098 root');
-  assert.ok(!both.objectNames.includes('Device.'), 'unknown model refresh skips the TR-181 root');
+  assert.ok(both.objectNames.includes('InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig'));
+  assert.ok(both.objectNames.includes('Device.Optical'));
+  assert.ok(both.objectNames.includes('Device.WiFi'));
+  assert.ok(!both.objectNames.includes('InternetGatewayDevice'), 'unknown model refresh skips the TR-098 root');
+  assert.ok(!both.objectNames.includes('Device'), 'unknown model refresh skips the TR-181 root');
+  assert.ok(!both.objectNames.some((n) => n.endsWith('.')));
   const bothPosts = calls.filter((c) => c.method === 'POST' && c.url.includes('/tasks'));
   assert.ok(bothPosts.slice(0, -1).every((p) => !p.url.includes('connection_request')));
   assert.ok(bothPosts[bothPosts.length - 1].url.includes('connection_request=true'));
@@ -693,7 +780,8 @@ try {
   const sparseBodies = taskBodies();
   assert.ok(sparseBodies.some((b) => b.includes('InternetGatewayDevice.WANDevice.')));
   assert.ok(sparseBodies.some((b) => b.includes('InternetGatewayDevice.LANDevice.')));
-  assert.ok(sparseBodies.some((b) => b.includes('X_GponInterafceConfig.')));
+  assert.ok(sparseBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig"')));
+  assertNoTrailingDotRefresh(sparseBodies);
   assert.ok(!sparseBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice."')));
   const posted = sparseBodies.length;
   assert.equal(await queueSparseAcsRefresh('SPARSE-CPE', sparse), false, 'sparse refresh is not repeated immediately');
@@ -745,18 +833,40 @@ try {
   assert.equal(acsDocumentIsSparse(hgNoOptical), false, 'hosts and WAN already cached');
   assert.equal(acsNeedsOpticalRefresh(hgNoOptical), true);
   assert.deepEqual(acsOpticalRefreshObjects(hgNoOptical), [
-    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.',
-    'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.',
+    'InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig',
   ]);
+  assert.deepEqual(
+    acsOpticalRefreshObjects({
+      _id: '00259E-EG8141-EPON',
+      InternetGatewayDevice: { DeviceInfo: { Manufacturer: leaf('Huawei'), ModelName: leaf('EG8141 EPON') } },
+    }),
+    ['InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig'],
+    'Huawei EPON refreshes only the EPON object'
+  );
+  const hgCachedOptical = acsTelemetryRefreshObjects(hg8145);
+  assert.ok(hgCachedOptical.includes('InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig'));
+  assert.ok(!hgCachedOptical.some((n) => /X_HW_/.test(n)), 'cached typo path is not joined by X_HW fallbacks');
+  assert.ok(!hgCachedOptical.some((n) => n.endsWith('.')));
   catalog = [hgNoOptical];
   calls.length = 0;
   assert.equal(await queueSparseAcsRefresh(hgNoOptical._id, hgNoOptical), true);
   const gapBodies = taskBodies();
-  assert.ok(gapBodies.some((b) => b.includes('X_GponInterafceConfig.')));
-  assert.ok(gapBodies.some((b) => b.includes('X_HW_GponInterfaceConfig.')));
+  assert.ok(gapBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig"')));
+  assert.equal(gapBodies.filter((b) => b.includes('X_GponInterafceConfig')).length, 1);
+  assert.ok(!gapBodies.some((b) => b.includes('X_HW_GponInterfaceConfig')), 'HG8145 refresh does not ask for X_HW_GponInterfaceConfig');
+  assert.ok(!gapBodies.some((b) => b.includes('X_HW_EponInterfaceConfig')), 'HG8145 refresh does not ask for X_HW_EponInterfaceConfig');
   assert.ok(!gapBodies.some((b) => b.includes('X_CT-COM')), 'Huawei optical refresh does not guess CT-COM');
   assert.ok(!gapBodies.some((b) => b.includes('"objectName":"InternetGatewayDevice."')));
+  assertNoTrailingDotRefresh(gapBodies);
+  calls.length = 0;
+  rememberAcsDeviceDocs([structuredClone(hgNoOptical)]);
+  const hgRefresh = await refreshAcsDevice(hgNoOptical._id);
+  assert.ok(hgRefresh.objectNames.includes('InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig'));
+  assert.ok(hgRefresh.objectNames.includes('InternetGatewayDevice.DeviceInfo'));
+  assert.ok(hgRefresh.objectNames.includes('InternetGatewayDevice.LANDevice.1.WLANConfiguration'));
+  assert.ok(!hgRefresh.objectNames.some((n) => /X_HW_/.test(n)));
+  assert.ok(!hgRefresh.objectNames.some((n) => n.endsWith('.')));
+  assertNoTrailingDotRefresh(taskBodies());
   assert.equal(await queueSparseAcsRefresh(hgNoOptical._id, hgNoOptical), false, 'optical gap refresh honors the cooldown');
 
   calls.length = 0;
@@ -768,6 +878,105 @@ try {
     wifiBody
   );
   assert.ok(!wifiBody.includes('PreSharedKey'), wifiBody);
+
+  const faultDevice = structuredClone(hgNoOptical) as typeof hgNoOptical & { _id: string };
+  faultDevice._id = '00259E-HG8145X6%2D10-FAULT0001';
+  catalog = [faultDevice];
+  faultStore = [
+    {
+      _id: '00259E-HG8145X6%2D10-FAULT0001:task_err1',
+      device: '00259E-HG8145X6%2D10-FAULT0001',
+      channel: 'task_err1',
+      code: 'script.Error',
+      message: 'Invalid parameter path',
+      detail: { name: 'Error', message: 'Invalid parameter path' },
+      timestamp: '2026-12-13T10:00:00.000Z',
+    },
+    {
+      _id: '00259E-HG8145X6%2D10-FAULT0001:task_cwmp',
+      device: '00259E-HG8145X6%2D10-FAULT0001',
+      channel: 'task_cwmp',
+      code: 'cwmp.9005',
+      message: 'Invalid parameter name',
+      detail: { faultCode: '9005', faultString: 'Invalid parameter name' },
+      timestamp: '2026-12-13T10:00:01.000Z',
+    },
+    {
+      _id: 'OTHER-CPE:task_x',
+      device: 'OTHER-CPE',
+      channel: 'task_x',
+      code: 'script.Error',
+      message: 'Invalid parameter path',
+      detail: { name: 'Error', message: 'other device' },
+    },
+  ];
+  taskStore = [
+    {
+      _id: 'dot1',
+      device: '00259E-HG8145X6%2D10-FAULT0001',
+      name: 'refreshObject',
+      objectName: 'InternetGatewayDevice.DeviceInfo.',
+    },
+    {
+      _id: 'err1',
+      device: '00259E-HG8145X6%2D10-FAULT0001',
+      name: 'refreshObject',
+      objectName: 'InternetGatewayDevice.LANDevice.1.WLANConfiguration',
+    },
+    {
+      _id: 'keep',
+      device: '00259E-HG8145X6%2D10-FAULT0001',
+      name: 'reboot',
+    },
+  ];
+  const listedBefore = await listAcsDeviceFaults(faultDevice._id);
+  assert.equal(listedBefore.length, 2, 'other devices are not listed');
+  const scriptFault = listedBefore.find((f) => f.code === 'script.Error');
+  assert.equal(scriptFault?.message, 'Invalid parameter path');
+  assert.equal(scriptFault?.detail, 'name: Error message: Invalid parameter path');
+  calls.length = 0;
+  rememberAcsDeviceDocs([structuredClone(faultDevice)]);
+  const unstuck = await refreshAcsDevice(faultDevice._id);
+  const refreshSlice = calls;
+  const postAt = refreshSlice.findIndex(
+    (c) => c.method === 'POST' && c.url.includes('/devices/') && c.url.includes('/tasks')
+  );
+  const deleteAt = refreshSlice.map((c, i) => (c.method === 'DELETE' ? i : -1)).filter((i) => i >= 0);
+  assert.ok(deleteAt.length >= 2, 'stuck faults and tasks are deleted');
+  assert.ok(postAt > Math.max(...deleteAt), 'cleanup finishes before the new refresh is queued');
+  assert.ok(!faultStore.some((f) => f.code === 'script.Error' && String(f.device).includes('HG8145')));
+  assert.ok(faultStore.some((f) => f.code === 'cwmp.9005'), 'a provision 9005 is not cleared by Refresh');
+  assert.ok(faultStore.some((f) => f.device === 'OTHER-CPE'), 'another CPE is left alone');
+  assert.ok(!taskStore.some((t) => t._id === 'dot1'), 'trailing-dot refreshObject task is deleted');
+  assert.ok(!taskStore.some((t) => t._id === 'err1'), 'script.Error task is deleted');
+  assert.ok(taskStore.some((t) => t._id === 'keep'), 'reboot task is kept');
+  assert.ok(unstuck.objectNames.includes('InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig'));
+  assert.ok(!unstuck.objectNames.some((n) => /X_HW_/.test(n) || n.endsWith('.')));
+  assertNoTrailingDotRefresh(taskBodies());
+  const cleared = await clearAcsDeviceFaults(faultDevice._id);
+  assert.ok(cleared.deletedFaults >= 1);
+  assert.ok(!faultStore.some((f) => String(f.device).includes('HG8145')));
+  assert.equal((await listAcsDeviceFaults(faultDevice._id)).length, 0);
+  assert.ok(taskStore.some((t) => t._id === 'keep'));
+
+  nbiCollections = 'missing';
+  faultStore = [
+    {
+      _id: `${faultDevice._id}:task_again`,
+      device: faultDevice._id,
+      channel: 'task_again',
+      code: 'script.Error',
+      message: 'Invalid parameter path',
+      detail: { name: 'Error', message: 'Invalid parameter path' },
+    },
+  ];
+  calls.length = 0;
+  const despite = await refreshAcsDevice(faultDevice._id);
+  assert.ok(despite.tasks.length > 0, 'Refresh still queues when /faults is unsupported');
+  assert.ok(!calls.some((c) => c.method === 'DELETE'));
+  assert.equal(faultStore.length, 1, 'unsupported NBI is not modified');
+  await assert.rejects(() => clearAcsDeviceFaults(faultDevice._id), /could not be read/);
+  nbiCollections = 'ok';
 } finally {
   globalThis.fetch = originalFetch;
 }
