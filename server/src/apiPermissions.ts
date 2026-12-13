@@ -21,6 +21,12 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/job-orders(\/|$)/, perms: ['job-orders'] },
   { re: /^\/invoices(\/|$)/, perms: ['invoices'] },
   { re: /^\/finance(\/|$)/, perms: ['finance'] },
+  // Command Center (dashboard) and Outage Monitor (uptime) send the same
+  // reminders as the Notifications page. Listed before the broader rule.
+  {
+    re: /^\/notifications\/(templates|send|merge-fields|audience)(\/|$)/,
+    perms: ['notifications', 'dashboard', 'uptime'],
+  },
   { re: /^\/notifications(\/|$)/, perms: ['notifications'] },
   { re: /^\/inventory(\/|$)/, perms: ['inventory'] },
   { re: /^\/pppoe(\/|$)/, perms: ['pppoe'] },

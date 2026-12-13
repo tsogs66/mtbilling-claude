@@ -5,9 +5,11 @@ import {
 } from 'recharts';
 import {
   Bookmark, Command, Copy, Download, ExternalLink, Filter, LayoutGrid, Maximize2, Minimize2, Radar, RefreshCw,
-  Rows3, Search, Timer, X, Zap,
+  Rows3, Search, Send, Timer, X, Zap,
 } from 'lucide-react';
 import Layout from '../components/Layout';
+import { Modal } from '../components/ui';
+import { ReminderComposer } from '../components/ReminderComposer';
 import CommandMap, { TONE_HEX } from '../components/command/CommandMap';
 import { Dot, money, num, PanelHead, pct, Popover, Reading, Readings, TONE_VAR } from '../components/command/kit';
 import CommandPalette, { type PaletteAction } from '../components/command/CommandPalette';
@@ -19,6 +21,7 @@ import {
   LENSES, QUEUES, queueCounts, queueFor, reminderText, riskTone, segmentBy, shortDay, summarize, toggle,
   type CcFeed, type CcFlag, type CcSubscriber, type Filters, type Lens, type QueueKey, type SavedView, type Segment,
 } from '../lib/commandModel';
+import { useMergeFields, useReminderCatalog } from '../lib/reminders';
 
 const PREFS_KEY = 'mt.cc.prefs';
 const VIEWS_KEY = 'mt.cc.views';
@@ -97,6 +100,14 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
   const [refreshing, setRefreshing] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [remindOpen, setRemindOpen] = useState(false);
+  const [remindIds, setRemindIds] = useState<number[]>([]);
+  const [remindChannel, setRemindChannel] = useState<'email' | 'sms' | 'both'>('sms');
+  const [remindSubject, setRemindSubject] = useState('');
+  const [remindMessage, setRemindMessage] = useState('');
+  const [remindBusy, setRemindBusy] = useState(false);
+  const catalog = useReminderCatalog();
+  const allRef = useRef<HTMLInputElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [follow, setFollow] = useState(false);
   const [bigMap, setBigMap] = useState(false);
@@ -190,6 +201,8 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
   const pace = useMemo(() => (feed ? buildPace(shown, feed.payments, feed) : null), [feed, shown]);
   const queueRows = useMemo(() => queueFor(shown, queue), [shown, queue]);
   const queueTotals = useMemo(() => queueCounts(shown), [shown]);
+  const queueIds = useMemo(() => queueRows.map((s) => s.id), [queueRows]);
+  const selectedInQueue = queueIds.filter((id) => picked.has(id)).length;
 
   const selected = useMemo(() => subs.find((s) => s.id === selectedId) || null, [subs, selectedId]);
 
@@ -217,6 +230,57 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
   const copyReminders = async (rows: CcSubscriber[]) => {
     const ok = await copyText(rows.map((s) => reminderText(s, money)).join('\n\n'));
     flash(ok ? `Copied ${rows.length} reminder${rows.length === 1 ? '' : 's'}` : 'Copy was blocked by the browser');
+  };
+
+  useEffect(() => {
+    if (allRef.current) allRef.current.indeterminate = selectedInQueue > 0 && selectedInQueue < queueIds.length;
+  }, [selectedInQueue, queueIds.length]);
+
+  const toggleSelectAll = () => {
+    setPicked((cur) => {
+      const next = new Set(cur);
+      const allOn = queueIds.length > 0 && queueIds.every((id) => next.has(id));
+      if (allOn) queueIds.forEach((id) => next.delete(id));
+      else queueIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+
+  const openRemind = (ids: number[]) => {
+    setRemindIds(ids);
+    setRemindOpen(true);
+  };
+
+  const remindPreviewId = useMemo(() => {
+    const inQueue = queueRows.find((s) => remindIds.includes(s.id));
+    return inQueue?.id ?? remindIds[0] ?? null;
+  }, [queueRows, remindIds]);
+  const { fields: remindFields, caption: remindCaption } = useMergeFields(remindPreviewId, remindOpen && remindIds.length > 0);
+
+  const sendReminders = async () => {
+    if (!remindMessage.trim()) {
+      flash('Write a reminder first');
+      return;
+    }
+    setRemindBusy(true);
+    try {
+      const r = await api.post('/notifications/send', {
+        channel: remindChannel,
+        target: 'selected',
+        clientIds: remindIds,
+        subject: remindSubject,
+        message: remindMessage,
+        type: 'bulk_reminder',
+      });
+      const sent = Number(r.data?.sent) || 0;
+      const skipped = Number(r.data?.skipped) || 0;
+      flash(`Reminder sent to ${sent} subscriber${sent === 1 ? '' : 's'} (${skipped} skipped, no contact on file)`);
+      setRemindOpen(false);
+    } catch (e: any) {
+      flash(e?.response?.data?.error || e?.message || 'Could not send reminders');
+    } finally {
+      setRemindBusy(false);
+    }
   };
 
   const saveView = () => {
@@ -463,6 +527,20 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
                         </button>
                       ))}
                     </div>
+                    <div className="cc-queuebar">
+                      <label className="cc-check">
+                        <input
+                          ref={allRef}
+                          type="checkbox"
+                          checked={queueIds.length > 0 && selectedInQueue === queueIds.length}
+                          onChange={toggleSelectAll}
+                          disabled={queueIds.length === 0}
+                          aria-label="Select all subscribers in this queue"
+                        />
+                        Select all{queueIds.length ? ` (${queueIds.length})` : ''}
+                      </label>
+                      <span>{picked.size} selected</span>
+                    </div>
                     <QueueList
                       rows={queueRows}
                       today={feed.today}
@@ -480,16 +558,27 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
                       }
                     />
                     <div className="cc-queuebar">
+                      <button
+                        type="button"
+                        className="cc-btn is-on"
+                        disabled={picked.size === 0}
+                        onClick={() => {
+                          const ids = queueRows.filter((s) => picked.has(s.id)).map((s) => s.id);
+                          const extra = [...picked].filter((id) => !ids.includes(id));
+                          openRemind([...ids, ...extra]);
+                        }}
+                      >
+                        <Send size={12} /> Send reminder{picked.size ? ` (${picked.size})` : ''}
+                      </button>
                       {picked.size > 0 ? (
                         <>
-                          <span>{picked.size} selected</span>
                           <button type="button" className="cc-link" onClick={() => copyReminders(subs.filter((s) => picked.has(s.id)))}><Copy size={12} /> Copy reminders</button>
                           <button type="button" className="cc-link" onClick={() => exportCsv(subs.filter((s) => picked.has(s.id)), 'selected')}><Download size={12} /> CSV</button>
                           <button type="button" className="cc-link" onClick={() => setPicked(new Set())}>Clear</button>
                         </>
                       ) : (
                         <>
-                          <span className="opacity-60">Tick rows to act on several at once</span>
+                          <span className="opacity-60">Tick rows, or select all, to remind several at once</span>
                           <button type="button" className="cc-link" onClick={() => exportCsv(queueRows, 'attention-queue')} disabled={queueRows.length === 0}><Download size={12} /> Export list</button>
                         </>
                       )}
@@ -593,7 +682,38 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
         )}
       </div>
 
-      <Drawer sub={selected} today={feed?.today || ''} onClose={() => setSelectedId(null)} onCopy={(s) => copyReminders([s])} onOpen={openInSubscribers} />
+      <Drawer sub={selected} today={feed?.today || ''} onClose={() => setSelectedId(null)} onCopy={(s) => copyReminders([s])} onRemind={(s) => openRemind([s.id])} onOpen={openInSubscribers} />
+      {remindOpen && (
+        <Modal
+          title="Send reminder"
+          subtitle={`${remindIds.length} subscriber${remindIds.length === 1 ? '' : 's'}`}
+          wide
+          onClose={() => { if (!remindBusy) setRemindOpen(false); }}
+          footer={
+            <>
+              <button type="button" className="btn-secondary w-full sm:w-auto" onClick={() => setRemindOpen(false)} disabled={remindBusy}>Cancel</button>
+              <button type="button" className="btn-primary w-full sm:w-auto" onClick={() => void sendReminders()} disabled={remindBusy || !remindMessage.trim()}>
+                <Send size={16} /> {remindBusy ? 'Sending…' : `Send to ${remindIds.length}`}
+              </button>
+            </>
+          }
+        >
+          <ReminderComposer
+            templates={catalog.templates}
+            tokens={catalog.tokens}
+            moreTokens={catalog.moreTokens}
+            channel={remindChannel}
+            onChannel={setRemindChannel}
+            subject={remindSubject}
+            onSubject={setRemindSubject}
+            message={remindMessage}
+            onMessage={setRemindMessage}
+            fields={remindFields}
+            previewCaption={remindCaption}
+            initialTemplateKey="payment_reminder"
+          />
+        </Modal>
+      )}
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
@@ -799,7 +919,7 @@ function ScopeGroup({ label, rows, isOn, onToggle }: { label: string; rows: Segm
   );
 }
 
-function Drawer({ sub, today, onClose, onCopy, onOpen }: { sub: CcSubscriber | null; today: string; onClose: () => void; onCopy: (s: CcSubscriber) => void; onOpen: (s: CcSubscriber) => void }) {
+function Drawer({ sub, today, onClose, onCopy, onRemind, onOpen }: { sub: CcSubscriber | null; today: string; onClose: () => void; onCopy: (s: CcSubscriber) => void; onRemind: (s: CcSubscriber) => void; onOpen: (s: CcSubscriber) => void }) {
   if (!sub) return null;
   const facts: [string, string][] = [
     ['Account', sub.account],
@@ -841,6 +961,9 @@ function Drawer({ sub, today, onClose, onCopy, onOpen }: { sub: CcSubscriber | n
         <Link className="cc-btn is-on justify-center" to={`/pppoe?q=${encodeURIComponent(sub.user)}`} onClick={() => onOpen(sub)}>
           <ExternalLink size={14} /> Open in subscribers
         </Link>
+        <button type="button" className="cc-btn is-on justify-center" onClick={() => onRemind(sub)}>
+          <Send size={14} /> Send a reminder
+        </button>
         <button type="button" className="cc-btn justify-center" onClick={() => onCopy(sub)}>
           <Copy size={14} /> Copy a reminder message
         </button>

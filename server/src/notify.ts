@@ -538,6 +538,8 @@ interface Client {
   account_number?: string | null;
   profile?: string | null;
   price?: number | null;
+  /** Open invoice balance, attached in bulk so fill does not query per token. */
+  open_balance?: number | null;
 }
 
 /**
@@ -579,30 +581,244 @@ function resolvePortalLink(): string {
   return 'portal';
 }
 
-// Personalize template tokens with the recipient's own details.
-function fillTemplate(text: string, client: Client, extras?: Record<string, string>): string {
-  if (!text) return text;
+function lookupIspName(): string {
+  try {
+    const row = db.prepare('SELECT name FROM company WHERE id = 1').get() as { name?: string } | undefined;
+    const name = String(row?.name || '').trim();
+    return name || 'ISP';
+  } catch {
+    return 'ISP';
+  }
+}
+
+function lookupOpenBalance(clientId: number): number {
+  if (!clientId) return 0;
+  try {
+    const row = db
+      .prepare(
+        `SELECT COALESCE(SUM(amount - amount_paid), 0) AS balance
+         FROM invoices
+         WHERE pppoe_user_id = ? AND status IN ('unpaid', 'partial', 'overdue')`
+      )
+      .get(clientId) as { balance: number } | undefined;
+    return Number(row?.balance) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Stamp open-invoice balances onto a batch so reminder fills stay one query. */
+export function attachOpenBalances<T extends { id: number; open_balance?: number | null }>(clients: T[]) {
+  if (!clients.length) return;
+  try {
+    const ids = clients.map((c) => Number(c.id)).filter((id) => id > 0);
+    if (!ids.length) return;
+    const ph = ids.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT pppoe_user_id AS id, COALESCE(SUM(amount - amount_paid), 0) AS balance
+         FROM invoices
+         WHERE status IN ('unpaid', 'partial', 'overdue') AND pppoe_user_id IN (${ph})
+         GROUP BY pppoe_user_id`
+      )
+      .all(...ids) as { id: number; balance: number }[];
+    const map = new Map(rows.map((r) => [Number(r.id), Number(r.balance) || 0]));
+    for (const c of clients) c.open_balance = map.get(Number(c.id)) || 0;
+  } catch {
+    for (const c of clients) if (c.open_balance == null) c.open_balance = 0;
+  }
+}
+
+/**
+ * Subscribers on the given NAP boxes. When `clientIds` is an array, only those
+ * accounts are returned (still limited to the chosen NAPs).
+ */
+export function subscribersOnNaps(napIds: number[], clientIds?: number[] | null): Client[] {
+  const ids = [...new Set(napIds.map(Number).filter((n) => n > 0))];
+  if (!ids.length) return [];
+  const ph = ids.map(() => '?').join(',');
+  let users = db.prepare(`SELECT * FROM pppoe_users WHERE nap_id IN (${ph})`).all(...ids) as Client[];
+  if (Array.isArray(clientIds)) {
+    const allow = new Set(clientIds.map(Number).filter((n) => n > 0));
+    users = users.filter((u) => allow.has(Number(u.id)));
+  }
+  return users;
+}
+
+/** Monthly rate plus open invoices — the same figure the Command Center queue shows. */
+function amountDue(client: Client): number {
+  const open = client.open_balance != null ? Number(client.open_balance) : lookupOpenBalance(client.id);
+  const price = Number(client.price) || 0;
+  const balance = Number.isFinite(open) && open > 0.009 ? open : 0;
+  return Math.round((balance + price) * 100) / 100;
+}
+
+function applyTokens(text: string, map: Record<string, string>): string {
+  return text.replace(/\{([a-z0-9_]+)\}/gi, (full, raw) => {
+    const key = String(raw).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : full;
+  });
+}
+
+/** Token values for one subscriber. Legacy `{name}` / `{account}` aliases stay filled. */
+export function templateFieldMap(client: Client, extras?: Record<string, string>): Record<string, string> {
+  const name = client.customer_name || client.username || '';
+  const account = client.account_number || '';
+  const due = (client.subscription_due || '').slice(0, 10);
   const amount = client.price != null ? formatCurrency(Number(client.price)) : '';
+  const balance = formatCurrency(amountDue(client));
   const password = extras?.password ?? extras?.default_password ?? String(client.contact || '').trim();
-  const portalUrl = String(extras?.portal_url ?? extras?.portal_link ?? resolvePortalLink())
+  const portalUrl = String(extras?.portal_url ?? extras?.portal_link ?? extras?.portal_address ?? resolvePortalLink())
     .trim()
     .replace(/^https?:\/\//i, '');
+  const isp = String(extras?.isp_name ?? extras?.isp ?? lookupIspName()).trim() || 'ISP';
   const map: Record<string, string> = {
-    name: client.customer_name || client.username || '',
-    account: client.account_number || '',
-    plan: client.profile || '',
+    subscriber_name: name,
+    name,
+    account_no: account,
+    account,
+    account_number: account,
+    due_date: due,
+    due,
+    account_balance: balance,
+    amount_due: balance,
+    balance,
     amount,
-    due: (client.subscription_due || '').slice(0, 10),
+    portal_address: portalUrl,
+    portal_url: portalUrl,
+    portal_link: portalUrl,
+    isp_name: isp,
+    isp,
+    plan: client.profile || '',
     username: client.username || '',
     password,
     default_password: password,
-    portal_url: portalUrl,
-    portal_link: portalUrl,
   };
-  return text.replace(
-    /\{(name|account|plan|amount|due|username|password|default_password|portal_url|portal_link)\}/gi,
-    (_m, k) => map[String(k).toLowerCase()] ?? ''
-  );
+  if (extras) {
+    for (const [k, v] of Object.entries(extras)) {
+      if (v == null) continue;
+      map[k.toLowerCase()] = String(v);
+    }
+    if (extras.portal_url || extras.portal_link || extras.portal_address) {
+      const p = String(extras.portal_url ?? extras.portal_link ?? extras.portal_address)
+        .trim()
+        .replace(/^https?:\/\//i, '');
+      map.portal_url = p;
+      map.portal_link = p;
+      map.portal_address = p;
+    }
+    if (extras.password || extras.default_password) {
+      const pw = String(extras.password ?? extras.default_password);
+      map.password = pw;
+      map.default_password = pw;
+    }
+    if (extras.name || extras.subscriber_name) {
+      const n = String(extras.subscriber_name ?? extras.name);
+      map.name = n;
+      map.subscriber_name = n;
+    }
+    if (extras.isp_name || extras.isp) {
+      const n = String(extras.isp_name ?? extras.isp);
+      map.isp_name = n;
+      map.isp = n;
+    }
+  }
+  return map;
+}
+
+// Personalize template tokens with the recipient's own details.
+export function fillTemplate(text: string, client: Client, extras?: Record<string, string>): string {
+  if (!text) return text;
+  return applyTokens(text, templateFieldMap(client, extras));
+}
+
+const CLIENT_FIELDS =
+  'SELECT id, username, customer_name, email, contact, subscription_due, account_number, profile, price FROM pppoe_users';
+
+export function mergeFieldsFor(clientId?: number | null): {
+  fields: Record<string, string>;
+  sample: boolean;
+  using: 'requested' | 'first' | 'sample';
+  subscriber: { id: number; name: string; account: string } | null;
+} | null {
+  let client: Client | undefined;
+  let using: 'requested' | 'first' | 'sample' = 'sample';
+  if (clientId) {
+    client = db.prepare(`${CLIENT_FIELDS} WHERE id = ?`).get(clientId) as Client | undefined;
+    if (!client) return null;
+    using = 'requested';
+  } else {
+    client = db.prepare(`${CLIENT_FIELDS} ORDER BY id LIMIT 1`).get() as Client | undefined;
+    using = client ? 'first' : 'sample';
+  }
+  if (!client) {
+    const portal = resolvePortalLink();
+    const isp = lookupIspName();
+    const money = formatCurrency(1500);
+    return {
+      sample: true,
+      using: 'sample',
+      subscriber: null,
+      fields: {
+        subscriber_name: 'Juan Dela Cruz',
+        name: 'Juan Dela Cruz',
+        account_no: '1001',
+        account: '1001',
+        account_number: '1001',
+        due_date: '2026-08-15',
+        due: '2026-08-15',
+        account_balance: money,
+        amount_due: money,
+        balance: money,
+        amount: money,
+        portal_address: portal,
+        portal_url: portal,
+        portal_link: portal,
+        isp_name: isp,
+        isp,
+        plan: 'Fiber 25',
+        username: 'juan.d',
+        password: '09171234567',
+        default_password: '09171234567',
+      },
+    };
+  }
+  attachOpenBalances([client]);
+  return {
+    sample: false,
+    using,
+    subscriber: {
+      id: client.id,
+      name: client.customer_name || client.username || '',
+      account: client.account_number || '',
+    },
+    fields: templateFieldMap(client),
+  };
+}
+
+export function listNotifyAudience() {
+  const naps = db
+    .prepare(
+      `SELECT n.id, n.name, n.code,
+              (SELECT COUNT(*) FROM pppoe_users u WHERE u.nap_id = n.id) AS subscriberCount
+       FROM naps n
+       WHERE COALESCE(n.kind, 'nap') = 'nap'
+       ORDER BY n.name COLLATE NOCASE`
+    )
+    .all();
+  const subscribers = db
+    .prepare(
+      `SELECT u.id, u.username,
+              COALESCE(NULLIF(u.customer_name, ''), u.username) AS customer,
+              COALESCE(NULLIF(u.account_number, ''), u.username) AS account,
+              u.email, u.contact, u.subscription_due AS due, u.price, u.profile AS plan,
+              u.nap_id AS napId, n.name AS napName
+       FROM pppoe_users u
+       LEFT JOIN naps n ON n.id = u.nap_id
+       ORDER BY customer COLLATE NOCASE`
+    )
+    .all();
+  return { naps, subscribers };
 }
 
 /** Same wording as the Notifications → Successful Installation template. */
@@ -801,16 +1017,16 @@ export async function sendManual(opts: {
   type?: string;
 }) {
   const channels: ('email' | 'sms')[] = opts.channel === 'both' ? ['email', 'sms'] : [opts.channel];
-  const base = 'SELECT id, username, customer_name, email, contact, subscription_due, account_number, profile, price FROM pppoe_users';
   let clients: Client[];
   if (opts.target === 'client' && opts.clientId) {
-    clients = db.prepare(`${base} WHERE id = ?`).all(opts.clientId) as Client[];
+    clients = db.prepare(`${CLIENT_FIELDS} WHERE id = ?`).all(opts.clientId) as Client[];
   } else if (opts.target === 'selected' && opts.clientIds?.length) {
     const ph = opts.clientIds.map(() => '?').join(',');
-    clients = db.prepare(`${base} WHERE id IN (${ph})`).all(...opts.clientIds) as Client[];
+    clients = db.prepare(`${CLIENT_FIELDS} WHERE id IN (${ph})`).all(...opts.clientIds) as Client[];
   } else {
-    clients = db.prepare(base).all() as Client[];
+    clients = db.prepare(CLIENT_FIELDS).all() as Client[];
   }
+  attachOpenBalances(clients);
   let sent = 0;
   let skipped = 0;
   for (const c of clients) {
