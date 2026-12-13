@@ -11,6 +11,7 @@ import { api, peso } from '../api';
 import { openReceiptForPrint, type PaymentReceipt } from '../lib/receiptPrint';
 import { openSalesReportPrint } from '../lib/invoicePrint';
 import { useCompany } from '../context/CompanyContext';
+import { useAuth } from '../context/AuthContext';
 
 type Group = 'month' | 'year';
 
@@ -28,11 +29,20 @@ function defaultTo() {
   return new Date().toISOString().slice(0, 10);
 }
 
-const isCancel = (t: any) => String(t.type || '').includes('cancel');
+const isCancel = (t: any) =>
+  String(t.type || '').includes('cancel') || !!t.reversedAt || String(t.type || '') === 'reversal';
 const typeLabel = (t: any) => String(t.type || 'other').replace(/_/g, ' ');
+const sourceLabel = (t: any) => {
+  const src = String(t.channelLabel || t.channel || typeLabel(t));
+  if (String(t.type) === 'reversal' || t.reversesTransactionId) return `Reversal · ${src}`;
+  return src;
+};
+const canReverseRow = (t: any) =>
+  String(t.type || '') === 'payment' && !t.reversedAt && Number(t.amount) > 0;
 
 export default function SalesReport() {
   const { company } = useCompany();
+  const { canWrite } = useAuth();
   const [range, setRange] = useState<Group>('month');
   const [from, setFrom] = useState(defaultFrom);
   const [to, setTo] = useState(defaultTo);
@@ -45,6 +55,7 @@ export default function SalesReport() {
   const [clearMonth, setClearMonth] = useState('');
   const [busy, setBusy] = useState(false);
   const [reprintId, setReprintId] = useState<number | null>(null);
+  const [reversingId, setReversingId] = useState<number | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<PaymentReceipt | null>(null);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
@@ -116,6 +127,32 @@ export default function SalesReport() {
     }
   };
 
+  const reversePayment = async (t: any) => {
+    const reason = window.prompt(
+      `Reverse this ${sourceLabel(t)} payment of ${peso(t.amount)} for ${t.customer || 'this subscriber'}? Enter a reason. The original row stays on the ledger and an offsetting reversal is posted.`
+    );
+    if (reason == null || !reason.trim()) return;
+    if (
+      !window.confirm(
+        'This restores invoice balance and rolls back any months this payment added. Continue?'
+      )
+    ) {
+      return;
+    }
+    setReversingId(t.id);
+    try {
+      await api.post(`/sales/transactions/${t.id}/reverse`, { reason: reason.trim() });
+      setFlash({ type: 'success', msg: `Reversed ${sourceLabel(t)} payment for ${t.customer || 'subscriber'}.` });
+      loadSales();
+      loadTx();
+      if (periodTx) void openPeriod(periodLabel);
+    } catch (e: any) {
+      setFlash({ type: 'error', msg: e?.response?.data?.error || 'Reversal failed' });
+    } finally {
+      setReversingId(null);
+    }
+  };
+
   const reprintReceipt = async (txId: number) => {
     setReprintId(txId);
     try {
@@ -144,7 +181,7 @@ export default function SalesReport() {
   const typeMix = useMemo(() => {
     const map = new Map<string, { type: string; amount: number; count: number; cancel: boolean }>();
     for (const t of ledger) {
-      const key = typeLabel(t);
+      const key = sourceLabel(t);
       const cur = map.get(key) || { type: key, amount: 0, count: 0, cancel: isCancel(t) };
       cur.amount += Number(t.amount || 0);
       cur.count += 1;
@@ -159,8 +196,11 @@ export default function SalesReport() {
     () =>
       ledger.filter(
         (t) =>
-          (!typeFilter || typeLabel(t) === typeFilter) &&
-          (!term || String(t.customer || '').toLowerCase().includes(term) || typeLabel(t).includes(term)),
+          (!typeFilter || sourceLabel(t) === typeFilter) &&
+          (!term ||
+            String(t.customer || '').toLowerCase().includes(term) ||
+            sourceLabel(t).toLowerCase().includes(term) ||
+            typeLabel(t).includes(term)),
       ),
     [ledger, typeFilter, term],
   );
@@ -171,8 +211,14 @@ export default function SalesReport() {
     { key: 'customer', label: 'Customer', render: (t) => <span className="font-medium">{t.customer || '\u2014'}</span> },
     {
       key: 'type',
-      label: 'Type',
-      render: (t) => <span className="capitalize" style={isCancel(t) ? { color: TONE_VAR.bad } : { opacity: 0.75 }}>{typeLabel(t)}</span>,
+      label: 'Source',
+      render: (t) => (
+        <span className="capitalize" style={isCancel(t) ? { color: TONE_VAR.bad } : { opacity: 0.75 }}>
+          {sourceLabel(t)}
+          {t.orNumber ? <span className="block text-[10px] opacity-70">{t.orNumber}</span> : null}
+          {t.reversedAt && String(t.type) === 'payment' ? <span className="block text-[10px]">Reversed</span> : null}
+        </span>
+      ),
     },
     { key: 'amount', label: 'Amount', align: 'right', render: (t) => <span className="font-semibold">{peso(t.amount)}</span> },
     {
@@ -180,10 +226,23 @@ export default function SalesReport() {
       label: '',
       align: 'right',
       render: (t) => (
-        <button type="button" className="cc-link" disabled={reprintId === t.id} onClick={() => reprintReceipt(t.id)}>
-          {reprintId === t.id ? <Loader2 size={12} className="animate-spin" /> : <Printer size={12} />}
-          Receipt
-        </button>
+        <span className="inline-flex items-center gap-3">
+          <button type="button" className="cc-link" disabled={reprintId === t.id} onClick={() => reprintReceipt(t.id)}>
+            {reprintId === t.id ? <Loader2 size={12} className="animate-spin" /> : <Printer size={12} />}
+            Receipt
+          </button>
+          {canWrite && canReverseRow(t) && (
+            <button
+              type="button"
+              className="cc-link"
+              style={{ color: TONE_VAR.bad }}
+              disabled={reversingId === t.id}
+              onClick={() => void reversePayment(t)}
+            >
+              {reversingId === t.id ? 'Reversing…' : 'Reverse'}
+            </button>
+          )}
+        </span>
       ),
     },
   ];
@@ -196,7 +255,7 @@ export default function SalesReport() {
       total: Number(sales?.total || 0),
       rows: series.map((s) => ({ label: s.label, value: Number(s.value || 0) })),
       meta: `${sales?.transactions ?? 0} transactions \u00b7 avg/day ${peso(sales?.avgPerDay ?? 0)} \u00b7 best ${peso(sales?.best ?? 0)}`,
-      transactions: ledger.slice(0, 200).map((t: any) => ({ date: t.date, customer: t.customer, amount: t.amount, type: t.type })),
+      transactions: ledger.slice(0, 200).map((t: any) => ({ date: t.date, customer: t.customer, amount: t.amount, type: sourceLabel(t) })),
     });
 
   const printPeriod = () => {
@@ -208,15 +267,15 @@ export default function SalesReport() {
       rangeLabel: periodLabel,
       total,
       rows: [{ label: periodLabel, value: total }],
-      transactions: periodTx.map((t) => ({ date: t.date, customer: t.customer, amount: t.amount, type: t.type })),
+      transactions: periodTx.map((t) => ({ date: t.date, customer: t.customer, amount: t.amount, type: sourceLabel(t) })),
     });
   };
 
   const exportCsv = () =>
     downloadCsv(
       `sales-${periodLabel || rangeLabel.replace(/\s/g, '')}.csv`,
-      ['Date', 'Customer', 'Type', 'Amount'],
-      shown.map((t) => [t.date, t.customer, typeLabel(t), t.amount]),
+      ['Date', 'Customer', 'Source', 'Amount', 'OR'],
+      shown.map((t) => [t.date, t.customer, sourceLabel(t), t.amount, t.orNumber || '']),
     );
 
   return (

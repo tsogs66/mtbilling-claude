@@ -15,6 +15,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/(roles|panel-users)(\/|$)/, perms: ['roles'] },
   { re: /^\/(db\/backup|db\/backups|db\/restore)/, perms: ['settings'] },
   { re: /^\/payment-links(\/|$)/, perms: ['sales'] },
+  // Voiding a posted payment is cashier work, same as reversing an official receipt.
+  { re: /^\/sales\/transactions\/\d+\/reverse$/, perms: ['sales', 'invoices', 'finance'] },
   { re: /^\/merchant-deposits(\/|$)/, perms: ['sales'] },
   { re: /^\/merchants(\/|$)/, perms: ['roles'] },
   { re: /^\/cashiers(\/|$)/, perms: ['roles'] },

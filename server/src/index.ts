@@ -119,6 +119,8 @@ import {
   rejectPaymentProof,
   getPaymentLinkPublic,
   markPaymentLinkPaid,
+  paymentChannelLabel,
+  reversePostedPayment,
   listPaymentLinks,
   ensureFreshPayLink,
   resolvePublicBaseUrl,
@@ -1615,12 +1617,22 @@ app.get('/api/sales', (req, res) => {
   res.json({ series, total, transactions, avgPerDay, best, today });
 });
 
+const SALES_TX_COLUMNS = `id, customer_name AS customer, amount, type, channel, method,
+  or_number AS orNumber, reversed_at AS reversedAt, reverses_transaction_id AS reversesTransactionId,
+  created_at AS date`;
+
+function presentSalesRows(rows: any[]) {
+  return rows.map((t) => ({
+    ...t,
+    channelLabel: paymentChannelLabel(t.channel),
+  }));
+}
+
 app.get('/api/sales/transactions', (req, res) => {
   const period = req.query.period ? String(req.query.period) : '';
   const fromQ = req.query.from ? String(req.query.from).slice(0, 10) : '';
   const toQ = req.query.to ? String(req.query.to).slice(0, 10) : '';
-  let sql =
-    'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions WHERE 1=1';
+  let sql = `SELECT ${SALES_TX_COLUMNS} FROM transactions WHERE 1=1`;
   const params: string[] = [];
   if (/^\d{4}-\d{2}-\d{2}$/.test(fromQ) && /^\d{4}-\d{2}-\d{2}$/.test(toQ)) {
     sql += ' AND created_at >= ? AND created_at <= ?';
@@ -1634,18 +1646,16 @@ app.get('/api/sales/transactions', (req, res) => {
   } else if (/^\d{4}-W\d{2}$/.test(period)) {
     // Filter in JS for ISO week labels
     const all = db
-      .prepare(
-        'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions ORDER BY created_at DESC LIMIT 5000'
-      )
+      .prepare(`SELECT ${SALES_TX_COLUMNS} FROM transactions ORDER BY created_at DESC LIMIT 5000`)
       .all() as any[];
     const filtered = all.filter((t) => isoWeek(new Date(t.date)) === period);
-    return res.json(filtered.slice(0, 500));
+    return res.json(presentSalesRows(filtered.slice(0, 500)));
   } else if (/^\d{4}$/.test(period)) {
     sql += ' AND substr(created_at,1,4) = ?';
     params.push(period);
   }
   sql += ' ORDER BY created_at DESC LIMIT 500';
-  res.json(db.prepare(sql).all(...params));
+  res.json(presentSalesRows(db.prepare(sql).all(...params) as any[]));
 });
 
 app.get('/api/sales/transactions/:id/receipt', (req, res) => {
@@ -1656,6 +1666,25 @@ app.get('/api/sales/transactions/:id/receipt', (req, res) => {
   const receipt = getTransactionReceipt(id);
   if (!receipt) return res.status(404).json({ error: 'Transaction not found' });
   res.json({ receipt });
+});
+
+app.post('/api/sales/transactions/:id/reverse', async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ error: 'Invalid transaction id' });
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'A reason is required to reverse a payment' });
+  try {
+    const result = await reversePostedPayment(id, {
+      reason,
+      reversedBy: req.user?.username || 'staff',
+      cashierUserId: req.user?.id ?? null,
+    });
+    res.json(result);
+  } catch (e: any) {
+    const msg = e?.message || 'Reversal failed';
+    const code = /not found/i.test(msg) ? 404 : 400;
+    res.status(code).json({ error: msg });
+  }
 });
 
 app.delete('/api/sales/transactions', (req, res) => {
@@ -2408,7 +2437,7 @@ app.post('/api/pppoe/users/bulk-delete', async (req, res) => {
 // Execute a payment: extends the subscription by whole month(s) from the
 // existing expiration date (preserving day-of-month, never re-anchored to the
 // payment day) and records the transaction.
-app.post('/api/pppoe/users/:id/payment', async (req, res) => {
+app.post('/api/pppoe/users/:id/payment', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const b = req.body || {};
   try {
@@ -2444,7 +2473,12 @@ app.post('/api/pppoe/users/:id/payment', async (req, res) => {
       payment_date: b.payment_date,
       discount_days: b.discount_days,
       amount,
-      source: 'admin',
+      channel: 'counter',
+      method: b.method || 'cash',
+      note: b.note || null,
+      source: 'counter',
+      cashierUserId: req.user?.id ?? null,
+      cashierUsername: req.user?.username ?? null,
     });
     // Email/SMS are notifications, not part of the transaction, so they must
     // never hold up the response — a slow gateway here previously stacked a
@@ -2508,7 +2542,7 @@ app.post('/api/pppoe/users/:id/billing-correction', (req, res) => {
 app.get('/api/payment-links', (_req, res) => {
   const resolved = resolvePublicBaseUrl();
   res.json({
-    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled'] }),
+    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled', 'reversed'] }),
     paid: listPaymentLinks(500, { status: 'paid' }),
     cancelled: listPaymentLinks(200, { status: 'cancelled', payChannel: 'cash' }),
     publicBaseUrl: resolved.baseUrl || null,

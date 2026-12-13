@@ -25,6 +25,11 @@ assert.deepEqual(need('/isp/radius-users'), ['settings'], 'radius export');
 // Specific operations-desk rules must win over the generic /isp catch-all.
 assert.deepEqual(need('/isp/payments', 'POST'), ['sales', 'invoices', 'finance'], 'take payment');
 assert.deepEqual(need('/isp/payments/4/reverse', 'POST'), ['sales', 'invoices', 'finance'], 'reverse');
+assert.deepEqual(
+  need('/sales/transactions/9/reverse', 'POST'),
+  ['sales', 'invoices', 'finance'],
+  'ledger reversal'
+);
 assert.deepEqual(need('/isp/cashier-close', 'POST'), ['sales', 'invoices', 'finance'], 'drawer close');
 assert.deepEqual(need('/isp/finance'), ['sales', 'invoices', 'finance'], 'collections');
 assert.deepEqual(need('/isp/subscribers/12/cpe', 'POST'), ['network', 'tech-tools'], 'cpe push');
