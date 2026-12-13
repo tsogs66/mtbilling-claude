@@ -5,8 +5,8 @@ import { useCompany } from '../context/CompanyContext';
 import {
   Loader2, Lock, User, ArrowRight, Shield, Copy, CheckCircle2, KeyRound, ArrowLeft,
   Network, Users, BarChart3, TerminalSquare, Wifi, Map, Bot, X, Menu, Sparkles,
-  LayoutDashboard, Share2, PieChart, ShieldAlert, FileText, TrendingUp, Link2, Bell,
-  ClipboardList, Boxes, Cable, ScanSearch, FileCode2, Globe2, Globe, Cloud,
+  LayoutDashboard, Share2, PieChart, FileText, TrendingUp, Link2, Bell,
+  ClipboardList, Boxes, Cable, FileCode2, Globe2, Globe, Cloud,
   Activity, Satellite, RadioTower, ScrollText, Building2, Settings, ShieldCheck, DownloadCloud,
 } from 'lucide-react';
 import { FormField } from '../components/ui';
@@ -95,11 +95,9 @@ const SNAPSHOTS = [
 /** Brief catalog of every major panel feature (matches sidebar purpose groups). */
 const ALL_FEATURES: { icon: typeof Users; title: string; text: string; group: string }[] = [
   { group: 'Overview', icon: LayoutDashboard, title: 'Dashboard', text: 'Subscriber status tiles, MRR/AR snapshot, host health, and live interface traffic.' },
-  { group: 'Subscribers & Access', icon: Users, title: 'PPPoE Management', text: 'Secrets, plans, expiry protocols, bulk actions, and payment processing.' },
-  { group: 'Subscribers & Access', icon: Share2, title: 'IPoE Management', text: 'DHCP leases and IPoE plans alongside PPPoE for hybrid access networks.' },
+  { group: 'Subscribers & Access', icon: Users, title: 'PPPoE Management', text: 'Secrets, plans, expiry protocols, usage stats, and fair-use alerts in one subscriber workspace.' },
+  { group: 'Subscribers & Access', icon: Share2, title: 'IPoE Management', text: 'DHCP leases, pay links, CSV import, and rogue MAC blocking for hybrid access networks.' },
   { group: 'Subscribers & Access', icon: Wifi, title: 'Hotspot', text: 'Vouchers, user profiles, and guest Wi‑Fi without a separate portal stack.' },
-  { group: 'Subscribers & Access', icon: PieChart, title: 'Usage Stats', text: 'Per-subscriber download/upload trends to spot heavy users early.' },
-  { group: 'Subscribers & Access', icon: ShieldAlert, title: 'Fair Use Alerts', text: 'Threshold alerts when a plan’s fair-use cap is approached or exceeded.' },
   { group: 'Billing & Payments', icon: BarChart3, title: 'Sales Report', text: 'Daily/period collections with charts for cashiers and owners.' },
   { group: 'Billing & Payments', icon: FileText, title: 'Invoices & AR', text: 'Accounts receivable and printable invoices tied to subscribers.' },
   { group: 'Billing & Payments', icon: TrendingUp, title: 'Finance & MRR', text: 'Projected monthly recurring revenue, income, and expense tracking.' },
@@ -108,7 +106,6 @@ const ALL_FEATURES: { icon: typeof Users; title: string; text: string; group: st
   { group: 'Field Operations', icon: ClipboardList, title: 'Job Orders', text: 'Install/repair tickets for field techs with status tracking.' },
   { group: 'Field Operations', icon: Boxes, title: 'Stock & Inventory', text: 'Fiber, ONU, and materials on hand for jobs and installs.' },
   { group: 'Field Operations', icon: Cable, title: 'Tech Tools', text: 'Splitter loss and field calculators for outdoor teams.' },
-  { group: 'Field Operations', icon: ScanSearch, title: 'Rogue MACs', text: 'Find unexpected MAC addresses on the access network.' },
   { group: 'Network & Infrastructure', icon: Network, title: 'Network', text: 'MikroTik routers, credentials, and sync status.' },
   { group: 'Network & Infrastructure', icon: Map, title: 'Topology', text: 'Map of clients, NAPs, and links for planning and fault find.' },
   { group: 'Network & Infrastructure', icon: TerminalSquare, title: 'Network Terminal', text: 'In-browser terminal to routers for quick diagnostics.' },

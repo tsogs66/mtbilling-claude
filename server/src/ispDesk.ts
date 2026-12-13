@@ -637,7 +637,65 @@ export function publicAreaStatus() {
   return { branch: s.branch_name || 'Main', outages, updatedAt: new Date().toISOString() };
 }
 
-/** When a job is first completed, deduct listed stock and store the ONU serial on the subscriber. */
+export type JobMaterialLine = { inventoryId: number; qty: number };
+
+/**
+ * Accept the historical `[{inventoryId, qty}]` shape and a few aliases
+ * (`inventory_id` / `quantity` / `id`) so older job rows still deduct.
+ * Lines for the same item are summed. Non-arrays and broken JSON throw.
+ */
+export function parseJobMaterials(raw: unknown): JobMaterialLine[] {
+  if (raw == null) return [];
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (typeof raw === 'string' && !text) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('materials-json-invalid');
+    }
+  }
+  if (!Array.isArray(parsed)) throw new Error('materials-json-invalid');
+  const merged = new Map<number, number>();
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const inventoryId = Number(row.inventoryId ?? row.inventory_id ?? row.id);
+    const qty = Math.max(0, Number(row.qty ?? row.quantity) || 0);
+    if (!Number.isFinite(inventoryId) || inventoryId <= 0 || !qty) continue;
+    merged.set(inventoryId, (merged.get(inventoryId) || 0) + qty);
+  }
+  return [...merged.entries()].map(([inventoryId, qty]) => ({ inventoryId, qty }));
+}
+
+/** Canonical JSON stored on the job. Blank input becomes null (no materials). */
+export function normalizeMaterialsJson(raw: unknown): string | null {
+  if (raw == null) return null;
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  return JSON.stringify(parseJobMaterials(raw));
+}
+
+/** Apply the difference between two material lists. Positive delta consumes stock. */
+export function applyMaterialStockDelta(beforeRaw: unknown, afterRaw: unknown) {
+  const before = new Map(parseJobMaterials(beforeRaw ?? '').map((l) => [l.inventoryId, l.qty]));
+  const after = new Map(parseJobMaterials(afterRaw ?? '').map((l) => [l.inventoryId, l.qty]));
+  const ids = new Set<number>([...before.keys(), ...after.keys()]);
+  const tx = db.transaction(() => {
+    for (const id of ids) {
+      const delta = (after.get(id) || 0) - (before.get(id) || 0);
+      if (!delta) continue;
+      if (delta > 0) {
+        db.prepare('UPDATE inventory SET quantity = MAX(0, COALESCE(quantity,0) - ?) WHERE id = ?').run(delta, id);
+      } else {
+        db.prepare('UPDATE inventory SET quantity = COALESCE(quantity,0) + ? WHERE id = ?').run(-delta, id);
+      }
+    }
+  });
+  tx();
+}
+
+/** When a job is completed, deduct listed stock once and store the ONU serial on the subscriber. */
 export function finalizeJobOrder(id: number, previousStatus: string) {
   const job = db.prepare('SELECT * FROM job_orders WHERE id = ?').get(id) as {
     status: string;
@@ -647,36 +705,26 @@ export function finalizeJobOrder(id: number, previousStatus: string) {
     pppoe_user_id: number | null;
   } | undefined;
   if (!job) return;
-  if (previousStatus === 'completed' || job.status !== 'completed') return;
-  if (job.onu_serial && job.pppoe_user_id) {
+  if (job.status !== 'completed') return;
+  const firstCompletion = previousStatus !== 'completed';
+  if (firstCompletion && job.onu_serial && job.pppoe_user_id) {
     // Record the ONU only. `online` is owned by the router poll — writing it
     // here made a completed install look connected until the next poll
     // corrected it, which hid genuinely dead installs from NAP dispatch.
     db.prepare(`UPDATE pppoe_users SET onu_serial = ? WHERE id = ?`).run(job.onu_serial, job.pppoe_user_id);
   }
   if (job.stock_applied) return;
-  let items: { inventoryId?: number; qty?: number }[] = [];
-  if (job.materials_json && job.materials_json.trim()) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(job.materials_json);
-    } catch {
-      throw new Error('materials-json-invalid');
-    }
-    if (!Array.isArray(parsed)) throw new Error('materials-json-invalid');
-    items = parsed as { inventoryId?: number; qty?: number }[];
-  }
+  const items = parseJobMaterials(job.materials_json);
   const tx = db.transaction(() => {
     for (const item of items) {
-      const invId = Number(item.inventoryId);
-      const qty = Math.max(0, Number(item.qty) || 0);
-      if (!invId || !qty) continue;
-      db.prepare('UPDATE inventory SET quantity = MAX(0, COALESCE(quantity,0) - ?) WHERE id = ?').run(qty, invId);
+      db.prepare('UPDATE inventory SET quantity = MAX(0, COALESCE(quantity,0) - ?) WHERE id = ?').run(
+        item.qty,
+        item.inventoryId
+      );
     }
     db.prepare('UPDATE job_orders SET stock_applied = 1 WHERE id = ?').run(id);
   });
-  if (items.length) tx();
-  else db.prepare('UPDATE job_orders SET stock_applied = 1 WHERE id = ?').run(id);
+  tx();
 }
 
 export async function cpeAction(

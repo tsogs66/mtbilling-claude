@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Trash2,
-  RefreshCw, Lock, Unlock, Banknote, Loader2, ClipboardCheck,
+  RefreshCw, Lock, Unlock, Banknote, Loader2, ClipboardCheck, FileDown, FileUp,
+  Send, Link2, Mail, MessageSquare, ShieldAlert,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
@@ -11,6 +13,9 @@ import {
 import { api, peso } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 import { TrafficPair } from '../lib/traffic';
+import { copyTextOrPrompt } from '../lib/clipboard';
+import { parseCsvObjects } from '../lib/csv';
+import RogueMacs from './RogueMacs';
 
 /** Server-side progress for a running IPoE expiry-protocol run. */
 type IpoeRecheckJob = {
@@ -32,10 +37,30 @@ const TABS = [
   { key: 'profiles', label: 'Profiles', icon: Layers },
   { key: 'servers', label: 'Servers', icon: Server },
   { key: 'plans', label: 'Billing Plans', icon: ReceiptText },
+  { key: 'rogue', label: 'Rogue MACs', icon: ShieldAlert },
 ];
+const IPOE_TAB_KEYS = TABS.map((t) => t.key);
 
 export default function IPoE() {
-  const [tab, setTab] = useState('users');
+  const navigate = useNavigate();
+  const [, setSearchParams] = useSearchParams();
+  const [tab, setTabState] = useState(() => {
+    try {
+      const initial = new URLSearchParams(window.location.search).get('tab') || '';
+      return IPOE_TAB_KEYS.includes(initial) ? initial : 'users';
+    } catch {
+      return 'users';
+    }
+  });
+  const setTab = (next: string) => {
+    setTabState(next);
+    setSearchParams((prev) => {
+      const p = new URLSearchParams(prev);
+      if (next === 'users') p.delete('tab');
+      else p.set('tab', next);
+      return p;
+    }, { replace: true });
+  };
   const [leases, setLeases] = useState<any[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
   const [profiles, setProfiles] = useState<any[]>([]);
@@ -64,6 +89,10 @@ export default function IPoE() {
   const [recheckPreview, setRecheckPreview] = useState<any | null>(null);
   const [recheckResult, setRecheckResult] = useState<any | null>(null);
   const [recheckJob, setRecheckJob] = useState<IpoeRecheckJob | null>(null);
+  const [payLinkFor, setPayLinkFor] = useState<any | null>(null);
+  const [payLinkBusy, setPayLinkBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
   const { current } = useRouterDevice();
 
   const showToast = (msg: string) => {
@@ -292,6 +321,111 @@ export default function IPoE() {
     }
   };
 
+  const resolvePayUrl = (data: { url?: string; path?: string; token?: string }) => {
+    if (typeof data.url === 'string' && /^https?:\/\//i.test(data.url)) return data.url;
+    const path = data.path || (data.token ? `/pay/${data.token}` : '');
+    if (!path) return '';
+    return `${window.location.origin}${path.startsWith('/') ? path : `/${path}`}`;
+  };
+
+  const openSubscriber = async (lease: any) => {
+    try {
+      if (lease.subscriberId) {
+        navigate(`/ops?subscriber=${lease.subscriberId}`);
+        return;
+      }
+      const r = await api.post(`/ipoe/leases/${encodeURIComponent(lease.mac)}/ensure-subscriber`, {
+        routerId: current?.id,
+      });
+      navigate(`/ops?subscriber=${r.data.id}`);
+    } catch (e: any) {
+      showToast(e?.response?.data?.error || 'Could not open subscriber record');
+    }
+  };
+
+  const sendPayLink = async (channels: Array<'email' | 'sms'> | 'copy') => {
+    if (!payLinkFor) return;
+    setPayLinkBusy(true);
+    try {
+      const r = await api.post(`/ipoe/leases/${encodeURIComponent(payLinkFor.mac)}/payment-link`, {
+        fallbackOrigin: window.location.origin,
+        withinDays: 10,
+        routerId: current?.id,
+        channels: channels === 'copy' ? [] : channels,
+      });
+      const full = resolvePayUrl(r.data);
+      if (channels === 'copy') {
+        if (!full) {
+          showToast('Pay link was created but URL is empty.');
+          return;
+        }
+        const ok = await copyTextOrPrompt(full, `Pay link for ${payLinkFor.name || payLinkFor.mac} — copy:`);
+        showToast(ok ? `Pay link copied for ${payLinkFor.name || payLinkFor.mac}` : 'Pay link ready — copy from the dialog');
+      } else {
+        const sent = Array.isArray(r.data.notified) ? r.data.notified : [];
+        showToast(
+          sent.length
+            ? `Payment link sent via ${sent.join(' + ')}`
+            : `Link created for ${payLinkFor.name || payLinkFor.mac} (no email/SMS contact configured)`
+        );
+      }
+      setPayLinkFor(null);
+      loadLeases(undefined, { silent: true });
+    } catch (e: any) {
+      showToast(e?.response?.data?.error || e?.response?.data?.message || 'Could not send pay link');
+    } finally {
+      setPayLinkBusy(false);
+    }
+  };
+
+  const exportCsv = async () => {
+    try {
+      const routerQ = current?.id ? `?routerId=${current.id}` : '';
+      const r = await api.get(`/ipoe/leases/export.csv${routerQ}`, { responseType: 'blob' });
+      const url = URL.createObjectURL(r.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ipoe-leases-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      showToast('Export failed.');
+    }
+  };
+
+  const importCsvFile = async (file: File) => {
+    setImportBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = parseCsvObjects(text);
+      if (!parsed.length) {
+        showToast('CSV has no data rows.');
+        return;
+      }
+      const leases = parsed.map((row) => ({
+        mac: row.mac || row.MAC || row.mac_address || '',
+        name: row.name || row.customer || row.customer_name || '',
+        plan: row.plan || row.plan_name || row.profile || '',
+        due: row.due || row.due_at || row.subscription_due || '',
+        payment: row.payment || row.payment_status || row.status || '',
+        email: row.email || '',
+        contact: row.contact || row.phone || row.mobile || '',
+        comment: row.comment || '',
+      }));
+      const r = await api.post('/ipoe/leases/import-batch', { leases });
+      const updated = Number(r.data.updated) || 0;
+      const failed = Array.isArray(r.data.failed) ? r.data.failed.length : 0;
+      showToast(`Updated ${updated} lease(s)${failed ? `, ${failed} failed` : ''}.`);
+      loadLeases();
+    } catch (e: any) {
+      showToast(e?.response?.data?.error || 'Import failed.');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   const sectionTitle =
     tab === 'users' ? 'DHCP Leases' : tab === 'offline' ? 'Offline Leases' : tab === 'active' ? 'Active Connections' : '';
   const sectionSub =
@@ -340,7 +474,14 @@ export default function IPoE() {
       lastSeen: l.lastSeen,
     },
     cells: [
-      <span className="font-semibold text-slate-800">{l.name}</span>,
+      <button
+        type="button"
+        className="font-semibold text-brand-700 hover:underline text-left"
+        title="Open subscriber record"
+        onClick={() => openSubscriber(l)}
+      >
+        {l.name}
+      </button>,
       <span className="font-mono text-xs">{l.address}</span>,
       <span className="font-mono text-xs">{l.mac}</span>,
       l.host,
@@ -366,6 +507,7 @@ export default function IPoE() {
       <span className="text-xs font-mono">{l.expires || '—'}</span>,
       <span className="text-xs font-mono">{l.lastSeen || '—'}</span>,
       <div className="flex justify-end gap-1">
+        <IconAction icon={Send} title="Send pay link" tone="sky" onClick={() => setPayLinkFor(l)} />
         <IconAction icon={Pencil} title="Edit" tone="sky" onClick={() => setEditLease(l)} />
         <IconAction icon={Banknote} title="Payment" tone="emerald" onClick={() => setPayLease(l)} />
         <IconAction
@@ -398,6 +540,29 @@ export default function IPoE() {
                   <button type="button" className="btn-secondary" onClick={() => loadLeases()} disabled={busy || !current}>
                     <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Refresh
                   </button>
+                  <button type="button" className="btn-secondary" onClick={exportCsv} title="Export leases and billing fields to CSV">
+                    <FileDown size={16} /> Export CSV
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => importFileRef.current?.click()}
+                    disabled={importBusy}
+                    title="Update lease billing fields from a CSV (mac column required)"
+                  >
+                    <FileUp size={16} /> {importBusy ? 'Importing…' : 'Import CSV'}
+                  </button>
+                  <input
+                    ref={importFileRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) importCsvFile(file);
+                    }}
+                  />
                   <button
                     type="button"
                     className="btn-secondary text-amber-800 border-amber-200 hover:bg-amber-50"
@@ -421,6 +586,12 @@ export default function IPoE() {
               <DataTable columns={leaseColumns} rows={leaseRows} emptyMessage="No DHCP leases found." />
             </div>
           </>
+        )}
+
+        {tab === 'rogue' && (
+          <div className="p-4">
+            <RogueMacs embedded />
+          </div>
         )}
 
         {tab === 'profiles' && (
@@ -847,6 +1018,35 @@ export default function IPoE() {
                 <> · Router errors: <b className="text-rose-600">{recheckResult.result.routerErrors}</b></>
               )}
             </p>
+          </div>
+        </Modal>
+      )}
+
+      {payLinkFor && (
+        <Modal
+          title="Send payment link"
+          subtitle={`${payLinkFor.name || payLinkFor.mac} · expired or due within 10 days`}
+          onClose={() => !payLinkBusy && setPayLinkFor(null)}
+          maxWidth="sm"
+          footer={
+            <button type="button" className="btn-secondary w-full sm:w-auto" disabled={payLinkBusy} onClick={() => setPayLinkFor(null)}>
+              Cancel
+            </button>
+          }
+        >
+          <div className="space-y-2">
+            <button type="button" className="btn-secondary w-full justify-center" disabled={payLinkBusy} onClick={() => void sendPayLink(['email'])}>
+              <Mail size={16} /> {payLinkBusy ? 'Sending…' : 'Send by email'}
+            </button>
+            <button type="button" className="btn-secondary w-full justify-center" disabled={payLinkBusy} onClick={() => void sendPayLink(['sms'])}>
+              <MessageSquare size={16} /> {payLinkBusy ? 'Sending…' : 'Send by SMS'}
+            </button>
+            <button type="button" className="btn-primary w-full justify-center" disabled={payLinkBusy} onClick={() => void sendPayLink(['email', 'sms'])}>
+              <Send size={16} /> {payLinkBusy ? 'Sending…' : 'Email + SMS'}
+            </button>
+            <button type="button" className="btn-secondary w-full justify-center border-dashed" disabled={payLinkBusy} onClick={() => void sendPayLink('copy')}>
+              <Link2 size={16} /> Copy link only
+            </button>
           </div>
         </Modal>
       )}

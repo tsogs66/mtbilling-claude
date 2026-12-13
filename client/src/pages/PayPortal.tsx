@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Copy, Link2, Plus, Trash2, RefreshCw, Globe2, Save, Network, Check, X, ImageIcon, Send, Mail, MessageSquare, Wallet, CreditCard, BarChart3, Settings } from 'lucide-react';
+import { Copy, Link2, Plus, Trash2, RefreshCw, Globe2, Save, Network, Check, X, ImageIcon, Send, Mail, MessageSquare, Wallet, CreditCard, BarChart3, Settings, ClipboardCheck } from 'lucide-react';
+import CashierClosePanel from '../components/CashierClosePanel';
 import Layout from '../components/Layout';
 import { Card, Toolbar, StatusBadge, IconAction, TabPills, TabBar, FormField } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
@@ -31,6 +32,7 @@ function sortOpenPaymentLinks(rows: any[]) {
 const PAY_TABS = [
   { key: 'links', label: 'Payment links', icon: Link2 },
   { key: 'deposits', label: 'Merchant deposits', icon: Wallet },
+  { key: 'cashier', label: 'Cashier close', icon: ClipboardCheck },
   { key: 'settlement', label: 'Settlement report', icon: BarChart3 },
   { key: 'setup', label: 'Portal setup', icon: Settings },
 ] as const;
@@ -496,8 +498,8 @@ export default function PayPortal() {
   return (
     <Layout title="Payment Links">
       {/*
-        Four jobs that were one column: the links themselves, merchant
-        deposits, the settlement report, and the portal's own setup.
+        Payment links, merchant deposits, cashier drawer close, the settlement
+        report, and the portal's own setup.
       */}
       <TabBar tabs={[...PAY_TABS]} active={view} onChange={setView} className="mb-4" />
 
@@ -1260,6 +1262,8 @@ export default function PayPortal() {
         </div>
       </Card>
       )}
+
+      {view === 'cashier' && <CashierClosePanel />}
 
       {view === 'settlement' && (
       <Card>

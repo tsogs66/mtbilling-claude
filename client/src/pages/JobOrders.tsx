@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ClipboardList, Plus, Pencil, Trash2, Wrench } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, DataTable, IconAction, Modal, ModalFooter, FormField, StatTile, StatusBadge, TabPills } from '../components/ui';
@@ -161,15 +162,155 @@ export default function JobOrders() {
   );
 }
 
+type MaterialLine = { inventoryId: number; qty: number };
+
+function parseMaterialLines(raw: unknown): { lines: MaterialLine[]; invalid: boolean } {
+  if (raw == null || String(raw).trim() === '') return { lines: [], invalid: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(String(raw));
+  } catch {
+    return { lines: [], invalid: true };
+  }
+  if (!Array.isArray(parsed)) return { lines: [], invalid: true };
+  const merged = new Map<number, number>();
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const inventoryId = Number(row.inventoryId ?? row.inventory_id ?? row.id);
+    const qty = Number(row.qty ?? row.quantity);
+    if (!Number.isFinite(inventoryId) || inventoryId <= 0) continue;
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    merged.set(inventoryId, (merged.get(inventoryId) || 0) + qty);
+  }
+  return {
+    lines: [...merged.entries()].map(([inventoryId, qty]) => ({ inventoryId, qty })),
+    invalid: false,
+  };
+}
+
+function MaterialsPicker({ raw, onChange }: { raw: unknown; onChange: (json: string) => void }) {
+  const parsed = parseMaterialLines(raw);
+  const [items, setItems] = useState<any[]>([]);
+  const [lines, setLines] = useState<MaterialLine[]>(parsed.lines);
+  const [keepRaw, setKeepRaw] = useState(parsed.invalid);
+  const [pickId, setPickId] = useState('');
+  const [pickQty, setPickQty] = useState('1');
+
+  useEffect(() => {
+    api.get('/inventory').then((r) => setItems(Array.isArray(r.data) ? r.data : [])).catch(() => setItems([]));
+  }, []);
+
+  const publish = (next: MaterialLine[]) => {
+    setLines(next);
+    setKeepRaw(false);
+    onChange(JSON.stringify(next.map((l) => ({ inventoryId: l.inventoryId, qty: l.qty }))));
+  };
+
+  const addLine = () => {
+    const inventoryId = Number(pickId);
+    const qty = Math.max(1, Math.floor(Number(pickQty) || 0));
+    if (!inventoryId || !qty) return;
+    const existing = lines.find((l) => l.inventoryId === inventoryId);
+    const next = existing
+      ? lines.map((l) => (l.inventoryId === inventoryId ? { ...l, qty: l.qty + qty } : l))
+      : [...lines, { inventoryId, qty }];
+    publish(next);
+    setPickId('');
+    setPickQty('1');
+  };
+
+  const byId = new Map(items.map((i) => [Number(i.id), i]));
+
+  return (
+    <FormField label="Materials from inventory">
+      <div className="space-y-2">
+        {keepRaw && (
+          <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
+            Existing materials could not be read as a stock list. Add an item below to replace them, or leave this job unchanged to keep the original value.
+          </p>
+        )}
+        {lines.length === 0 && !keepRaw && (
+          <p className="text-xs text-slate-400">No materials selected.</p>
+        )}
+        {lines.map((line) => {
+          const item = byId.get(line.inventoryId);
+          const onHand = item ? Number(item.quantity) : null;
+          const short = onHand != null && line.qty > onHand;
+          return (
+            <div key={line.inventoryId} className="flex items-center gap-2 text-sm">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-slate-800 truncate">{item?.name || `Item #${line.inventoryId}`}</div>
+                <div className="text-[11px] text-slate-400">
+                  {item?.sku ? `${item.sku} · ` : ''}
+                  {onHand == null ? 'Not in current stock' : `${onHand} on hand`}
+                  {short ? ' · more than on hand' : ''}
+                </div>
+              </div>
+              <input
+                className="input w-20 text-right"
+                type="number"
+                min={1}
+                value={line.qty}
+                onChange={(e) => {
+                  const qty = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                  publish(lines.map((l) => (l.inventoryId === line.inventoryId ? { ...l, qty } : l)));
+                }}
+              />
+              <button
+                type="button"
+                className="btn-secondary text-xs !px-2"
+                onClick={() => publish(lines.filter((l) => l.inventoryId !== line.inventoryId))}
+              >
+                Remove
+              </button>
+            </div>
+          );
+        })}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <select className="input min-w-[12rem] flex-1" value={pickId} onChange={(e) => setPickId(e.target.value)}>
+            <option value="">Select stock item…</option>
+            {items.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.name} ({i.quantity} on hand)
+              </option>
+            ))}
+          </select>
+          <input
+            className="input w-20"
+            type="number"
+            min={1}
+            value={pickQty}
+            onChange={(e) => setPickQty(e.target.value)}
+            aria-label="Quantity"
+          />
+          <button type="button" className="btn-secondary text-sm" onClick={addLine} disabled={!pickId}>
+            Add
+          </button>
+        </div>
+        {items.length === 0 && (
+          <p className="text-xs text-slate-500">
+            No stock items yet. <Link to="/inventory" className="text-brand-700 hover:underline">Add inventory</Link> first.
+          </p>
+        )}
+      </div>
+    </FormField>
+  );
+}
+
 function JobModal({ job, subs, onClose, onSaved }: any) {
   const [form, setForm] = useState({ ...job });
   const [busy, setBusy] = useState(false);
+  const [materialsTouched, setMaterialsTouched] = useState(false);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
   const save = async () => {
     setBusy(true);
     try {
-      if (form.id) await api.put(`/job-orders/${form.id}`, form);
-      else await api.post('/job-orders', form);
+      const payload = { ...form };
+      // Leave an unreadable historical value alone until the picker replaces it.
+      if (!materialsTouched) delete payload.materials_json;
+      if (form.id) await api.put(`/job-orders/${form.id}`, payload);
+      else await api.post('/job-orders', payload);
       onSaved();
     } finally {
       setBusy(false);
@@ -245,10 +386,16 @@ function JobModal({ job, subs, onClose, onSaved }: any) {
         <FormField label="Photo / proof note">
           <input className="input" placeholder="What the photo shows, or a stored file name" value={form.photo_note || ''} onChange={(e) => set({ photo_note: e.target.value })} />
         </FormField>
-        <FormField label="Materials JSON">
-          <input className="input font-mono text-xs" placeholder='[{"inventoryId":1,"qty":1}]' value={form.materials_json || ''} onChange={(e) => set({ materials_json: e.target.value })} />
-        </FormField>
-        <p className="text-[11px] text-slate-400">Completing the job stores the ONU on the subscriber, marks them online, and deducts the listed stock.</p>
+        <MaterialsPicker
+          raw={job.materials_json}
+          onChange={(materials_json) => {
+            setMaterialsTouched(true);
+            set({ materials_json });
+          }}
+        />
+        <p className="text-[11px] text-slate-400">
+          Completing the job stores the ONU on the subscriber and deducts the listed stock once. Later quantity changes adjust inventory by the difference.
+        </p>
       </div>
     </Modal>
   );

@@ -21,7 +21,7 @@ const TABS = [
   { key: 'services', label: 'Websites & Platforms', icon: Globe2 },
 ];
 
-export default function UsageStats() {
+export default function UsageStats({ embedded = false }: { embedded?: boolean }) {
   const { current } = useRouterDevice();
   const [tab, setTab] = useState('users');
   const [days, setDays] = useState(7);
@@ -177,8 +177,8 @@ export default function UsageStats() {
     [services, maxServiceHits]
   );
 
-  return (
-    <Layout title="Usage Statistics">
+  const body = (
+    <>
       {toast && (
         <div className="mb-4 text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">{toast}</div>
       )}
@@ -252,6 +252,8 @@ export default function UsageStats() {
           onClose={closeDetail}
         />
       )}
-    </Layout>
+    </>
   );
+  if (embedded) return body;
+  return <Layout title="Usage Statistics">{body}</Layout>;
 }
