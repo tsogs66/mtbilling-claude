@@ -31,9 +31,21 @@ type NetTarget =
   | { kind: 'router'; id: number; label: string }
   | { kind: 'noc'; id: number; label: string; host: string; sshCapable: boolean };
 
+/** `?target=router:12` or `?target=noc:4` — used by the NOC device sheet. */
+function targetFromLocation(): string {
+  try {
+    const t = new URLSearchParams(window.location.search).get('target') || '';
+    return /^(router|noc):\d+$/.test(t) ? t : '';
+  } catch {
+    return '';
+  }
+}
+
 export default function TerminalPage() {
   const { routers, current, setCurrent } = useRouterDevice();
-  const [targetKey, setTargetKey] = useState('');
+  const [targetKey, setTargetKey] = useState(targetFromLocation);
+  const autoConnect = useRef(!!targetFromLocation());
+  const [termReady, setTermReady] = useState(false);
   const [nocDevices, setNocDevices] = useState<any[]>([]);
   const [info, setInfo] = useState<ConnInfo | null>(null);
   const [mode, setMode] = useState<TermMode>('disconnected');
@@ -72,6 +84,13 @@ export default function TerminalPage() {
   useEffect(() => {
     if (current?.id && !targetKey) setTargetKey(`router:${current.id}`);
   }, [current?.id, targetKey]);
+
+  useEffect(() => {
+    if (!targetKey.startsWith('router:')) return;
+    const id = Number(targetKey.split(':')[1]);
+    const match = routers.find((r) => r.id === id);
+    if (match && current?.id !== match.id) setCurrent(match);
+  }, [targetKey, routers, current?.id, setCurrent]);
 
   useEffect(() => {
     if (!targetKey) {
@@ -207,6 +226,7 @@ export default function TerminalPage() {
 
     xtermRef.current = term;
     fitRef.current = fit;
+    setTermReady(true);
 
     const onResize = () => fit.fit();
     window.addEventListener('resize', onResize);
@@ -216,8 +236,22 @@ export default function TerminalPage() {
       disconnect();
       term.dispose();
       xtermRef.current = null;
+      setTermReady(false);
     };
   }, [disconnect]);
+
+  useEffect(() => {
+    if (!autoConnect.current || !termReady || !info?.has_credentials) return;
+    // Strict mode mounts, cleans up, and mounts again. Clearing the flag in the
+    // effect body would drop the connect on that second mount. Wait until the
+    // effect is the one that sticks.
+    const timer = window.setTimeout(() => {
+      if (!autoConnect.current) return;
+      autoConnect.current = false;
+      connect();
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [termReady, info, connect]);
 
   useEffect(() => {
     fitRef.current?.fit();

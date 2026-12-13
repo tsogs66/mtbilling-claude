@@ -31,6 +31,7 @@ export function extensionsUsed(pppoeUserId: number): number {
            SELECT MAX(julianday(t.created_at))
            FROM transactions t
            WHERE t.pppoe_user_id = ? AND t.type = 'payment' AND t.amount > 0
+             AND t.reversed_at IS NULL
          ), 0)`
     )
     .get(pppoeUserId, pppoeUserId) as { n: number } | undefined;

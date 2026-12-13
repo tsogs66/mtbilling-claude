@@ -15,12 +15,20 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/(roles|panel-users)(\/|$)/, perms: ['roles'] },
   { re: /^\/(db\/backup|db\/backups|db\/restore)/, perms: ['settings'] },
   { re: /^\/payment-links(\/|$)/, perms: ['sales'] },
+  // Voiding a posted payment is cashier work, same as reversing an official receipt.
+  { re: /^\/sales\/transactions\/\d+\/reverse$/, perms: ['sales', 'invoices', 'finance'] },
   { re: /^\/merchant-deposits(\/|$)/, perms: ['sales'] },
   { re: /^\/merchants(\/|$)/, perms: ['roles'] },
   { re: /^\/cashiers(\/|$)/, perms: ['roles'] },
   { re: /^\/job-orders(\/|$)/, perms: ['job-orders'] },
   { re: /^\/invoices(\/|$)/, perms: ['invoices'] },
   { re: /^\/finance(\/|$)/, perms: ['finance'] },
+  // Command Center (dashboard) and Outage Monitor (uptime) send the same
+  // reminders as the Notifications page. Listed before the broader rule.
+  {
+    re: /^\/notifications\/(templates|send|merge-fields|audience)(\/|$)/,
+    perms: ['notifications', 'dashboard', 'uptime'],
+  },
   { re: /^\/notifications(\/|$)/, perms: ['notifications'] },
   { re: /^\/inventory(\/|$)/, perms: ['inventory'] },
   { re: /^\/pppoe(\/|$)/, perms: ['pppoe'] },
@@ -28,7 +36,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // catch-all, and the first matching rule wins.
   // Cleartext PPPoE secrets for a RADIUS server: treat like a settings export.
   { re: /^\/isp\/radius-users(\/|$)/, perms: ['settings'] },
-  // Branch name, BIR receipt series and the dunning template are policy.
+  // Branch name, BIR receipt series and RADIUS NAS are per-site policy.
+  // Enforcement and dunning SMS are /notifications/settings, not this row.
   { re: /^\/isp\/settings(\/|$)/, perms: ['settings'], writeOnly: true },
   // Taking money, reversing a receipt and closing a drawer are cashier work.
   { re: /^\/isp\/(payments|cashier-close)(\/|$)/, perms: ['sales', 'invoices', 'finance'] },
@@ -56,6 +65,37 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/settings(\/|$)/, perms: ['settings'], writeOnly: true },
   { re: /^\/paymongo(\/|$)/, perms: ['settings', 'sales'] },
   { re: /^\/sync\/(settings|now)/, perms: ['settings'] },
+  // Pages whose sidebar permission had no API rule. Specific paths stay above
+  // any prefix that would swallow them. `network` is also granted by the legacy
+  // `routers` and `super-router` keys (see userHasPermission).
+  { re: /^\/client-portal(?!\/events(\/|$))(\/|$)/, perms: ['portal'] },
+  { re: /^\/portal-requests(\/|$)/, perms: ['portal'] },
+  { re: /^\/rogue-macs(\/|$)/, perms: ['rogue'] },
+  { re: /^\/ai(\/|$)/, perms: ['ai'] },
+  { re: /^\/terminal(\/|$)/, perms: ['terminal'] },
+  { re: /^\/cloudflare-tunnel(\/|$)/, perms: ['settings'] },
+  { re: /^\/ngrok(\/|$)/, perms: ['settings'] },
+  { re: /^\/network(\/|$)/, perms: ['network'] },
+  { re: /^\/zerotier(\/|$)/, perms: ['zerotier'] },
+  { re: /^\/twingate(\/|$)/, perms: ['twingate'] },
+  { re: /^\/files(\/|$)/, perms: ['files'] },
+  { re: /^\/noc\/summary(\/|$)/, perms: ['noc', 'dashboard'] },
+  { re: /^\/noc\/devices\/\d+\/info(\/|$)/, perms: ['noc', 'terminal'] },
+  { re: /^\/noc$/, perms: ['noc', 'terminal'] },
+  { re: /^\/noc(\/|$)/, perms: ['noc'] },
+  { re: /^\/uptime(\/|$)/, perms: ['uptime'] },
+  { re: /^\/status-hub(\/|$)/, perms: ['uptime'] },
+  { re: /^\/outage-monitor(\/|$)/, perms: ['uptime'] },
+  { re: /^\/outage-notices(\/|$)/, perms: ['uptime'] },
+  { re: /^\/logs(\/|$)/, perms: ['logs'] },
+  { re: /^\/audit-log(\/|$)/, perms: ['logs'] },
+  // Sales report, the finance trend, and the classic dashboard chart.
+  { re: /^\/sales(\/|$)/, perms: ['sales', 'finance', 'dashboard'] },
+  { re: /^\/dashboard(\/|$)/, perms: ['dashboard'] },
+  // PPPoE location picker reads the saved map center and geocoder.
+  { re: /^\/map\/default-center$/, perms: ['map'], writeOnly: true },
+  { re: /^\/geocode(\/|$)/, perms: ['map', 'pppoe'] },
+  { re: /^\/map(\/|$)/, perms: ['map'] },
 ];
 
 /**

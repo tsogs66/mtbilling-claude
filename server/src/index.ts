@@ -131,6 +131,8 @@ import {
   rejectPaymentProof,
   getPaymentLinkPublic,
   markPaymentLinkPaid,
+  paymentChannelLabel,
+  reversePostedPayment,
   listPaymentLinks,
   ensureFreshPayLink,
   resolvePublicBaseUrl,
@@ -204,7 +206,7 @@ import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
 import { assertPortFree, unitPortMap } from './topologyPorts.js';
 import { TtlCache } from './ttlCache.js';
-import { initIspDesk, ispDeskRouter, publicIspRouter, startIspDunningScheduler } from './ispDesk.js';
+import { initIspDesk, ispDeskRouter, publicIspRouter } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
 import {
@@ -215,7 +217,7 @@ import {
   previewBillingEnforcement,
   executeBillingEnforcement,
   listNotifications,
-  startNotifyScheduler,
+  startBillingPolicyScheduler,
   getSettings as getNotifySettingsRaw,
   isExpiredAccount,
   isNonPaymentAccount,
@@ -223,7 +225,19 @@ import {
   sendPaymentReceiptEmail,
   sendPaymentConfirmationSms,
   notifyClientChannels,
+  mergeFieldsFor,
+  listNotifyAudience,
 } from './notify.js';
+import {
+  createReminderTemplate,
+  deleteReminderTemplate,
+  ensureReminderTemplates,
+  listReminderTemplates,
+  resetReminderTemplate,
+  updateReminderTemplate,
+  REMINDER_TOKENS,
+  EXTRA_REMINDER_TOKENS,
+} from './reminderTemplates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -250,6 +264,7 @@ process.on('unhandledRejection', (reason) => {
 initSchema();
 migrate();
 seed();
+ensureReminderTemplates();
 initExtra();
 initIspOps();
 initIspDesk();
@@ -1614,12 +1629,22 @@ app.get('/api/sales', (req, res) => {
   res.json({ series, total, transactions, avgPerDay, best, today });
 });
 
+const SALES_TX_COLUMNS = `id, customer_name AS customer, amount, type, channel, method,
+  or_number AS orNumber, reversed_at AS reversedAt, reverses_transaction_id AS reversesTransactionId,
+  created_at AS date`;
+
+function presentSalesRows(rows: any[]) {
+  return rows.map((t) => ({
+    ...t,
+    channelLabel: paymentChannelLabel(t.channel),
+  }));
+}
+
 app.get('/api/sales/transactions', (req, res) => {
   const period = req.query.period ? String(req.query.period) : '';
   const fromQ = req.query.from ? String(req.query.from).slice(0, 10) : '';
   const toQ = req.query.to ? String(req.query.to).slice(0, 10) : '';
-  let sql =
-    'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions WHERE 1=1';
+  let sql = `SELECT ${SALES_TX_COLUMNS} FROM transactions WHERE 1=1`;
   const params: string[] = [];
   if (/^\d{4}-\d{2}-\d{2}$/.test(fromQ) && /^\d{4}-\d{2}-\d{2}$/.test(toQ)) {
     sql += ' AND created_at >= ? AND created_at <= ?';
@@ -1633,18 +1658,16 @@ app.get('/api/sales/transactions', (req, res) => {
   } else if (/^\d{4}-W\d{2}$/.test(period)) {
     // Filter in JS for ISO week labels
     const all = db
-      .prepare(
-        'SELECT id, customer_name AS customer, amount, type, created_at AS date FROM transactions ORDER BY created_at DESC LIMIT 5000'
-      )
+      .prepare(`SELECT ${SALES_TX_COLUMNS} FROM transactions ORDER BY created_at DESC LIMIT 5000`)
       .all() as any[];
     const filtered = all.filter((t) => isoWeek(new Date(t.date)) === period);
-    return res.json(filtered.slice(0, 500));
+    return res.json(presentSalesRows(filtered.slice(0, 500)));
   } else if (/^\d{4}$/.test(period)) {
     sql += ' AND substr(created_at,1,4) = ?';
     params.push(period);
   }
   sql += ' ORDER BY created_at DESC LIMIT 500';
-  res.json(db.prepare(sql).all(...params));
+  res.json(presentSalesRows(db.prepare(sql).all(...params) as any[]));
 });
 
 app.get('/api/sales/transactions/:id/receipt', (req, res) => {
@@ -1655,6 +1678,25 @@ app.get('/api/sales/transactions/:id/receipt', (req, res) => {
   const receipt = getTransactionReceipt(id);
   if (!receipt) return res.status(404).json({ error: 'Transaction not found' });
   res.json({ receipt });
+});
+
+app.post('/api/sales/transactions/:id/reverse', async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ error: 'Invalid transaction id' });
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'A reason is required to reverse a payment' });
+  try {
+    const result = await reversePostedPayment(id, {
+      reason,
+      reversedBy: req.user?.username || 'staff',
+      cashierUserId: req.user?.id ?? null,
+    });
+    res.json(result);
+  } catch (e: any) {
+    const msg = e?.message || 'Reversal failed';
+    const code = /not found/i.test(msg) ? 404 : 400;
+    res.status(code).json({ error: msg });
+  }
 });
 
 app.delete('/api/sales/transactions', (req, res) => {
@@ -2407,7 +2449,7 @@ app.post('/api/pppoe/users/bulk-delete', async (req, res) => {
 // Execute a payment: extends the subscription by whole month(s) from the
 // existing expiration date (preserving day-of-month, never re-anchored to the
 // payment day) and records the transaction.
-app.post('/api/pppoe/users/:id/payment', async (req, res) => {
+app.post('/api/pppoe/users/:id/payment', async (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const b = req.body || {};
   try {
@@ -2443,7 +2485,12 @@ app.post('/api/pppoe/users/:id/payment', async (req, res) => {
       payment_date: b.payment_date,
       discount_days: b.discount_days,
       amount,
-      source: 'admin',
+      channel: 'counter',
+      method: b.method || 'cash',
+      note: b.note || null,
+      source: 'counter',
+      cashierUserId: req.user?.id ?? null,
+      cashierUsername: req.user?.username ?? null,
     });
     // Email/SMS are notifications, not part of the transaction, so they must
     // never hold up the response — a slow gateway here previously stacked a
@@ -2507,7 +2554,7 @@ app.post('/api/pppoe/users/:id/billing-correction', (req, res) => {
 app.get('/api/payment-links', (_req, res) => {
   const resolved = resolvePublicBaseUrl();
   res.json({
-    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled'] }),
+    links: listPaymentLinks(200, { excludeStatuses: ['paid', 'cancelled', 'reversed'] }),
     paid: listPaymentLinks(500, { status: 'paid' }),
     cancelled: listPaymentLinks(200, { status: 'cancelled', payChannel: 'cash' }),
     publicBaseUrl: resolved.baseUrl || null,
@@ -5535,6 +5582,7 @@ app.post('/api/notifications/send', async (req, res) => {
   const b = req.body || {};
   if (!b.message) return res.status(400).json({ error: 'message is required' });
   const target = b.target === 'client' ? 'client' : b.target === 'selected' ? 'selected' : 'all';
+  const type = typeof b.type === 'string' && /^[a-z_][a-z0-9_]{0,40}$/.test(b.type) ? b.type : undefined;
   const result = await sendManual({
     channel: b.channel || 'email',
     target,
@@ -5542,8 +5590,63 @@ app.post('/api/notifications/send', async (req, res) => {
     clientIds: Array.isArray(b.clientIds) ? b.clientIds.map((x: any) => Number(x)) : undefined,
     subject: b.subject,
     message: b.message,
+    type,
   });
   res.json(result);
+});
+
+app.get('/api/notifications/templates', (_req, res) => {
+  res.json({
+    templates: listReminderTemplates(),
+    tokens: REMINDER_TOKENS,
+    moreTokens: EXTRA_REMINDER_TOKENS,
+  });
+});
+
+app.post('/api/notifications/templates', (req, res) => {
+  try {
+    res.status(201).json(createReminderTemplate(req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not save template' });
+  }
+});
+
+app.put('/api/notifications/templates/:id', (req, res) => {
+  try {
+    res.json(updateReminderTemplate(Number(req.params.id), req.body || {}));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not update template' });
+  }
+});
+
+app.delete('/api/notifications/templates/:id', (req, res) => {
+  try {
+    deleteReminderTemplate(Number(req.params.id));
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not delete template' });
+  }
+});
+
+app.post('/api/notifications/templates/:id/reset', (req, res) => {
+  try {
+    res.json(resetReminderTemplate(Number(req.params.id)));
+  } catch (e: any) {
+    res.status(e?.status || 500).json({ error: e?.message || 'Could not reset template' });
+  }
+});
+
+app.get('/api/notifications/merge-fields', (req, res) => {
+  const raw = req.query.clientId;
+  const clientId = raw != null && String(raw) !== '' ? Number(raw) : null;
+  if (clientId != null && !Number.isFinite(clientId)) return res.status(400).json({ error: 'Invalid subscriber' });
+  const fields = mergeFieldsFor(clientId);
+  if (!fields) return res.status(404).json({ error: 'Subscriber not found' });
+  res.json(fields);
+});
+
+app.get('/api/notifications/audience', (_req, res) => {
+  res.json(listNotifyAudience());
 });
 
 // Run the reminder + auto-disable automations immediately (also runs on a timer).
@@ -5768,7 +5871,7 @@ server.listen(PORT, () => {
   console.log(`MT-Billing API listening on http://localhost:${PORT}`);
   logApplianceProfile();
   const ap = getApplianceProfile();
-  // startUptime/startNotifyScheduler/startUsageScheduler/startRouterSyncScheduler
+  // startUptime/startBillingPolicyScheduler/startUsageScheduler/startRouterSyncScheduler
   // each run a full-table-scanning pass immediately on call (unlike
   // startStatusHub/startOutageMonitor, which already defer their first run a
   // few seconds). Kicking off four such passes in the same tick spikes memory
@@ -5776,14 +5879,14 @@ server.listen(PORT, () => {
   // restart, when the box is already under pressure and the dataset just got
   // bigger. Stagger them instead of firing the whole burst at once.
   // On RPi/thin PC, intervals stretch so Cloudflare + panel API stay responsive.
+  // Reminders, grace/disable and dunning SMS share this one timer.
   startStatusHub(ap.intervals.statusHub);
   startOutageMonitor(ap.intervals.outage);
   startUptime(ap.intervals.uptime);
   startNocMonitor(ap.intervals.noc);
   setTimeout(() => startUsageScheduler(ap.intervals.usage), ap.appliance ? 45_000 : 15_000);
   setTimeout(() => startRouterSyncScheduler(ap.intervals.routerSync), ap.appliance ? 60_000 : 30_000);
-  setTimeout(() => startNotifyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
-  setTimeout(() => startIspDunningScheduler(), ap.appliance ? 120_000 : 60_000);
+  setTimeout(() => startBillingPolicyScheduler(ap.intervals.notify), ap.appliance ? 90_000 : 45_000);
   setTimeout(() => startDbSyncScheduler(ap.intervals.dbSync ?? ap.intervals.routerSync), ap.appliance ? 75_000 : 40_000);
   setTimeout(() => startAutoBackupScheduler(15 * 60 * 1000), ap.appliance ? 150_000 : 90_000);
   setTimeout(() => startAcsAutolinkScheduler(), ap.appliance ? 120_000 : 60_000);

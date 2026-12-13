@@ -153,7 +153,10 @@ export function roleIsReadOnly(roleName: string): boolean {
 export function userHasPermission(roleName: string, permission: string): boolean {
   const perms = permissionsForRole(roleName);
   if (perms.includes('*')) return true;
-  return perms.includes(permission);
+  if (perms.includes(permission)) return true;
+  // Matches the client: Routers and Super Router were folded into Network.
+  if (permission === 'network' && (perms.includes('routers') || perms.includes('super-router'))) return true;
+  return false;
 }
 
 /**

@@ -157,7 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (user.permissions.includes('*')) return true;
     if (user.permissions.includes(permission)) return true;
-    // Routers and Super Router both live on Network now.
+    // Routers and Super Router both open Network now. Either legacy key still grants it.
     if (
       permission === 'network' &&
       (user.permissions.includes('routers') || user.permissions.includes('super-router'))

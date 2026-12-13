@@ -10,7 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
-  Construction, Sparkles, X, Loader2, CheckCircle2, AlertCircle, Inbox, Search,
+  Sparkles, X, Loader2, CheckCircle2, AlertCircle, Inbox, Search,
   ArrowUp, ArrowDown, ArrowUpDown,
 } from 'lucide-react';
 /** Prefer pinning username / customer / name columns on mobile (not checkbox/# columns). */
@@ -146,6 +146,10 @@ const STATUS_STYLES: Record<string, string> = {
   Completed: 'bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200/60',
   cancelled: 'bg-slate-100 text-slate-500 ring-1 ring-slate-200/60',
   Cancelled: 'bg-slate-100 text-slate-500 ring-1 ring-slate-200/60',
+  trusted: 'bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200/60',
+  purged: 'bg-rose-100 text-rose-700 ring-1 ring-rose-200/60',
+  contacted: 'bg-sky-100 text-sky-700 ring-1 ring-sky-200/60',
+  dismissed: 'bg-slate-100 text-slate-500 ring-1 ring-slate-200/60',
 };
 
 export function StatusBadge({ status }: { status: string }) {
@@ -236,22 +240,6 @@ export function PageHeader({ title, description, icon: Icon }: { title: string; 
         <h2 className="font-display text-xl font-bold text-slate-900 tracking-tight">{title}</h2>
       </div>
       {description && <p className="text-sm text-slate-500 max-w-3xl ml-[52px]">{description}</p>}
-    </div>
-  );
-}
-
-export function PageStub({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="card max-w-2xl mx-auto mt-8 p-12 text-center animate-scale-in">
-      <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-slate-100 to-slate-200 text-slate-400 mb-5 animate-float">
-        <Construction size={28} />
-      </div>
-      <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-brand-500 bg-brand-50 px-3 py-1 rounded-full mb-4">
-        <Sparkles size={12} />
-        Coming soon
-      </div>
-      <h2 className="text-2xl font-bold text-slate-800 mb-2 tracking-tight">{title}</h2>
-      <p className="text-slate-500 max-w-md mx-auto leading-relaxed">{description}</p>
     </div>
   );
 }

@@ -8,6 +8,8 @@ import {
 } from '../components/command/kit';
 import type { Tone } from '../lib/commandModel';
 import { api, peso } from '../api';
+import ReceiptPrintModal from '../components/ReceiptPrintModal';
+import { openReceiptForPrint } from '../lib/receiptPrint';
 import { openInvoicePrint } from '../lib/invoicePrint';
 
 type Bucket = 'all' | 'current' | 'd1_30' | 'd31_60' | 'd61_plus';
@@ -52,6 +54,7 @@ export default function Invoices() {
   const [loaded, setLoaded] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [payId, setPayId] = useState<number | null>(null);
+  const [receiptPreview, setReceiptPreview] = useState<any | null>(null);
   const [subs, setSubs] = useState<any[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState<number | null>(null);
@@ -434,12 +437,14 @@ export default function Invoices() {
         <PayModal
           invoiceId={payId}
           onClose={() => setPayId(null)}
-          onSaved={() => {
+          onSaved={(receipt: any) => {
             setPayId(null);
+            if (receipt) openReceiptForPrint(receipt, setReceiptPreview);
             load();
           }}
         />
       )}
+      {receiptPreview && <ReceiptPrintModal receipt={receiptPreview} onClose={() => setReceiptPreview(null)} />}
     </Layout>
   );
 }
@@ -485,8 +490,8 @@ function PayModal({ invoiceId, onClose, onSaved }: any) {
   const save = async () => {
     setBusy(true);
     try {
-      await api.post(`/invoices/${invoiceId}/pay`, { amount: amount ? Number(amount) : undefined, method });
-      onSaved();
+      const r = await api.post(`/invoices/${invoiceId}/pay`, { amount: amount ? Number(amount) : undefined, method });
+      onSaved(r.data?.receipt);
     } finally {
       setBusy(false);
     }

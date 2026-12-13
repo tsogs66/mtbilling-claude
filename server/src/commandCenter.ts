@@ -251,6 +251,7 @@ export function buildCommandCenterFeed(today = new Date().toISOString().slice(0,
       `SELECT pppoe_user_id AS id, amount, created_at, receipt_json
        FROM transactions
        WHERE created_at >= ? AND COALESCE(type, 'payment') = 'payment' AND COALESCE(amount, 0) > 0
+         AND reversed_at IS NULL
        ORDER BY created_at`
     )
     .all(since) as { id: number | null; amount: number; created_at: string; receipt_json: string | null }[];
