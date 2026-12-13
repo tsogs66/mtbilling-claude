@@ -39,6 +39,7 @@ const SUITES = {
     'src/ttlCache.test.ts',
     'src/olt.test.ts',
     'src/oltOnu.test.ts',
+    'src/oltLink.test.ts',
     'src/dbSync.test.ts',
   ],
   smoke: ['src/dbSyncTriggers.test.ts', 'src/ispDesk.smoke.ts'],

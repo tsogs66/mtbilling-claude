@@ -245,7 +245,7 @@ export default function TerminalPage() {
             <div className="space-y-4">
               <FormField
                 label="Device"
-                hint="Routers from Router Management and NOC custom devices with SSH."
+                hint="Routers from Network → Routers and NOC custom devices with SSH."
               >
                 <select
                   className="input"
@@ -318,9 +318,9 @@ export default function TerminalPage() {
                     </>
                   ) : (
                     <>
-                      Configure host and API credentials in{' '}
-                      <Link to="/settings" className="font-medium underline">
-                        System Settings → Router Management
+                      Configure host, API, and SSH credentials in{' '}
+                      <Link to="/network?tab=routers" className="font-medium underline">
+                        Network → Routers
                       </Link>
                       .
                     </>

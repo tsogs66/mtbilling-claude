@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
+import { ensureOltInventory } from './oltLink.js';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
@@ -685,6 +686,9 @@ export function migrate() {
 
   // One-time: remove demo/sample operational data; keep stock & inventory (+ users/settings).
   purgeSampleOperationalDataOnce();
+  // After the sample wipe, so a first-boot purge cannot leave orphan inventory rows.
+  // Idempotent: existing map pins (naps.kind = 'olt') and any legacy olts rows are linked, never deleted.
+  ensureOltInventory(db);
   ensureBillingPlans();
   ensureIpoeBillingDefaults();
   ensureFiberInventory();

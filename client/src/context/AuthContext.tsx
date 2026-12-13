@@ -157,8 +157,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (user.permissions.includes('*')) return true;
     if (user.permissions.includes(permission)) return true;
-    // Routers merged into Network — either permission grants access
-    if (permission === 'network' && user.permissions.includes('routers')) return true;
+    // Routers and Super Router both live on Network now.
+    if (
+      permission === 'network' &&
+      (user.permissions.includes('routers') || user.permissions.includes('super-router'))
+    ) {
+      return true;
+    }
     return false;
   };
 
