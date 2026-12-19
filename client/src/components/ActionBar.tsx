@@ -9,6 +9,8 @@ import type { LucideIcon } from 'lucide-react';
 import { Loader2, MoreHorizontal, Search, X } from 'lucide-react';
 import { registerNativeSheet } from '../lib/nativeShell';
 
+type ActionIcon = LucideIcon | ((props: { size?: number; className?: string }) => ReactNode);
+
 /** Local copy of SearchInput so ActionBar can live beside ui.tsx without a cycle. */
 function ActionBarSearchField({
   value,
@@ -41,7 +43,9 @@ export type ActionTone = 'default' | 'amber' | 'sky' | 'emerald' | 'indigo' | 'r
 export type ActionItem = {
   key: string;
   label: string;
-  icon?: LucideIcon;
+  /** Compact mobile label for the primary button (e.g. "Add" vs "Add New User"). */
+  shortLabel?: string;
+  icon?: ActionIcon;
   onClick: () => void;
   disabled?: boolean;
   loading?: boolean;
@@ -64,6 +68,8 @@ export type ActionBarBulk = {
   count: number;
   actions: ActionItem[];
   label?: ReactNode;
+  /** Optional mobile control to drop the current selection and leave bulk mode. */
+  onClear?: () => void;
 };
 
 export type ActionSheetProps = {
@@ -116,12 +122,19 @@ function isActionItem(value: ActionItem | ReactNode | undefined): value is Actio
   return !!value && typeof value === 'object' && 'key' in value && 'label' in value && 'onClick' in value;
 }
 
-function actionLabel(action: ActionItem) {
-  return action.loading && action.loadingLabel ? action.loadingLabel : action.label;
+function actionLabel(action: ActionItem, compact = false) {
+  if (action.loading && action.loadingLabel) return action.loadingLabel;
+  if (compact && action.shortLabel) return action.shortLabel;
+  return action.label;
+}
+
+function ActionGlyph({ action, size }: { action: ActionItem; size: number }) {
+  if (action.loading) return <Loader2 size={size} className="animate-spin" />;
+  const Icon = action.icon;
+  return Icon ? <Icon size={size} /> : null;
 }
 
 function DesktopActionButton({ action }: { action: ActionItem }) {
-  const Icon = action.icon;
   const tone = action.destructive ? 'rose' : (action.tone ?? 'default');
   return (
     <button
@@ -131,7 +144,7 @@ function DesktopActionButton({ action }: { action: ActionItem }) {
       disabled={action.disabled || action.loading}
       title={action.title || action.label}
     >
-      {action.loading ? <Loader2 size={16} className="animate-spin" /> : Icon ? <Icon size={16} /> : null}
+      <ActionGlyph action={action} size={16} />
       {actionLabel(action)}
     </button>
   );
@@ -145,7 +158,6 @@ function PrimaryButton({
   compact?: boolean;
 }) {
   if (!isActionItem(primary)) return <>{primary}</>;
-  const Icon = primary.icon;
   return (
     <button
       type="button"
@@ -156,8 +168,8 @@ function PrimaryButton({
       disabled={primary.disabled || primary.loading}
       title={primary.title || primary.label}
     >
-      {primary.loading ? <Loader2 size={16} className="animate-spin" /> : Icon ? <Icon size={16} /> : null}
-      {actionLabel(primary)}
+      <ActionGlyph action={primary} size={16} />
+      {actionLabel(primary, compact)}
     </button>
   );
 }
@@ -220,7 +232,6 @@ export function ActionSheet({ open, onClose, title = 'Actions', actions }: Actio
           ) : (
             <ul className="space-y-0.5">
               {items.map((action) => {
-                const Icon = action.icon;
                 const destructive = action.destructive || action.tone === 'rose';
                 const disabled = action.disabled || action.loading;
                 return (
@@ -240,10 +251,8 @@ export function ActionSheet({ open, onClose, title = 'Actions', actions }: Actio
                       }}
                     >
                       <span className="theme-action-sheet-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-                        {action.loading ? (
-                          <Loader2 size={18} className="animate-spin" />
-                        ) : Icon ? (
-                          <Icon size={18} />
+                        {action.icon || action.loading ? (
+                          <ActionGlyph action={action} size={18} />
                         ) : (
                           <MoreHorizontal size={18} />
                         )}
@@ -335,6 +344,15 @@ export function ActionBar({
         {bulkActive ? (
           <div className="flex items-center gap-2 min-w-0">
             <div className="min-w-0 flex-1 text-sm font-medium text-brand-600 truncate">{bulkLabel}</div>
+            {bulk?.onClear ? (
+              <button
+                type="button"
+                className="btn-secondary shrink-0 px-3 text-xs"
+                onClick={bulk.onClear}
+              >
+                Clear
+              </button>
+            ) : null}
             <OverflowActions actions={bulkActions} label="Bulk actions" sheetTitle="Bulk actions" />
           </div>
         ) : (
@@ -348,7 +366,7 @@ export function ActionBar({
               />
             )}
             {primary ? <PrimaryButton primary={primary} compact /> : null}
-            <OverflowActions actions={secondary} sheetTitle={sheetTitle} />
+            <OverflowActions actions={secondary} sheetTitle={sheetTitle} className="ml-auto" />
           </div>
         )}
         {meta ? <div className="text-xs text-slate-500 truncate">{meta}</div> : null}

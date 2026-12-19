@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Trash2, KeyRound, Eye, EyeOff, MapPin, DownloadCloud, RefreshCw, Link2, ShieldOff, ShieldCheck, Loader2, ClipboardCheck, FileDown, FileUp, Send, Mail, MessageSquare, PieChart, ShieldAlert } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
-  StatusBadge, TabBar, Toolbar, SearchInput, DataTable, IconAction, Toast,
+  StatusBadge, TabBar, ActionBar, DataTable, IconAction, Toast,
   Modal, ModalFooter, FormField, Card,
 } from '../components/ui';
 import { api, peso, currencySymbol } from '../api';
@@ -1129,110 +1129,131 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
 
         {(tab === 'users' || tab === 'offline') && (
           <>
-            <Toolbar
-              left={
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span>
-                    Total Users <span className="font-semibold text-slate-800">{tab === 'offline' ? offline.length : users.length}</span>
-                  </span>
-                  {someSelected && (
-                    <span className="text-brand-600 font-medium text-sm">{selected.size} selected</span>
-                  )}
-                  {current && (
-                    <span className="text-xs text-slate-400">Router: {current.name}</span>
-                  )}
-                </div>
-              }
-              right={
+            <ActionBar
+              meta={
                 <>
-                  {someSelected && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn-secondary text-emerald-700 border-emerald-200 hover:bg-emerald-50"
-                        onClick={openBulkPayment}
-                        disabled={bulkBusy}
-                        title={
-                          selectedUsers.length === 1
-                            ? 'Process payment for the selected client'
-                            : `Process payment for ${selectedUsers.length} selected clients`
-                        }
-                      >
-                        <span className="font-bold text-sm leading-none" aria-hidden>
-                          {currencySymbol(currency)}
-                        </span>
-                        {selectedUsers.length === 1 ? 'Process payment' : `Process payment (${selectedUsers.length})`}
-                      </button>
-                      <button type="button" className="btn-secondary text-sky-700 border-sky-200 hover:bg-sky-50" onClick={openBulkChangePlan} disabled={bulkBusy}>
-                        <ReceiptText size={16} /> Change plan
-                      </button>
-                      <button type="button" className="btn-secondary text-indigo-700 border-indigo-200 hover:bg-indigo-50" onClick={openBulkChangeProfile} disabled={bulkBusy}>
-                        <Layers size={16} /> Change profile
-                      </button>
-                      <button type="button" className="btn-secondary text-amber-700 border-amber-200 hover:bg-amber-50" onClick={bulkDisable} disabled={bulkBusy}>
-                        <KeyRound size={16} /> Disable selected
-                      </button>
-                      <button type="button" className="btn-secondary text-rose-700 border-rose-200 hover:bg-rose-50" onClick={bulkDelete} disabled={bulkBusy}>
-                        <Trash2 size={16} /> Delete selected
-                      </button>
-                    </>
-                  )}
-                  <SearchInput
-                    value={search}
-                    onChange={setSearch}
-                    placeholder={`Search ${service.toUpperCase()} user…`}
-                    className="w-64"
-                  />
-                  <button type="button" className="btn-secondary" onClick={() => loadUsers()} title="Refresh users">
-                    <RefreshCw size={16} /> Refresh
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary text-amber-800 border-amber-200 hover:bg-amber-50"
-                    onClick={openBillingRecheck}
-                    disabled={recheckBusy}
-                    title="Recheck overdue and past-grace accounts"
-                  >
-                    <ClipboardCheck size={16} className={recheckBusy ? 'animate-pulse' : ''} />
-                    {recheckBusy ? 'Checking…' : 'Recheck expiry'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={fetchFromMikrotik}
-                    disabled={fetching}
-                    title="Read /ppp/secret from the selected router"
-                  >
-                    <DownloadCloud size={16} /> {fetching ? 'Fetching…' : 'Fetch from MikroTik'}
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={exportCsv} title="Export current users to CSV">
-                    <FileDown size={16} /> Export CSV
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={openImportPicker}
-                    disabled={importBusy}
-                    title="Bulk-create users from a CSV file (needs username, password, profile columns)"
-                  >
-                    <FileUp size={16} /> {importBusy ? 'Importing…' : 'Import CSV'}
-                  </button>
-                  <input
-                    ref={importFileRef}
-                    type="file"
-                    accept=".csv,text/csv"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (file) importCsvFile(file);
-                    }}
-                  />
-                  <button type="button" className="btn-primary" onClick={() => setShowAdd(true)}>
-                    <Plus size={16} /> Add New User
-                  </button>
+                  Total Users <span className="font-semibold text-slate-800">{tab === 'offline' ? offline.length : users.length}</span>
+                  {current ? <span className="text-xs text-slate-400"> · Router: {current.name}</span> : null}
+                  {someSelected ? (
+                    <span className="hidden md:inline text-brand-600 font-medium"> · {selected.size} selected</span>
+                  ) : null}
                 </>
               }
+              search={{
+                value: search,
+                onChange: setSearch,
+                placeholder: `Search ${service.toUpperCase()} user…`,
+              }}
+              primary={{
+                key: 'add',
+                label: 'Add New User',
+                shortLabel: 'Add',
+                icon: Plus,
+                onClick: () => setShowAdd(true),
+              }}
+              actions={[
+                { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: () => loadUsers(), title: 'Refresh users' },
+                {
+                  key: 'recheck',
+                  label: 'Recheck expiry',
+                  icon: ClipboardCheck,
+                  onClick: openBillingRecheck,
+                  disabled: recheckBusy,
+                  loading: recheckBusy,
+                  loadingLabel: 'Checking…',
+                  title: 'Recheck overdue and past-grace accounts',
+                  tone: 'amber',
+                },
+                {
+                  key: 'fetch',
+                  label: 'Fetch from MikroTik',
+                  icon: DownloadCloud,
+                  onClick: fetchFromMikrotik,
+                  disabled: fetching,
+                  loading: fetching,
+                  loadingLabel: 'Fetching…',
+                  title: 'Read /ppp/secret from the selected router',
+                },
+                { key: 'export', label: 'Export CSV', icon: FileDown, onClick: exportCsv, title: 'Export current users to CSV' },
+                {
+                  key: 'import',
+                  label: 'Import CSV',
+                  icon: FileUp,
+                  onClick: openImportPicker,
+                  disabled: importBusy,
+                  loading: importBusy,
+                  loadingLabel: 'Importing…',
+                  title: 'Bulk-create users from a CSV file (needs username, password, profile columns)',
+                },
+              ]}
+              bulk={
+                someSelected
+                  ? {
+                      count: selected.size,
+                      onClear: () => setSelected(new Set()),
+                      actions: [
+                        {
+                          key: 'pay',
+                          label: selectedUsers.length === 1 ? 'Process payment' : `Process payment (${selectedUsers.length})`,
+                          icon: CurrencyPayIcon,
+                          onClick: openBulkPayment,
+                          disabled: bulkBusy,
+                          title:
+                            selectedUsers.length === 1
+                              ? 'Process payment for the selected client'
+                              : `Process payment for ${selectedUsers.length} selected clients`,
+                          tone: 'emerald',
+                        },
+                        {
+                          key: 'plan',
+                          label: 'Change plan',
+                          icon: ReceiptText,
+                          onClick: openBulkChangePlan,
+                          disabled: bulkBusy,
+                          tone: 'sky',
+                        },
+                        {
+                          key: 'profile',
+                          label: 'Change profile',
+                          icon: Layers,
+                          onClick: openBulkChangeProfile,
+                          disabled: bulkBusy,
+                          tone: 'indigo',
+                        },
+                        {
+                          key: 'disable',
+                          label: 'Disable selected',
+                          icon: KeyRound,
+                          onClick: bulkDisable,
+                          disabled: bulkBusy,
+                          tone: 'amber',
+                        },
+                        {
+                          key: 'delete',
+                          label: 'Delete selected',
+                          icon: Trash2,
+                          onClick: bulkDelete,
+                          disabled: bulkBusy,
+                          destructive: true,
+                        },
+                      ],
+                    }
+                  : undefined
+              }
+              extra={
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) importCsvFile(file);
+                  }}
+                />
+              }
+              sheetTitle="User actions"
             />
 
             <div className="p-4 pt-0">
@@ -1247,21 +1268,25 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
 
         {tab === 'active' && (
           <>
-            <Toolbar
-              left={
-                <span>
-                  Active sessions <span className="font-semibold text-slate-800">{active.length}</span>
-                  {current ? <span className="text-xs text-slate-400 ml-2">from {current.name}</span> : null}
-                </span>
-              }
-              right={
+            <ActionBar
+              meta={
                 <>
-                  <SearchInput value={search} onChange={setSearch} placeholder="Search user / IP / MAC…" className="w-64" />
-                  <button type="button" className="btn-secondary" onClick={() => loadActive()} disabled={tabBusy || !current}>
-                    <RefreshCw size={16} className={tabBusy ? 'animate-spin' : ''} /> Refresh
-                  </button>
+                  Active sessions <span className="font-semibold text-slate-800">{active.length}</span>
+                  {current ? <span className="text-xs text-slate-400"> · from {current.name}</span> : null}
                 </>
               }
+              search={{ value: search, onChange: setSearch, placeholder: 'Search user / IP / MAC…' }}
+              actions={[
+                {
+                  key: 'refresh',
+                  label: 'Refresh',
+                  icon: RefreshCw,
+                  onClick: () => loadActive(),
+                  disabled: !current,
+                  loading: tabBusy,
+                },
+              ]}
+              sheetTitle="Session actions"
             />
             <div className="p-4 pt-0 space-y-3">
               <p className="text-xs text-slate-400">Tap a username for the live traffic graph.</p>
@@ -1282,9 +1307,9 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
 
         {tab === 'profiles' && (
           <>
-            <Toolbar
-              left={
-                <span>
+            <ActionBar
+              meta={
+                <>
                   PPP Profiles{' '}
                   <span className="font-semibold text-slate-800">
                     {
@@ -1298,18 +1323,26 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                   <span className="ml-2 text-xs font-normal text-slate-500">
                     MikroTik /ppp/profile only — billing plans stay under Billing Plans
                   </span>
-                </span>
-              }
-              right={
-                <>
-                  <button type="button" className="btn-secondary" onClick={loadProfiles} disabled={tabBusy}>
-                    <RefreshCw size={16} /> Refresh
-                  </button>
-                  <button type="button" className="btn-primary" onClick={() => { setProfileEdit(null); setShowProfileAdd(true); }}>
-                    <Plus size={16} /> Add Profile
-                  </button>
                 </>
               }
+              primary={{
+                key: 'add-profile',
+                label: 'Add Profile',
+                shortLabel: 'Add',
+                icon: Plus,
+                onClick: () => { setProfileEdit(null); setShowProfileAdd(true); },
+              }}
+              actions={[
+                {
+                  key: 'refresh',
+                  label: 'Refresh',
+                  icon: RefreshCw,
+                  onClick: loadProfiles,
+                  disabled: tabBusy,
+                  loading: tabBusy,
+                },
+              ]}
+              sheetTitle="Profile actions"
             />
             <div className="p-4 pt-0">
               <DataTable
@@ -1347,18 +1380,24 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
 
         {tab === 'servers' && (
           <>
-            <Toolbar
-              left={
-                <span>
+            <ActionBar
+              meta={
+                <>
                   PPPoE Servers <span className="font-semibold text-slate-800">{servers.length}</span>
-                  {current ? <span className="text-xs text-slate-400 ml-2">from {current.name}</span> : null}
-                </span>
+                  {current ? <span className="text-xs text-slate-400"> · from {current.name}</span> : null}
+                </>
               }
-              right={
-                <button type="button" className="btn-secondary" onClick={loadServers} disabled={tabBusy || !current}>
-                  <RefreshCw size={16} className={tabBusy ? 'animate-spin' : ''} /> Refresh
-                </button>
-              }
+              actions={[
+                {
+                  key: 'refresh',
+                  label: 'Refresh',
+                  icon: RefreshCw,
+                  onClick: loadServers,
+                  disabled: !current,
+                  loading: tabBusy,
+                },
+              ]}
+              sheetTitle="Server actions"
             />
             <div className="p-4 pt-0 space-y-3">
               {!current && (
@@ -1395,25 +1434,26 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
 
         {tab === 'plans' && (
           <>
-            <Toolbar
-              left={
-                <span>
+            <ActionBar
+              meta={
+                <>
                   Billing Plans <span className="font-semibold text-slate-800">{plans.length}</span>
                   <span className="ml-2 text-xs font-normal text-slate-500">
                     Panel labels that point at MikroTik PPP profiles — never created on the router
                   </span>
-                </span>
-              }
-              right={
-                <>
-                  <button type="button" className="btn-secondary" onClick={loadPlans}>
-                    <RefreshCw size={16} /> Refresh
-                  </button>
-                  <button type="button" className="btn-primary" onClick={() => setShowPlanAdd(true)}>
-                    <Plus size={16} /> Add New Plan
-                  </button>
                 </>
               }
+              primary={{
+                key: 'add-plan',
+                label: 'Add New Plan',
+                shortLabel: 'Add',
+                icon: Plus,
+                onClick: () => setShowPlanAdd(true),
+              }}
+              actions={[
+                { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: loadPlans },
+              ]}
+              sheetTitle="Plan actions"
             />
             <div className="p-4 pt-0">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
