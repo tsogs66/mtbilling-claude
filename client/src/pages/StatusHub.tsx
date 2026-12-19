@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import UptimeScopePanel from '../components/UptimeScopePanel';
-import { Modal, ModalFooter, FormField } from '../components/ui';
+import { Modal, ModalFooter, FormField, TabPills } from '../components/ui';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useRouterDevice } from '../context/RouterContext';
@@ -430,30 +430,18 @@ export default function StatusHub() {
           </div>
 
           {/* Tabs */}
-          <div className="flex flex-wrap gap-1 p-1 rounded-2xl border border-white/10 bg-black/30 mb-6 w-full sm:w-auto">
-            {(
-              [
-                { id: 'services', label: 'Services & Games', icon: Gamepad2 },
-                { id: 'uplink', label: 'Backbone', icon: Wifi },
-                { id: 'uptime', label: 'Uptime', icon: Activity },
-                { id: 'manage', label: 'Manage', icon: Server },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={[
-                  'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition',
-                  tab === t.id
-                    ? 'bg-cyan-400/15 text-cyan-200 shadow-[inset_0_0_0_1px_rgba(34,211,238,0.35)]'
-                    : 'text-slate-400 hover:text-slate-200',
-                ].join(' ')}
-              >
-                <t.icon size={15} />
-                {t.label}
-              </button>
-            ))}
+          <div className="mb-6">
+            <TabPills
+              tone="dark"
+              active={tab}
+              onChange={setTab}
+              tabs={[
+                { key: 'services', label: 'Services & Games', icon: Gamepad2 },
+                { key: 'uplink', label: 'Backbone', icon: Wifi },
+                { key: 'uptime', label: 'Uptime', icon: Activity },
+                { key: 'manage', label: 'Manage', icon: Server },
+              ]}
+            />
           </div>
 
           {tab === 'services' && (

@@ -344,20 +344,29 @@ export function TabPills<K extends string>({
   tabs,
   active,
   onChange,
+  className = '',
+  tone = 'default',
 }: {
-  tabs: readonly { key: K; label: string }[];
+  tabs: readonly { key: K; label: string; icon?: LucideIcon }[];
   active: K;
   onChange: (key: K) => void;
+  className?: string;
+  tone?: 'default' | 'dark';
 }) {
   const { scrollerRef, edges } = useTabStripScroll(active, tabs.length);
+  const dark = tone === 'dark';
   return (
-    <div className={`tab-scroll-host tab-scroll-host-pills relative inline-flex max-w-full max-md:flex max-md:w-full ${tabFadeClass(edges.left, edges.right)}`}>
+    <div className={`tab-scroll-host tab-scroll-host-pills relative inline-flex max-w-full max-md:flex max-md:w-full ${tabFadeClass(edges.left, edges.right)} ${className}`}>
       <div
         ref={scrollerRef}
         role="tablist"
-        className="tab-pills-scroll inline-flex flex-wrap gap-1 p-1 bg-slate-100 rounded-xl max-w-full max-md:flex max-md:flex-nowrap max-md:overflow-x-auto max-md:w-full"
+        className={[
+          'tab-pills-scroll inline-flex flex-wrap gap-1 p-1 rounded-xl max-w-full max-md:flex max-md:flex-nowrap max-md:overflow-x-auto max-md:w-full',
+          dark ? 'bg-black/30 border border-white/10 rounded-2xl' : 'bg-slate-100',
+        ].join(' ')}
       >
         {tabs.map((t) => {
+          const Icon = t.icon;
           const isActive = active === t.key;
           return (
             <button
@@ -368,10 +377,18 @@ export function TabPills<K extends string>({
               data-tab-active={isActive ? 'true' : undefined}
               onClick={() => onChange(t.key)}
               className={[
-                'text-xs font-semibold px-3 py-2 min-h-10 rounded-lg transition-all duration-200 whitespace-nowrap shrink-0',
-                isActive ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700',
+                'inline-flex items-center justify-center gap-2 font-semibold px-3 py-2 min-h-10 rounded-lg transition-all duration-200 whitespace-nowrap shrink-0',
+                dark ? 'text-sm' : 'text-xs',
+                isActive
+                  ? dark
+                    ? 'bg-cyan-400/15 text-cyan-200 shadow-[inset_0_0_0_1px_rgba(34,211,238,0.35)]'
+                    : 'bg-white text-brand-600 shadow-sm'
+                  : dark
+                    ? 'text-slate-400 hover:text-slate-200'
+                    : 'text-slate-500 hover:text-slate-700',
               ].join(' ')}
             >
+              {Icon && <Icon size={dark ? 15 : 14} />}
               {t.label}
             </button>
           );
@@ -386,19 +403,25 @@ export function TabBar<K extends string>({
   active,
   onChange,
   className = '',
+  tone = 'default',
 }: {
-  tabs: readonly { key: K; label: string; icon?: LucideIcon }[];
+  tabs: readonly { key: K; label: string; icon?: LucideIcon; badge?: ReactNode }[];
   active: K;
   onChange: (key: K) => void;
   className?: string;
+  tone?: 'default' | 'dark';
 }) {
   const { scrollerRef, edges } = useTabStripScroll(active, tabs.length);
+  const dark = tone === 'dark';
   return (
     <div className={`tab-scroll-host relative min-w-0 max-w-full ${tabFadeClass(edges.left, edges.right)} ${className}`}>
       <div
         ref={scrollerRef}
         role="tablist"
-        className="tab-bar-scroll flex flex-nowrap md:flex-wrap items-center gap-1 border-b border-slate-200/80 -mx-1 px-1 overflow-x-auto md:overflow-visible"
+        className={[
+          'tab-bar-scroll flex flex-nowrap md:flex-wrap items-center gap-1 -mx-1 px-1 overflow-x-auto md:overflow-visible',
+          dark ? 'border-b border-white/10' : 'border-b border-slate-200/80',
+        ].join(' ')}
       >
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -413,13 +436,28 @@ export function TabBar<K extends string>({
               onClick={() => onChange(t.key)}
               className={[
                 'relative flex items-center gap-2 px-3 sm:px-4 py-2.5 min-h-11 text-sm font-medium whitespace-nowrap shrink-0 transition-colors',
-                isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-700',
+                isActive
+                  ? dark ? 'text-cyan-200' : 'text-brand-600'
+                  : dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-700',
               ].join(' ')}
             >
-              {Icon && <Icon size={16} className={isActive ? 'text-brand-500' : 'text-slate-400'} />}
+              {Icon && (
+                <Icon
+                  size={16}
+                  className={isActive ? (dark ? 'text-cyan-300' : 'text-brand-500') : dark ? 'text-slate-500' : 'text-slate-400'}
+                />
+              )}
               {t.label}
+              {t.badge != null && t.badge !== '' ? (
+                <span className={`text-xs ${isActive ? 'opacity-80' : 'opacity-70'}`}>{t.badge}</span>
+              ) : null}
               {isActive && (
-                <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-gradient-to-r from-brand-400 to-brand-600 rounded-full" />
+                <span
+                  className={[
+                    'absolute bottom-0 left-2 right-2 h-0.5 rounded-full',
+                    dark ? 'bg-gradient-to-r from-cyan-300 to-sky-400' : 'bg-gradient-to-r from-brand-400 to-brand-600',
+                  ].join(' ')}
+                />
               )}
             </button>
           );
@@ -897,6 +935,7 @@ export {
   ActionBar,
   ActionSheet,
   OverflowActions,
+  MobileOverflowCluster,
   type ActionItem,
   type ActionTone,
   type ActionBarProps,
@@ -904,4 +943,5 @@ export {
   type ActionBarBulk,
   type ActionSheetProps,
   type OverflowActionsProps,
+  type MobileOverflowClusterProps,
 } from './ActionBar';

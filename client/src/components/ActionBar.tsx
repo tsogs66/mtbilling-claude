@@ -55,12 +55,24 @@ export type ActionItem = {
   destructive?: boolean;
   hidden?: boolean;
   className?: string;
+  /** Keep the action tappable in `panel-readonly` (browse-only controls). */
+  allowWrite?: boolean;
 };
 
 export type ActionBarSearch = {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  className?: string;
+};
+
+export type MobileOverflowClusterProps = {
+  /** Original desktop controls, shown inline from `md` up. */
+  children: ReactNode;
+  /** Compact mobile CTA kept beside the ⋯ button. */
+  primary?: ReactNode;
+  actions: ActionItem[];
+  sheetTitle?: string;
   className?: string;
 };
 
@@ -90,6 +102,8 @@ export type ActionBarProps = {
   /** Count / router / helper text. Shown on the left on desktop; a compact line under the mobile row. */
   meta?: ReactNode;
   search?: ActionBarSearch;
+  /** Extra filter controls (selects, chips) kept visible next to search. */
+  filters?: ReactNode;
   primary?: ActionItem | ReactNode;
   /** Secondary actions: inline on desktop, listed in the mobile ⋯ sheet. */
   actions?: ActionItem[];
@@ -143,6 +157,7 @@ function DesktopActionButton({ action }: { action: ActionItem }) {
       onClick={action.onClick}
       disabled={action.disabled || action.loading}
       title={action.title || action.label}
+      data-allow-write={action.allowWrite ? true : undefined}
     >
       <ActionGlyph action={action} size={16} />
       {actionLabel(action)}
@@ -167,6 +182,7 @@ function PrimaryButton({
       onClick={primary.onClick}
       disabled={primary.disabled || primary.loading}
       title={primary.title || primary.label}
+      data-allow-write={primary.allowWrite ? true : undefined}
     >
       <ActionGlyph action={primary} size={16} />
       {actionLabel(primary, compact)}
@@ -245,6 +261,7 @@ export function ActionSheet({ open, onClose, title = 'Actions', actions }: Actio
                       ].join(' ')}
                       disabled={disabled}
                       title={action.title || action.label}
+                      data-allow-write={action.allowWrite ? true : undefined}
                       onClick={() => {
                         onClose();
                         action.onClick();
@@ -300,9 +317,33 @@ export function OverflowActions({
   );
 }
 
+/** Desktop keeps the original inline cluster; phones get a primary CTA + ⋯ sheet. */
+export function MobileOverflowCluster({
+  children,
+  primary,
+  actions,
+  sheetTitle = 'Actions',
+  className = '',
+}: MobileOverflowClusterProps) {
+  return (
+    <div className={className}>
+      <div className="hidden md:flex flex-wrap items-center gap-2">{children}</div>
+      <div className="flex md:hidden items-center gap-2 min-w-0">
+        {primary}
+        <OverflowActions
+          actions={actions}
+          sheetTitle={sheetTitle}
+          className={primary ? '' : 'ml-auto'}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function ActionBar({
   meta,
   search,
+  filters,
   primary,
   actions,
   bulk,
@@ -332,6 +373,7 @@ export function ActionBar({
               className={search.className ?? 'w-64'}
             />
           )}
+          {filters}
           {secondary.map((action) => (
             <DesktopActionButton key={action.key} action={action} />
           ))}
@@ -355,7 +397,7 @@ export function ActionBar({
             ) : null}
             <OverflowActions actions={bulkActions} label="Bulk actions" sheetTitle="Bulk actions" />
           </div>
-        ) : (
+        ) : search || primary || secondary.length > 0 ? (
           <div className="flex items-center gap-2 min-w-0">
             {search && (
               <ActionBarSearchField
@@ -368,7 +410,8 @@ export function ActionBar({
             {primary ? <PrimaryButton primary={primary} compact /> : null}
             <OverflowActions actions={secondary} sheetTitle={sheetTitle} className="ml-auto" />
           </div>
-        )}
+        ) : null}
+        {filters ? <div className="min-w-0">{filters}</div> : null}
         {meta ? <div className="text-xs text-slate-500 truncate">{meta}</div> : null}
       </div>
     </div>

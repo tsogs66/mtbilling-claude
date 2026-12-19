@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity } from 'lucide-react';
-import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, TabBar } from '../components/ui';
+import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, TabBar, TabPills, MobileOverflowCluster } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 
@@ -153,28 +153,62 @@ export function OltsPanel() {
 
   return (
     <div>
-      <div className="flex justify-end gap-2 mb-4">
-        <button type="button" className="btn-secondary text-sm" onClick={() => load(true)} disabled={busy}>
-          <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Refresh status
-        </button>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() =>
-            setEdit({
-              name: '',
-              host: '',
-              snmpPort: 161,
-              snmpCommunity: 'public',
-              ports: 8,
-              vendor: '',
-              model: '',
-              status: 'offline',
-            })
+      <div className="flex justify-end mb-4">
+        <MobileOverflowCluster
+          primary={
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() =>
+                setEdit({
+                  name: '',
+                  host: '',
+                  snmpPort: 161,
+                  snmpCommunity: 'public',
+                  ports: 8,
+                  vendor: '',
+                  model: '',
+                  status: 'offline',
+                })
+              }
+            >
+              <Plus size={16} /> Add OLT
+            </button>
           }
+          actions={[
+            {
+              key: 'refresh',
+              label: 'Refresh status',
+              icon: RefreshCw,
+              onClick: () => load(true),
+              disabled: busy,
+              loading: busy,
+            },
+          ]}
+          sheetTitle="OLT actions"
         >
-          <Plus size={16} /> Add OLT
-        </button>
+          <button type="button" className="btn-secondary text-sm" onClick={() => load(true)} disabled={busy}>
+            <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Refresh status
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() =>
+              setEdit({
+                name: '',
+                host: '',
+                snmpPort: 161,
+                snmpCommunity: 'public',
+                ports: 8,
+                vendor: '',
+                model: '',
+                status: 'offline',
+              })
+            }
+          >
+            <Plus size={16} /> Add OLT
+          </button>
+        </MobileOverflowCluster>
       </div>
 
       {/*
@@ -324,31 +358,24 @@ export function OltsPanel() {
                 read {new Date(onus.data.fetchedAt).toLocaleTimeString()}
                 {onus.data.cached && onus.data.ageSec > 0 ? ` (${onus.data.ageSec}s ago)` : ''}
               </p>
-              <div className="flex flex-wrap gap-2 items-center">
+              <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
                 <input
-                  className="input text-sm flex-1 min-w-[16rem]"
+                  className="input text-sm w-full md:flex-1 md:min-w-[16rem]"
                   placeholder="Search name, username, MAC, PON, hardware or ONU id…"
                   value={onuQuery}
                   onChange={(e) => setOnuQuery(e.target.value)}
                 />
-                {([
-                  ['all', 'All'],
-                  ['offline', 'Offline'],
-                  ['weak', 'Weak signal'],
-                  ['unmatched', 'Unmatched'],
-                  ['ambiguous', 'Shared MAC block'],
-                ] as const).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`px-2.5 py-1 rounded-full text-xs border ${
-                      onuFilter === id ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-600 border-slate-200'
-                    }`}
-                    onClick={() => setOnuFilter(id)}
-                  >
-                    {label}
-                  </button>
-                ))}
+                <TabPills
+                  tabs={[
+                    { key: 'all', label: 'All' },
+                    { key: 'offline', label: 'Offline' },
+                    { key: 'weak', label: 'Weak signal' },
+                    { key: 'unmatched', label: 'Unmatched' },
+                    { key: 'ambiguous', label: 'Shared MAC block' },
+                  ]}
+                  active={onuFilter}
+                  onChange={setOnuFilter}
+                />
               </div>
               {onus.data.errors?.length > 0 && (
                 <ul className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-2 space-y-0.5">

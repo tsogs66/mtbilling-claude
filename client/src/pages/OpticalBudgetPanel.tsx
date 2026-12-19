@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { ArrowDownCircle, Plus, Trash2, Download, Save } from 'lucide-react';
-import { Card, FormField, IconAction } from '../components/ui';
+import { Card, FormField, IconAction, MobileOverflowCluster } from '../components/ui';
 import { api } from '../api';
 import {
   DEFAULT_CONNECTOR_DB,
@@ -322,15 +322,41 @@ export default function OpticalBudgetPanel({
             </select>
           </FormField>
         </div>
-        <button type="button" className="btn-secondary" data-allow-write onClick={loadTree}>
-          <Download size={16} /> Load tree
-        </button>
-        <button type="button" className="btn-secondary" onClick={saveSpans} disabled={saving}>
-          <Save size={16} /> {saving ? 'Saving…' : 'Save spans'}
-        </button>
-        <button type="button" className="btn-secondary" data-allow-write onClick={() => { setBranches([starterBranch()]); setNote(''); setSaveMsg(''); }}>
-          Reset
-        </button>
+        <MobileOverflowCluster
+          sheetTitle="Optical budget actions"
+          primary={
+            <button type="button" className="btn-secondary" data-allow-write onClick={loadTree}>
+              <Download size={16} /> Load tree
+            </button>
+          }
+          actions={[
+            {
+              key: 'save',
+              label: saving ? 'Saving…' : 'Save spans',
+              icon: Save,
+              onClick: saveSpans,
+              disabled: saving,
+              loading: saving,
+              loadingLabel: 'Saving…',
+            },
+            {
+              key: 'reset',
+              label: 'Reset',
+              allowWrite: true,
+              onClick: () => { setBranches([starterBranch()]); setNote(''); setSaveMsg(''); },
+            },
+          ]}
+        >
+          <button type="button" className="btn-secondary" data-allow-write onClick={loadTree}>
+            <Download size={16} /> Load tree
+          </button>
+          <button type="button" className="btn-secondary" onClick={saveSpans} disabled={saving}>
+            <Save size={16} /> {saving ? 'Saving…' : 'Save spans'}
+          </button>
+          <button type="button" className="btn-secondary" data-allow-write onClick={() => { setBranches([starterBranch()]); setNote(''); setSaveMsg(''); }}>
+            Reset
+          </button>
+        </MobileOverflowCluster>
       </div>
       {note && <p className="text-xs text-slate-500 mb-3">{note}</p>}
       {saveMsg && <p className="text-xs text-slate-500 mb-3">{saveMsg}</p>}

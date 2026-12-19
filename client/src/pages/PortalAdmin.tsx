@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Globe2, KeyRound, Pencil, Plus, Save, Search, Settings2, Users, ExternalLink, Zap, Check, X,
+  Globe2, KeyRound, Pencil, Plus, Save, Settings2, Users, ExternalLink, Zap, Check, X,
   Binary, Satellite, Wallet, CalendarClock,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, FormField, Modal, ModalFooter, PageHeader, StatusBadge, Toolbar } from '../components/ui';
+import { ActionBar, Card, FormField, Modal, ModalFooter, PageHeader, StatusBadge, TabBar } from '../components/ui';
 import { api, peso } from '../api';
 import { subscribePortalLive } from '../lib/portalLive';
 import { PortalPaymentsPanel } from '../components/portal/PortalPaymentsPanel';
@@ -570,112 +570,88 @@ export default function PortalAdmin() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 mb-4">
-        <button
-          type="button"
-          className={tab === 'accounts' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => setTab('accounts')}
-        >
-          <Users size={16} /> Accounts
-          <span className="ml-1 text-xs opacity-80">({enabledCount}/{accounts.length})</span>
-        </button>
-        <button
-          type="button"
-          className={tab === 'plans' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => setTab('plans')}
-        >
-          <Zap size={16} /> Plan changes
-          {pendingPlans > 0 && (
-            <span className="ml-1 text-xs opacity-80">({pendingPlans})</span>
-          )}
-        </button>
-        <button
-          type="button"
-          className={tab === 'requests' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => setTab('requests')}
-        >
-          <Globe2 size={16} /> Requests
-        </button>
-        <button
-          type="button"
-          className={tab === 'payments' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => setTab('payments')}
-        >
-          <Wallet size={16} /> Payments
-        </button>
-        <button
-          type="button"
-          className={tab === 'settings' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => setTab('settings')}
-        >
-          <Settings2 size={16} /> Portal page
-        </button>
-        <a
-          href="/portal"
-          target="_blank"
-          rel="noreferrer"
-          className="btn-secondary ml-auto"
-        >
-          <ExternalLink size={16} /> Open /portal
-        </a>
-        <span
-          className={`text-[11px] font-medium px-2 py-1 rounded-full ring-1 ${
-            liveStatus === 'live'
-              ? 'text-emerald-700 bg-emerald-50 ring-emerald-200'
-              : liveStatus === 'retry'
-                ? 'text-amber-700 bg-amber-50 ring-amber-200'
-                : 'text-slate-500 bg-slate-50 ring-slate-200'
-          }`}
-          title="Live updates from subscriber portal"
-        >
-          {liveStatus === 'live' ? '● Live' : liveStatus === 'retry' ? '○ Reconnecting…' : '○ Connecting…'}
-        </span>
+      <div className="mb-4 flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
+        <TabBar
+          className="min-w-0 flex-1"
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { key: 'accounts', label: 'Accounts', icon: Users, badge: `(${enabledCount}/${accounts.length})` },
+            { key: 'plans', label: 'Plan changes', icon: Zap, badge: pendingPlans > 0 ? `(${pendingPlans})` : undefined },
+            { key: 'requests', label: 'Requests', icon: Globe2 },
+            { key: 'payments', label: 'Payments', icon: Wallet },
+            { key: 'settings', label: 'Portal page', icon: Settings2 },
+          ]}
+        />
+        <div className="flex items-center gap-2 shrink-0 md:pb-1.5">
+          <a
+            href="/portal"
+            target="_blank"
+            rel="noreferrer"
+            className="btn-secondary"
+          >
+            <ExternalLink size={16} /> Open /portal
+          </a>
+          <span
+            className={`text-[11px] font-medium px-2 py-1 rounded-full ring-1 ${
+              liveStatus === 'live'
+                ? 'text-emerald-700 bg-emerald-50 ring-emerald-200'
+                : liveStatus === 'retry'
+                  ? 'text-amber-700 bg-amber-50 ring-amber-200'
+                  : 'text-slate-500 bg-slate-50 ring-slate-200'
+            }`}
+            title="Live updates from subscriber portal"
+          >
+            {liveStatus === 'live' ? '● Live' : liveStatus === 'retry' ? '○ Reconnecting…' : '○ Connecting…'}
+          </span>
+        </div>
       </div>
 
       {tab === 'accounts' && (
-        <Card
-          title="Portal accounts"
-          icon={KeyRound}
-          right={
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-secondary" disabled={autoBusy} onClick={() => void autoProvision()}>
-                <KeyRound size={16} /> {autoBusy ? 'Creating…' : 'Auto-create all'}
-              </button>
-              <button type="button" className="btn-primary" onClick={() => setCreateOpen(true)}>
-                <Plus size={16} /> Enable access
-              </button>
-            </div>
-          }
-        >
-          <Toolbar
-            left={
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    className="input pl-8 w-56"
-                    placeholder="Search name, account, contact…"
-                    value={q}
-                    onChange={(e) => setQ(e.target.value)}
-                  />
-                </div>
-                <select className="input w-36" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
-                  <option value="all">All</option>
-                  <option value="enabled">Portal on</option>
-                  <option value="disabled">Portal off</option>
-                </select>
-              </div>
+        <Card title="Portal accounts" icon={KeyRound} noPadding>
+          <ActionBar
+            search={{
+              value: q,
+              onChange: setQ,
+              placeholder: 'Search name, account, contact…',
+              className: 'w-56',
+            }}
+            filters={
+              <select className="input w-full md:w-36" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
+                <option value="all">All</option>
+                <option value="enabled">Portal on</option>
+                <option value="disabled">Portal off</option>
+              </select>
             }
-            right={
-              <p className="text-xs text-slate-500 max-w-md text-right">
+            primary={{
+              key: 'enable',
+              label: 'Enable access',
+              shortLabel: 'Enable',
+              icon: Plus,
+              onClick: () => setCreateOpen(true),
+            }}
+            actions={[
+              {
+                key: 'auto',
+                label: autoBusy ? 'Creating…' : 'Auto-create all',
+                icon: KeyRound,
+                onClick: () => void autoProvision(),
+                disabled: autoBusy,
+                loading: autoBusy,
+                loadingLabel: 'Creating…',
+              },
+            ]}
+            meta={
+              <p className="text-xs text-slate-500 max-w-md md:text-right">
                 Default login: <span className="font-medium text-slate-700">account number</span> +{' '}
                 <span className="font-medium text-slate-700">phone</span>. After first login they can keep it or set a new password.
                 Manage contacts in <Link to="/pppoe" className="text-brand-600 hover:underline">PPPoE</Link>.
               </p>
             }
+            sheetTitle="Portal account actions"
           />
 
-          <div className="overflow-x-auto mt-3">
+          <div className="overflow-x-auto p-5 pt-3">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-slate-400 bg-slate-50 border-b border-slate-100">

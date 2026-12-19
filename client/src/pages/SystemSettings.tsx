@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Settings as SettingsIcon, Sun, Moon, Anchor, Cog, Network, Database as DbIcon, Clock, KeyRound,
   Download, Trash2, RefreshCw, Power, Loader2, AlertCircle, Upload, FileCheck, RadioTower,
@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
-  StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, FormField,
+  StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, FormField, MobileOverflowCluster,
 } from '../components/ui';
 import { api } from '../api';
 import { usePageTab } from '../lib/usePageTab';
@@ -334,6 +334,7 @@ function AndroidAppInstall() {
 }
 
 function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
+  const navigate = useNavigate();
   const [cfg, setCfg] = useState<any>(null);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -513,7 +514,37 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
             </p>
           )}
         </div>
-        <div className="flex flex-wrap gap-2 justify-end">
+        <MobileOverflowCluster
+          className="flex justify-end"
+          sheetTitle="GenieACS actions"
+          primary={
+            <button type="button" className="btn-primary" disabled={busy} onClick={save}>
+              Save
+            </button>
+          }
+          actions={[
+            {
+              key: 'cpe',
+              label: 'Open CPE manager',
+              icon: ExternalLink,
+              onClick: () => navigate('/cpe-tr069'),
+              allowWrite: true,
+            },
+            {
+              key: 'resync',
+              label: 'Re-sync telemetry',
+              icon: RefreshCw,
+              onClick: resyncTelemetry,
+              disabled: busy || !cfg.enabled,
+            },
+            {
+              key: 'test',
+              label: 'Test connection',
+              onClick: test,
+              disabled: busy,
+            },
+          ]}
+        >
           <Link to="/cpe-tr069" className="btn-secondary text-sm">
             Open CPE manager
           </Link>
@@ -526,7 +557,7 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
           <button type="button" className="btn-primary" disabled={busy} onClick={save}>
             Save
           </button>
-        </div>
+        </MobileOverflowCluster>
       </div>
     </SettingsSection>
   );
@@ -587,6 +618,7 @@ function DatabaseManagement({ flash }: any) {
     error?: string;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const selectiveFileRef = useRef<HTMLInputElement>(null);
   const [downloadJob, setDownloadJob] = useState<{
     name: string;
     phase: 'preparing' | 'downloading' | 'starting' | 'done' | 'error';
@@ -1120,24 +1152,49 @@ function DatabaseManagement({ flash }: any) {
               </label>
             ))}
           </div>
-          <div className="flex flex-wrap gap-2">
+          <input
+            ref={selectiveFileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => setSelectiveFile(e.target.files?.[0] || null)}
+          />
+          <MobileOverflowCluster
+            sheetTitle="Selective backup"
+            primary={
+              <button type="button" className="btn-primary text-sm" disabled={busy || !selCats.size} onClick={createSelectiveBackup}>
+                Backup selected
+              </button>
+            }
+            actions={[
+              {
+                key: 'choose',
+                label: 'Choose JSON…',
+                icon: Upload,
+                onClick: () => selectiveFileRef.current?.click(),
+              },
+              {
+                key: 'restore',
+                label: 'Restore selected from JSON',
+                onClick: restoreSelective,
+                disabled: busy || !selectiveFile,
+              },
+            ]}
+          >
             <button type="button" className="btn-primary text-sm" disabled={busy || !selCats.size} onClick={createSelectiveBackup}>
               Backup selected
             </button>
-            <label className="btn-secondary text-sm cursor-pointer">
+            <label className="btn-secondary text-sm cursor-pointer" onClick={() => selectiveFileRef.current?.click()}>
               Choose JSON…
-              <input
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => setSelectiveFile(e.target.files?.[0] || null)}
-              />
             </label>
             <button type="button" className="btn-secondary text-sm" disabled={busy || !selectiveFile} onClick={restoreSelective}>
               Restore selected from JSON
             </button>
             {selectiveFile && <span className="text-xs text-slate-500 self-center">{selectiveFile.name}</span>}
-          </div>
+          </MobileOverflowCluster>
+          {selectiveFile && (
+            <span className="md:hidden text-xs text-slate-500">{selectiveFile.name}</span>
+          )}
         </div>
 
         <div className="rounded-lg bg-amber-50/60 border border-amber-100 p-4">
@@ -1371,7 +1428,44 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
                 Flash this image to a USB stick, boot the PC from USB (UEFI), and it installs MT-Billing onto the
                 internal disk. Then set the PC as an <b>Edge</b> node below to sync with this hub.
               </p>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <MobileOverflowCluster
+                className="mt-3"
+                sheetTitle="USB installer downloads"
+                primary={
+                  <a
+                    className="btn-primary inline-flex items-center gap-2 text-sm"
+                    href="https://github.com/tsogs66/MT-Billing/releases/download/sbc-flash-images/mt-billing-pc-usb-amd64.img.xz"
+                    target="_blank"
+                    rel="noreferrer"
+                    data-allow-write
+                  >
+                    <Download size={16} /> USB installer
+                  </a>
+                }
+                actions={[
+                  {
+                    key: 'sha',
+                    label: 'SHA256',
+                    allowWrite: true,
+                    onClick: () => window.open('https://github.com/tsogs66/MT-Billing/releases/download/sbc-flash-images/mt-billing-pc-usb-amd64.img.xz.sha256', '_blank', 'noopener,noreferrer'),
+                  },
+                  {
+                    key: 'appliance',
+                    label: 'PC appliance (run from USB)',
+                    icon: Download,
+                    allowWrite: true,
+                    title: 'Run the panel from USB/SSD without installing to internal disk',
+                    onClick: () => window.open('https://github.com/tsogs66/MT-Billing/releases/download/sbc-flash-images/mt-billing-pc-amd64.img.xz', '_blank', 'noopener,noreferrer'),
+                  },
+                  {
+                    key: 'all',
+                    label: 'All flash images',
+                    icon: ExternalLink,
+                    allowWrite: true,
+                    onClick: () => window.open('https://github.com/tsogs66/MT-Billing/releases/tag/sbc-flash-images', '_blank', 'noopener,noreferrer'),
+                  },
+                ]}
+              >
                 <a
                   className="btn-primary inline-flex items-center gap-2 text-sm"
                   href="https://github.com/tsogs66/MT-Billing/releases/download/sbc-flash-images/mt-billing-pc-usb-amd64.img.xz"
@@ -1405,7 +1499,7 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
                 >
                   <ExternalLink size={16} /> All flash images
                 </a>
-              </div>
+              </MobileOverflowCluster>
               <ol className="mt-3 text-xs text-slate-500 space-y-1 list-decimal pl-4 leading-relaxed">
                 <li>Write <code className="text-slate-700">mt-billing-pc-usb-amd64.img.xz</code> with Balena Etcher or Rufus (DD Image mode).</li>
                 <li>Boot the PC from that USB stick (UEFI), Ethernet connected.</li>
