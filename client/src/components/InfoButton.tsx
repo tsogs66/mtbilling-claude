@@ -192,7 +192,7 @@ export function InfoButton({
               role="dialog"
               aria-modal="false"
               aria-labelledby={titleId}
-              className="info-popover fixed z-[90] rounded-xl border p-3.5 shadow-xl animate-scale-in"
+              className="info-popover fixed z-[2100] rounded-xl border p-3.5 shadow-xl animate-scale-in"
               style={{ top: coords.top, left: coords.left, width: coords.width, maxWidth: `calc(100vw - ${VIEW_PAD * 2}px)` }}
             >
               <div className="flex items-start justify-between gap-2 mb-2">
@@ -221,12 +221,12 @@ export function InfoButton({
               <button
                 type="button"
                 aria-label="Close information"
-                className="theme-action-sheet-backdrop fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-sm animate-fade-in"
+                className="theme-action-sheet-backdrop fixed inset-0 z-[2100] bg-slate-900/50 backdrop-blur-sm animate-fade-in"
                 data-allow-write
                 onClick={close}
               />
               <div
-                className="theme-action-sheet fixed inset-x-0 bottom-0 z-[80] flex max-h-[min(88dvh,640px)] flex-col rounded-t-2xl shadow-2xl animate-fade-in-up"
+                className="theme-action-sheet fixed inset-x-0 bottom-0 z-[2110] flex max-h-[min(88dvh,640px)] flex-col rounded-t-2xl shadow-2xl animate-fade-in-up"
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}

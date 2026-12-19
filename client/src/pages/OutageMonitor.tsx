@@ -485,7 +485,7 @@ export default function OutageMonitor() {
               <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.22em] text-rose-300/90 mb-2">
                 <Activity size={14} /> Crowdsourced outages
               </div>
-              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight inline-flex items-center gap-2">
+              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight flex items-center gap-2">
                 Outage Monitor
                 <InfoButton
                   title="Outage Monitor"

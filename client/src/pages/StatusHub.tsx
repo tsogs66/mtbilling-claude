@@ -316,7 +316,7 @@ export default function StatusHub() {
                 <Satellite size={14} className="text-cyan-400" />
                 Internet status feeds
               </div>
-              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white tracking-tight leading-none inline-flex items-center gap-2">
+              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white tracking-tight leading-none flex items-center gap-2">
                 Status <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 to-sky-400">Hub</span>
                 <InfoButton
                   title="Status Hub"
@@ -629,7 +629,7 @@ function UplinkPanel({
             <div className="text-[11px] uppercase tracking-[0.25em] text-cyan-300/80 mb-2 flex items-center gap-2">
               <Radio size={14} /> Global backbone
             </div>
-            <div className="text-2xl sm:text-3xl font-bold text-white tracking-tight inline-flex items-center gap-2">
+            <div className="text-2xl sm:text-3xl font-bold text-white tracking-tight flex items-center gap-2">
               CDN & cloud health
               <InfoButton
                 title="Uplink health"

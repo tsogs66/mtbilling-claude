@@ -345,7 +345,7 @@ function DashboardLicensed({ onCommand }: { onCommand: () => void }) {
         <div className="snap-dash-hero-inner">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-cyan-300/90 mb-1.5">Live operations</p>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight inline-flex items-center gap-2">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight flex items-center gap-2">
               Account Status{current ? <span className="text-orange-300"> — {current.name}</span> : ''}
               <InfoButton
                 title="Dashboard"
