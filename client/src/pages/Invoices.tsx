@@ -353,7 +353,7 @@ export default function Invoices() {
 
         <div className="grid gap-x-8 gap-y-5 lg:grid-cols-5">
           <section className="lg:col-span-3">
-            <PanelHead title="How old is the money owed" note="Click a segment to list only those invoices" />
+            <PanelHead title="How old is the money owed" />
             {agingTotal === 0 ? (
               <p className="cc-empty">No open receivables.</p>
             ) : (
@@ -385,7 +385,7 @@ export default function Invoices() {
           </section>
 
           <section className="lg:col-span-2">
-            <PanelHead title="Largest balances" note="Open invoices, grouped by subscriber" />
+            <PanelHead title="Largest balances" />
             {debtors.length === 0 ? (
               <p className="cc-empty">Nobody owes anything on the loaded invoices.</p>
             ) : (

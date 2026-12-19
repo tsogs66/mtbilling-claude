@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import UptimeScopePanel from '../components/UptimeScopePanel';
-import { Modal, ModalFooter, FormField, TabPills } from '../components/ui';
+import { Modal, ModalFooter, FormField, TabPills, InfoButton } from '../components/ui';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useRouterDevice } from '../context/RouterContext';
@@ -316,15 +316,22 @@ export default function StatusHub() {
                 <Satellite size={14} className="text-cyan-400" />
                 Internet status feeds
               </div>
-              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white tracking-tight leading-none">
+              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white tracking-tight leading-none inline-flex items-center gap-2">
                 Status <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 to-sky-400">Hub</span>
+                <InfoButton
+                  title="Status Hub"
+                  helpTopic="status-hub"
+                  label="About Status Hub"
+                  className="text-cyan-200/80 hover:text-white hover:bg-white/10"
+                >
+                  <p>
+                    {viaRouter
+                      ? `Reachability and latency tests run through the active MikroTik router (“${current?.name}”) — your subscribers’ WAN perspective.`
+                      : 'Crowdsourced and official outage data from the internet. Select a router in the top bar to probe services from your network edge.'}
+                    {' '}The Uptime tab holds Global, Asia, and Philippines reachability and uses this same probe mode.
+                  </p>
+                </InfoButton>
               </h1>
-              <p className="mt-3 text-slate-400 max-w-xl text-sm sm:text-base leading-relaxed">
-                {viaRouter
-                  ? `Reachability and latency tests run through the active MikroTik router (“${current?.name}”) — your subscribers’ WAN perspective.`
-                  : 'Crowdsourced and official outage data from the internet. Select a router in the top bar to probe services from your network edge.'}
-                {' '}The Uptime tab holds Global, Asia, and Philippines reachability and uses this same probe mode.
-              </p>
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] uppercase tracking-wider text-cyan-300/60 mr-1">Probe mode:</span>
                 {PROBE_MODES.map((m) => {
@@ -622,12 +629,21 @@ function UplinkPanel({
             <div className="text-[11px] uppercase tracking-[0.25em] text-cyan-300/80 mb-2 flex items-center gap-2">
               <Radio size={14} /> Global backbone
             </div>
-            <div className="text-2xl sm:text-3xl font-bold text-white tracking-tight">CDN & cloud health</div>
-            <p className="text-sm text-slate-400 mt-2 max-w-lg">
-              {viaRouter
-                ? `Backbone reachability tested from router “${routerName}”.`
-                : 'Internet backbone status from public feeds — select a router to probe from your network.'}
-            </p>
+            <div className="text-2xl sm:text-3xl font-bold text-white tracking-tight inline-flex items-center gap-2">
+              CDN & cloud health
+              <InfoButton
+                title="Uplink health"
+                helpTopic="status-hub"
+                label="About uplink health"
+                className="text-cyan-200/80 hover:text-white hover:bg-white/10"
+              >
+                <p>
+                  {viaRouter
+                    ? `Backbone reachability tested from router “${routerName}”.`
+                    : 'Internet backbone status from public feeds — select a router to probe from your network.'}
+                </p>
+              </InfoButton>
+            </div>
           </div>
           <button
             type="button"
@@ -689,8 +705,11 @@ function UplinkPanel({
         </div>
       </div>
 
-      <p className="text-[11px] text-slate-500 font-mono">
-        Prometheus scrape: <span className="text-cyan-400/80">GET /api/status-hub/metrics</span> · Last refresh {ago(summary?.lastRunAt ?? null)}
+      <p className="text-[11px] text-slate-500 font-mono inline-flex items-center gap-1">
+        Last refresh {ago(summary?.lastRunAt ?? null)}
+        <InfoButton title="Prometheus metrics" helpTopic="status-hub" label="About Prometheus metrics">
+          <p>Prometheus scrape: GET /api/status-hub/metrics</p>
+        </InfoButton>
       </p>
     </div>
   );
@@ -715,8 +734,17 @@ function ManagePanel({
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">Monitor catalog</h2>
-          <p className="text-sm text-slate-400">Enable or add monitors that read public internet status feeds. No local network probes.</p>
+          <h2 className="text-lg font-semibold text-white inline-flex items-center gap-1">
+            Monitor catalog
+            <InfoButton
+              title="Monitor catalog"
+              helpTopic="status-hub"
+              label="About monitor catalog"
+              className="text-cyan-200/80 hover:text-white hover:bg-white/10"
+            >
+              <p>Enable or add monitors that read public internet status feeds. No local network probes.</p>
+            </InfoButton>
+          </h2>
         </div>
         {canWrite && (
           <button

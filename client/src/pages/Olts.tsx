@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity } from 'lucide-react';
-import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, TabBar, TabPills, MobileOverflowCluster } from '../components/ui';
+import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, TabBar, TabPills, MobileOverflowCluster, InfoButton } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 
@@ -471,10 +471,12 @@ export function OltsPanel() {
                   </tbody>
                 </table>
               </div>
-              <p className="text-[11px] text-slate-500">
-                Rx is graded against the thresholds the OLT itself reports, which vary by optics module. A blank Rx/Tx
-                means the OLT reported no reading. Subscribers are matched on CPE MAC, ONU serial or the live PPPoE
-                caller-id; ⊂ marks a last-digit match and ± a near one.
+              <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                ONU match legend
+                <InfoButton title="ONU matching" helpTopic="olts" label="About ONU matching">
+                  <p>Rx is graded against the thresholds the OLT itself reports, which vary by optics module. A blank Rx/Tx means the OLT reported no reading.</p>
+                  <p>Subscribers are matched on CPE MAC, ONU serial or the live PPPoE caller-id; ⊂ marks a last-digit match and ± a near one.</p>
+                </InfoButton>
               </p>
             </div>
           )}
@@ -535,9 +537,11 @@ export function OltsPanel() {
                   </table>
                 </div>
               )}
-              <p className="text-[11px] text-slate-500">
-                Nothing was changed on the OLT — this only reads. Send this table over and the per-ONU poller can be
-                wired to the right columns.
+              <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                Read-only SNMP discover
+                <InfoButton title="SNMP discover" helpTopic="olts" label="About SNMP discover">
+                  <p>Nothing was changed on the OLT — this only reads. Send this table over and the per-ONU poller can be wired to the right columns.</p>
+                </InfoButton>
               </p>
             </div>
           )}
@@ -607,10 +611,16 @@ function OltModal({ olt, onClose, onSaved }: any) {
       footer={<ModalFooter onCancel={onClose} onConfirm={save} confirmLabel="Save OLT" busy={busy} />}
     >
       <div className="space-y-4">
-        <FormField label="Name" required hint="The same OLT as the Topology map pin. Coordinates stay where the map left them.">
+        <FormField
+          label="Name"
+          required
+          infoTitle="OLT name"
+          infoTopic="olts"
+          info={<p>The same OLT as the Topology map pin. Coordinates stay where the map left them.</p>}
+        >
           <input className="input" value={form.name || ''} onChange={(e) => set({ name: e.target.value })} placeholder="OLT Main" />
         </FormField>
-        <FormField label="IP Address / Host" required hint="Management IP of the OLT (SNMP / Telnet / Web).">
+        <FormField label="IP Address / Host" required>
           <input className="input font-mono" value={form.host || ''} onChange={(e) => set({ host: e.target.value })} placeholder="192.168.1.10" />
         </FormField>
         <div className="grid grid-cols-2 gap-3">
@@ -623,7 +633,10 @@ function OltModal({ olt, onClose, onSaved }: any) {
         </div>
         <FormField
           label="OLT web address (optional)"
-          hint="Where the OLT's own web UI lives, e.g. https://olt.example.com. Used to read per-ONU optical power when the OLT has no SNMP. Defaults to the host above."
+          hint="e.g. https://olt.example.com"
+          infoTitle="OLT web address"
+          infoTopic="olts"
+          info={<p>Where the OLT&apos;s own web UI lives. Used to read per-ONU optical power when the OLT has no SNMP. Defaults to the host above.</p>}
         >
           <input
             className="input font-mono text-sm"
@@ -636,10 +649,11 @@ function OltModal({ olt, onClose, onSaved }: any) {
           <summary className="cursor-pointer text-slate-600 hover:text-slate-800">
             OLT web authentication (optional)
           </summary>
-          <p className="text-[11px] text-slate-500 mt-1.5 mb-2">
-            Leave blank if the OLT is open on your LAN. If it is published to the internet it should sit behind
-            Cloudflare Access — create a service token in Zero Trust, allow it on the OLT&apos;s Access application,
-            and put the token here so the panel can still read ONUs.
+          <p className="text-[11px] text-slate-500 mt-1.5 mb-2 inline-flex items-center gap-1">
+            Optional web login
+            <InfoButton title="OLT web authentication" helpTopic="olts" label="About OLT web authentication">
+              <p>Leave blank if the OLT is open on your LAN. If it is published to the internet it should sit behind Cloudflare Access — create a service token in Zero Trust, allow it on the OLT&apos;s Access application, and put the token here so the panel can still read ONUs.</p>
+            </InfoButton>
           </p>
           <div className="grid grid-cols-2 gap-3">
             <FormField label="CF Access Client ID">
@@ -666,7 +680,12 @@ function OltModal({ olt, onClose, onSaved }: any) {
               <input className="input text-xs" type="password" value={form.webBasicPass || ''} onChange={(e) => set({ webBasicPass: e.target.value })} autoComplete="new-password" />
             </FormField>
           </div>
-          <FormField label="Session cookie" hint="Only for OLTs that authenticate with their own login session.">
+          <FormField
+            label="Session cookie"
+            infoTitle="Session cookie"
+            infoTopic="olts"
+            info={<p>Only for OLTs that authenticate with their own login session.</p>}
+          >
             <input className="input font-mono text-xs" value={form.webCookie || ''} onChange={(e) => set({ webCookie: e.target.value })} />
           </FormField>
         </details>

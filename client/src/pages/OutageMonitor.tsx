@@ -13,7 +13,7 @@ import {
   Send,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { TabBar } from '../components/ui';
+import { TabBar, InfoButton } from '../components/ui';
 import { NapSubscriberPicker } from '../components/NapSubscriberPicker';
 import { ReminderComposer } from '../components/ReminderComposer';
 import { usePageTab } from '../lib/usePageTab';
@@ -216,6 +216,9 @@ function AreaStatusPublish({
       <div className="flex flex-wrap items-center gap-2 mb-1">
         <RadioTower size={16} className="text-rose-500" />
         <h2 className="text-sm font-semibold text-slate-800">Publish public area status</h2>
+        <InfoButton title="Public area status" helpTopic="outage-monitor" label="About public area status">
+          <p>Notices here show on the public area-status page. NAP broadcasts above still text the subscribers on the boxes you select — this does not send SMS by itself.</p>
+        </InfoButton>
         <a
           className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700"
           href="/area-status"
@@ -225,10 +228,6 @@ function AreaStatusPublish({
           <ExternalLink size={12} /> /area-status
         </a>
       </div>
-      <p className="text-xs text-slate-500 mb-3 leading-relaxed">
-        Notices here show on the public area-status page. NAP broadcasts above still text the subscribers
-        on the boxes you select — this does not send SMS by itself.
-      </p>
       {err && (
         <div className="mb-3 text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{err}</div>
       )}
@@ -486,11 +485,17 @@ export default function OutageMonitor() {
               <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.22em] text-rose-300/90 mb-2">
                 <Activity size={14} /> Crowdsourced outages
               </div>
-              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Outage Monitor</h1>
-              <p className="mt-2 text-slate-300 text-sm sm:text-base max-w-xl leading-relaxed">
-                Crowdsourced public outages, subscriber reports from the client portal, and the public
-                area-status page. Separate from Status Hub router probes.
-              </p>
+              <h1 className="text-3xl sm:text-4xl font-bold tracking-tight inline-flex items-center gap-2">
+                Outage Monitor
+                <InfoButton
+                  title="Outage Monitor"
+                  helpTopic="outage-monitor"
+                  label="About Outage Monitor"
+                  className="text-slate-300 hover:text-white hover:bg-white/10"
+                >
+                  <p>Crowdsourced public outages, subscriber reports from the client portal, and the public area-status page. Separate from Status Hub router probes.</p>
+                </InfoButton>
+              </h1>
             </div>
             <button
               type="button"
@@ -526,13 +531,14 @@ export default function OutageMonitor() {
           ))}
         </div>
 
-        <p className="text-xs text-slate-500">
-          Status uses crowdsourced report volume plus portal subscriber reports: <b>No problems</b> ·{' '}
-          <b>Possible problems</b> · <b>Problems</b>. Auto-refreshes about every 3 minutes · Last sweep{' '}
-          {ago(summary?.lastSweepAt)}
+        <p className="text-xs text-slate-500 inline-flex items-center gap-1 flex-wrap">
+          Auto-refreshes about every 3 minutes · Last sweep {ago(summary?.lastSweepAt)}
           {summary?.localReports24h != null && (
             <> · <b>{summary.localReports24h}</b> subscriber report{summary.localReports24h === 1 ? '' : 's'} /24h</>
           )}
+          <InfoButton title="Outage status" helpTopic="outage-monitor" label="About outage status">
+            <p>Status uses crowdsourced report volume plus portal subscriber reports: No problems, Possible problems, Problems.</p>
+          </InfoButton>
         </p>
 
         <TabBar tabs={[...OUTAGE_TABS]} active={view} onChange={setView} />
@@ -543,11 +549,10 @@ export default function OutageMonitor() {
           <div className="flex items-center gap-2 mb-1">
             <RadioTower size={16} className="text-orange-500" />
             <h2 className="text-sm font-semibold text-slate-800">Notify subscribers by NAP box</h2>
+            <InfoButton title="NAP notify" helpTopic="outage-monitor" label="About NAP notify">
+              <p>Pick the affected NAP boxes, then untick any subscriber who should not get this notice. SMS, email, and the in-portal activity use that subscriber’s own name, account, and portal address.</p>
+            </InfoButton>
           </div>
-          <p className="text-xs text-slate-500 mb-3 leading-relaxed">
-            Pick the affected NAP boxes, then untick any subscriber who should not get this notice.
-            SMS, email, and the in-portal activity use that subscriber’s own name, account, and portal address.
-          </p>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <NapSubscriberPicker
               naps={audience.naps}

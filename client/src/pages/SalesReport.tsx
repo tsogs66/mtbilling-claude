@@ -285,7 +285,7 @@ export default function SalesReport() {
         {receiptPreview && <ReceiptPrintModal receipt={receiptPreview} onClose={() => setReceiptPreview(null)} />}
 
         <header className="space-y-3">
-          <PageBar title="Sales report" subtitle={`${rangeLabel} \u00b7 collected payments and what they were for`}>
+          <PageBar title="Sales report" subtitle={rangeLabel}>
             <div className="hidden md:contents">
               <Seg label="Grouping" options={GROUPS} value={range} onChange={(k) => { setRange(k); setUseCustom(false); }} />
               <label className="flex items-center gap-1.5 text-xs opacity-80">
@@ -350,7 +350,7 @@ export default function SalesReport() {
 
         <div className="grid gap-x-8 gap-y-5 lg:grid-cols-5">
           <section className="lg:col-span-3">
-            <PanelHead title="Revenue" note="Click a bar to list that period's transactions" />
+            <PanelHead title="Revenue" />
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={series} margin={{ top: 24, right: 8, left: 0, bottom: 0 }}>

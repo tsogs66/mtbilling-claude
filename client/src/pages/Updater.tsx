@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DownloadCloud, RefreshCw, ExternalLink, GitBranch, Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, LoadingPage, PageHeader, Modal } from '../components/ui';
+import { Card, Flash, LoadingPage, PageHeader, Modal, InfoButton } from '../components/ui';
 import { api } from '../api';
 import { getApiBase } from '../config';
 
@@ -318,7 +318,12 @@ export default function Updater() {
 
   return (
     <Layout title="Updater">
-      <PageHeader title="Application Updater" description="Pull updates from the official GitHub repository." icon={DownloadCloud} />
+      <PageHeader
+        title="Application Updater"
+        icon={DownloadCloud}
+        infoTopic="updater"
+        info={<p>Pull updates from the official GitHub repository. Take a database backup first, then wait for the panel to come back and reload the browser.</p>}
+      />
       <Flash message={msg} type="success" onDismiss={() => setMsg('')} />
       {err && <Flash message={err} type="error" onDismiss={() => setErr('')} />}
 
@@ -383,14 +388,16 @@ export default function Updater() {
 
         {info?.applyHint && (
           <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            <div className="font-semibold text-slate-800 mb-1">If Update from GitHub fails</div>
-            <p className="text-xs text-slate-500 mb-2 leading-relaxed whitespace-pre-wrap">{info.applyHint}</p>
+            <div className="font-semibold text-slate-800 mb-1 inline-flex items-center gap-1">
+              If Update from GitHub fails
+              <InfoButton title="Updater fallback" helpTopic="updater" label="About updater fallback">
+                <p className="whitespace-pre-wrap">{info.applyHint}</p>
+                <p>Run the fix script once on the Pi or LXC as root. After that, Update from GitHub works from this page without SSH.</p>
+              </InfoButton>
+            </div>
             <code className="block text-[11px] leading-relaxed font-mono bg-white border border-slate-200 rounded-lg px-3 py-2 overflow-x-auto select-all">
               curl -fsSL https://raw.githubusercontent.com/tsogs66/mtbilling-claude/main/install/mt-billing-fix-now.sh | sudo bash
             </code>
-            <p className="text-xs text-slate-500 mt-2">
-              Run once on the Pi or LXC as root. After that, Update from GitHub works from this page without SSH.
-            </p>
           </div>
         )}
 

@@ -8,7 +8,7 @@ import {
 import Layout from '../components/Layout';
 import {
   StatusBadge, TabBar, ActionBar, DataTable, IconAction, Toast,
-  Modal, ModalFooter, FormField, Card,
+  Modal, ModalFooter, FormField, Card, InfoButton,
 } from '../components/ui';
 import { api, peso } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
@@ -428,14 +428,6 @@ export default function IPoE() {
 
   const sectionTitle =
     tab === 'users' ? 'DHCP Leases' : tab === 'offline' ? 'Offline Leases' : tab === 'active' ? 'Active Connections' : '';
-  const sectionSub =
-    tab === 'users'
-      ? 'List of MikroTik DHCP leases.'
-      : tab === 'offline'
-        ? 'List of Offline (waiting) DHCP leases.'
-        : tab === 'active'
-          ? 'List of Online (bound) DHCP leases.'
-          : '';
 
   const leaseColumns = [
     { key: 'name', label: 'Name' },
@@ -531,7 +523,9 @@ export default function IPoE() {
               meta={
                 <>
                   <span className="font-semibold text-slate-800">{sectionTitle}</span>
-                  {sectionSub ? <span className="text-xs text-slate-400"> · {sectionSub}</span> : null}
+                  <InfoButton title="IPoE leases" helpTopic="ipoe" label="About IPoE leases">
+                    <p>DHCP/IPoE subscribers: leases, pay links, CSV import, expiry recheck, and rogue MAC blocking.</p>
+                  </InfoButton>
                 </>
               }
               search={{ value: search, onChange: setSearch, placeholder: 'Search IP / MAC / Host…' }}
@@ -612,7 +606,6 @@ export default function IPoE() {
               meta={
                 <>
                   <span className="font-semibold text-slate-800">IPoE Profiles</span>
-                  <span className="text-xs text-slate-400"> · Speed profiles for IPoE billing plans.</span>
                 </>
               }
               primary={{
@@ -671,7 +664,6 @@ export default function IPoE() {
               meta={
                 <>
                   <span className="font-semibold text-slate-800">DHCP Servers</span>
-                  <span className="text-xs text-slate-400"> · Manage existing MikroTik DHCP servers and add new ones.</span>
                 </>
               }
               primary={{
@@ -750,7 +742,9 @@ export default function IPoE() {
               meta={
                 <>
                   <span className="font-semibold text-slate-800">IPoE Billing Plans</span>
-                  <span className="text-xs text-slate-400"> · Billing plans for IPoE leases (separate from PPPoE).</span>
+                  <InfoButton title="IPoE billing plans" helpTopic="ipoe" label="About IPoE billing plans">
+                    <p>IPoE billing plans are stored separately from PPPoE plans.</p>
+                  </InfoButton>
                 </>
               }
               primary={{
@@ -986,7 +980,12 @@ export default function IPoE() {
                 </p>
               </div>
             )}
-            <p>Found overdue leases. Confirm to mark non-payment and block leases past the grace period on MikroTik.</p>
+            <div className="flex items-center gap-1">
+              Confirm IPoE expiry actions
+              <InfoButton title="IPoE expiry recheck" helpTopic="expiry-recheck" label="About IPoE expiry recheck">
+                <p>Confirm to mark overdue leases non-payment and block leases past the grace period on MikroTik.</p>
+              </InfoButton>
+            </div>
             {!!recheckPreview.toExpire?.length && (
               <div>
                 <div className="font-semibold text-amber-800 mb-1">Mark non-payment ({recheckPreview.toExpire.length})</div>

@@ -94,7 +94,16 @@ export default function FairUseAlerts({ embedded = false }: { embedded?: boolean
       )}
 
       <div className="grid lg:grid-cols-3 gap-4 mb-6">
-        <Card title="Thresholds" icon={ShieldAlert} className="lg:col-span-1">
+        <Card
+          title="Thresholds"
+          icon={ShieldAlert}
+          className="lg:col-span-1"
+          infoTopic="fair-use"
+          infoTitle="Fair-use alerts"
+          info={
+            <p>Flags subscribers who stay near their plan cap. Auto-throttle moves them onto a MikroTik throttle profile that must already exist on the router.</p>
+          }
+        >
           <div className="space-y-3">
             <label className="flex items-center gap-2 text-sm">
               <input

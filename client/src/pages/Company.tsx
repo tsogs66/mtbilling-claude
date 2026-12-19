@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Building2, UploadCloud } from 'lucide-react';
 import Layout from '../components/Layout';
-import { SettingsSection, FormField, Flash, LoadingPage, Toast } from '../components/ui';
+import { SettingsSection, FormField, Flash, LoadingPage, Toast, InfoButton } from '../components/ui';
 import { api } from '../api';
 import { useCompany } from '../context/CompanyContext';
 import { compressImageDataUrl } from '../lib/cropMerchantQr';
@@ -148,14 +148,18 @@ export default function Company() {
           </FormField>
 
           <div className="border-t border-slate-100 pt-5" />
-          <div className="text-sm font-semibold text-slate-800">Subscriber payment (GCash / Maya / Cash)</div>
-          <p className="text-xs text-slate-500 -mt-3 leading-relaxed">
-            Payment QR photos and cash merchants are managed under{' '}
-            <a href="/subscriber-portal?tab=payments" className="text-brand-600 font-semibold hover:underline">
-              Subscriber Portal → Payments
-            </a>
-            . They appear on the public payment portal when subscribers pay.
-          </p>
+          <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
+            Subscriber payment (GCash / Maya / Cash)
+            <InfoButton title="Subscriber payment" helpTopic="company" label="About subscriber payment">
+              <p>
+                Payment QR photos and cash merchants are managed under{' '}
+                <a href="/subscriber-portal?tab=payments" className="text-brand-600 font-semibold hover:underline">
+                  Subscriber Portal → Payments
+                </a>
+                . They appear on the public payment portal when subscribers pay.
+              </p>
+            </InfoButton>
+          </div>
 
           <div className="flex items-center gap-3 pt-1 flex-wrap">
             <button type="button" className="btn-primary" onClick={save} disabled={saving}>

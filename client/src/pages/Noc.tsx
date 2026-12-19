@@ -291,8 +291,9 @@ export default function Noc() {
       )}
       <PageHeader
         title="NOC Suite"
-        description="5‑minute uptime health and device inventory. SSH sessions open in Network Terminal with this device selected."
         icon={Activity}
+        infoTopic="noc"
+        info={<p>5-minute uptime health and device inventory. SSH sessions open in Network Terminal with this device selected.</p>}
         actions={
           <MobileOverflowCluster
             sheetTitle="NOC actions"
@@ -801,10 +802,22 @@ function DeviceModal({ device, onClose, onSaved }: any) {
             ))}
           </select>
         </FormField>
-        <FormField label="IP / Host" required hint="Reachable from this panel (use Twingate if on another subnet).">
+        <FormField
+          label="IP / Host"
+          required
+          infoTitle="Device host"
+          infoTopic="noc"
+          info={<p>Reachable from this panel (use Twingate if on another subnet).</p>}
+        >
           <input className="input font-mono" value={form.host || ''} onChange={(e) => set({ host: e.target.value })} placeholder="10.20.30.1" />
         </FormField>
-        <FormField label="TCP ports to try" hint="Comma-separated. Empty = 161,23,22,80,443,8080.">
+        <FormField
+          label="TCP ports to try"
+          hint="Comma-separated"
+          infoTitle="TCP ports"
+          infoTopic="noc"
+          info={<p>Empty = 161, 23, 22, 80, 443, 8080.</p>}
+        >
           <input className="input font-mono" value={form.ports || ''} onChange={(e) => set({ ports: e.target.value })} placeholder="22,80,443" />
         </FormField>
         <div className="grid grid-cols-2 gap-3">

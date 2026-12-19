@@ -112,7 +112,7 @@ export default function Finance() {
     <Layout title="Finance">
       <div className="cc space-y-5 pb-10">
         <header className="space-y-3">
-          <PageBar title="Financial reporting" subtitle={`Month starting ${data.monthStart || 'this month'} \u00b7 MRR, cashflow, receivables and expenses`}>
+          <PageBar title="Financial reporting" subtitle={`Month starting ${data.monthStart || 'this month'}`}>
             <div className="hidden md:contents">
               <Link to="/sales" className="cc-btn">Sales detail</Link>
               <Link to="/invoices" className="cc-btn">Invoices / AR</Link>
@@ -148,7 +148,7 @@ export default function Finance() {
 
         <div className="grid gap-x-8 gap-y-5 lg:grid-cols-5">
           <section className="lg:col-span-2">
-            <PanelHead title="Cashflow this month" note="Income against expenses" />
+            <PanelHead title="Cashflow this month" />
             <div className="space-y-4 py-2">
               {[
                 { label: 'Income', value: income, tone: 'good' as const },
