@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Copy, Link2, Plus, Trash2, RefreshCw, Globe2, Save, Network, Check, X, ImageIcon, Send, Mail, MessageSquare, Wallet, CreditCard, BarChart3, Settings, ClipboardCheck } from 'lucide-react';
 import CashierClosePanel from '../components/CashierClosePanel';
 import Layout from '../components/Layout';
-import { Card, Toolbar, StatusBadge, IconAction, TabPills, TabBar, FormField } from '../components/ui';
+import { ActionBar, Card, StatusBadge, IconAction, TabPills, TabBar, FormField, MobileOverflowCluster } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
 import { api, peso } from '../api';
 import { copyTextOrPrompt } from '../lib/clipboard';
@@ -741,33 +741,63 @@ export default function PayPortal() {
           )}
         </div>
 
-        <div className="flex flex-wrap gap-2 items-end">
-          <label className="text-sm flex-1 min-w-[240px]">
+        <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-end">
+          <label className="text-sm flex-1 min-w-0 md:min-w-[240px]">
             <span className="text-xs text-slate-500">Webhook URL</span>
             <input className="input mt-1 font-mono text-sm bg-slate-50" readOnly value={paymongoWebhookUrl || '—'} />
           </label>
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={!paymongoWebhookUrl}
-            onClick={async () => {
-              const ok = await copyTextOrPrompt(paymongoWebhookUrl, 'PayMongo webhook URL — copy:');
-              show(ok ? 'Webhook URL copied' : 'Copy from the dialog');
-            }}
+          <MobileOverflowCluster
+            sheetTitle="PayMongo actions"
+            primary={
+              <button type="button" className="btn-primary" disabled={paymongoBusy} onClick={savePaymongo}>
+                <Save size={16} /> {paymongoBusy ? 'Saving…' : 'Save PayMongo'}
+              </button>
+            }
+            actions={[
+              {
+                key: 'copy',
+                label: 'Copy webhook URL',
+                icon: Copy,
+                disabled: !paymongoWebhookUrl,
+                allowWrite: true,
+                onClick: async () => {
+                  const ok = await copyTextOrPrompt(paymongoWebhookUrl, 'PayMongo webhook URL — copy:');
+                  show(ok ? 'Webhook URL copied' : 'Copy from the dialog');
+                },
+              },
+              {
+                key: 'test',
+                label: paymongoTestBusy ? 'Testing…' : 'Test connection',
+                disabled: paymongoTestBusy || paymongoBusy,
+                loading: paymongoTestBusy,
+                loadingLabel: 'Testing…',
+                onClick: () => void testPaymongo(),
+              },
+            ]}
           >
-            <Copy size={16} /> Copy
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={paymongoTestBusy || paymongoBusy}
-            onClick={() => void testPaymongo()}
-          >
-            {paymongoTestBusy ? 'Testing…' : 'Test connection'}
-          </button>
-          <button type="button" className="btn-primary" disabled={paymongoBusy} onClick={savePaymongo}>
-            <Save size={16} /> {paymongoBusy ? 'Saving…' : 'Save PayMongo'}
-          </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!paymongoWebhookUrl}
+              onClick={async () => {
+                const ok = await copyTextOrPrompt(paymongoWebhookUrl, 'PayMongo webhook URL — copy:');
+                show(ok ? 'Webhook URL copied' : 'Copy from the dialog');
+              }}
+            >
+              <Copy size={16} /> Copy
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={paymongoTestBusy || paymongoBusy}
+              onClick={() => void testPaymongo()}
+            >
+              {paymongoTestBusy ? 'Testing…' : 'Test connection'}
+            </button>
+            <button type="button" className="btn-primary" disabled={paymongoBusy} onClick={savePaymongo}>
+              <Save size={16} /> {paymongoBusy ? 'Saving…' : 'Save PayMongo'}
+            </button>
+          </MobileOverflowCluster>
         </div>
 
         {paymongoTest && (
@@ -847,7 +877,44 @@ export default function PayPortal() {
               </p>
               <p className="text-xs text-brand-700 mt-1">{resendLabel}</p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <MobileOverflowCluster
+              sheetTitle="Resend payment links"
+              primary={
+                <button
+                  type="button"
+                  className="btn-primary text-sm"
+                  disabled={resendBusy || resendIds.size === 0}
+                  onClick={() => resendSelected(['email', 'sms'])}
+                >
+                  <Send size={14} /> {resendBusy ? 'Sending…' : `Email + SMS (${resendIds.size})`}
+                </button>
+              }
+              actions={[
+                {
+                  key: 'copy',
+                  label: resendBusy ? 'Working…' : 'Copy links',
+                  icon: Copy,
+                  disabled: resendBusy || resendIds.size === 0,
+                  loading: resendBusy,
+                  allowWrite: true,
+                  onClick: () => resendSelected('copy'),
+                },
+                {
+                  key: 'email',
+                  label: 'Email',
+                  icon: Mail,
+                  disabled: resendBusy || resendIds.size === 0,
+                  onClick: () => resendSelected(['email']),
+                },
+                {
+                  key: 'sms',
+                  label: 'SMS',
+                  icon: MessageSquare,
+                  disabled: resendBusy || resendIds.size === 0,
+                  onClick: () => resendSelected(['sms']),
+                },
+              ]}
+            >
               <button
                 type="button"
                 className="btn-secondary text-sm"
@@ -880,7 +947,7 @@ export default function PayPortal() {
               >
                 <Send size={14} /> {resendBusy ? 'Sending…' : `Email + SMS (${resendIds.size})`}
               </button>
-            </div>
+            </MobileOverflowCluster>
           </div>
           <label className="flex items-center gap-2 px-1 pb-2 text-sm font-medium text-slate-700 cursor-pointer">
             <input
@@ -964,8 +1031,8 @@ export default function PayPortal() {
           />
         </div>
 
-        <Toolbar
-          left={
+        <ActionBar
+          meta={
             <span>
               {linksTab === 'paid'
                 ? 'Paid subscribers'
@@ -979,21 +1046,28 @@ export default function PayPortal() {
               {linksTab === 'cancelled' ? (
                 <span className="text-slate-400"> · merchant cash cancels only</span>
               ) : null}
-              {someSelected ? <span className="text-slate-400"> · {selected.size} selected</span> : null}
+              {someSelected ? <span className="hidden md:inline text-slate-400"> · {selected.size} selected</span> : null}
             </span>
           }
-          right={
-            someSelected ? (
-              <button
-                type="button"
-                className="btn-secondary text-rose-700 border-rose-200 hover:bg-rose-50"
-                disabled={bulkBusy}
-                onClick={bulkDelete}
-              >
-                <Trash2 size={16} />
-                {bulkBusy ? 'Deleting…' : `Delete selected (${selected.size})`}
-              </button>
-            ) : null
+          bulk={
+            someSelected
+              ? {
+                  count: selected.size,
+                  onClear: () => setSelected(new Set()),
+                  actions: [
+                    {
+                      key: 'delete',
+                      label: bulkBusy ? 'Deleting…' : `Delete selected (${selected.size})`,
+                      icon: Trash2,
+                      onClick: bulkDelete,
+                      disabled: bulkBusy,
+                      loading: bulkBusy,
+                      loadingLabel: 'Deleting…',
+                      destructive: true,
+                    },
+                  ],
+                }
+              : undefined
           }
         />
         <div className="overflow-auto">

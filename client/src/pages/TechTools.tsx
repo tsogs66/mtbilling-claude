@@ -181,7 +181,7 @@ function AvailableNaps({ naps }: { naps: TopologyNap[] }) {
       icon={Boxes}
       right={
         <input
-          className="input w-56"
+          className="input w-full md:w-56"
           placeholder="Search NAP name or code…"
           value={q}
           onChange={(e) => setQ(e.target.value)}

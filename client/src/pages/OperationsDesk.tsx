@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, SearchInput } from '../components/ui';
+import { Card, Flash, FormField, SearchInput, TabPills } from '../components/ui';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import { api, peso } from '../api';
 import { openReceiptForPrint } from '../lib/receiptPrint';
@@ -55,17 +55,12 @@ export default function OperationsDesk() {
         Daily collections are on the Sales Report and Finance. Public area-outage notices are
         published from Outage Monitor.
       </p>
-      <div className="flex flex-wrap gap-1.5 mb-4">
-        {tabs.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={`px-3 py-1.5 rounded-full text-xs font-medium border ${!legacyCollections && tab === id ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-600 border-slate-200'}`}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="mb-4">
+        <TabPills
+          tabs={tabs.map(([id, label]) => ({ key: id, label }))}
+          active={legacyCollections ? ('' as Tab) : tab}
+          onChange={setTab}
+        />
       </div>
       {legacyCollections && <CollectionsPointer />}
       {!legacyCollections && tab === 'subscriber' && <SubscriberTab initialId={subscriberId} />}

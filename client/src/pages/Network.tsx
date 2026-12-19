@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Share2, Shield, Route, FileCode2, RefreshCw, Plus, Trash2, Copy, Check, Router as RouterIcon, Radio } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, StatusBadge, TabBar, DataTable, Toggle } from '../components/ui';
+import { Card, StatusBadge, TabBar, TabPills, DataTable, Toggle, MobileOverflowCluster } from '../components/ui';
 import { api } from '../api';
 import { usePageTab } from '../lib/usePageTab';
 import { useRouterDevice } from '../context/RouterContext';
@@ -36,10 +36,10 @@ export default function Network() {
 
   return (
     <Layout title="Network Management">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-4 space-y-2">
         <TabBar tabs={[...TABS]} active={tab} onChange={setTab} />
         {tab !== 'routers' && tab !== 'olt' && (
-          <span className="text-xs text-slate-500">
+          <span className="block text-xs text-slate-500 md:text-right">
             {current ? (
               <>
                 Live from <span className="font-semibold text-slate-700">{current.name}</span>
@@ -255,34 +255,48 @@ function Firewall({ routerId }: { routerId: number }) {
 
   return (
     <div className="space-y-3 max-w-6xl">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
-          {(['filter', 'nat', 'mangle'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => {
-                setChainTab(t);
-                setForm((f) => ({
-                  ...f,
-                  chain: t === 'nat' ? 'srcnat' : t === 'mangle' ? 'prerouting' : 'input',
-                  action: t === 'nat' ? 'masquerade' : t === 'mangle' ? 'mark-connection' : 'accept',
-                }));
-              }}
-              className={`px-3 py-1.5 text-sm font-medium rounded-md capitalize ${chainTab === t ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}
-            >
-              {t}
+      <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+        <TabPills
+          tabs={[
+            { key: 'filter', label: 'Filter' },
+            { key: 'nat', label: 'NAT' },
+            { key: 'mangle', label: 'Mangle' },
+          ]}
+          active={chainTab}
+          onChange={(t) => {
+            setChainTab(t);
+            setForm((f) => ({
+              ...f,
+              chain: t === 'nat' ? 'srcnat' : t === 'mangle' ? 'prerouting' : 'input',
+              action: t === 'nat' ? 'masquerade' : t === 'mangle' ? 'mark-connection' : 'accept',
+            }));
+          }}
+        />
+        <MobileOverflowCluster
+          primary={
+            <button type="button" className="btn-primary text-sm" onClick={() => setAddOpen((v) => !v)} disabled={!live}>
+              <Plus size={14} /> Add Rule
             </button>
-          ))}
-        </div>
-        <div className="flex gap-2">
+          }
+          actions={[
+            {
+              key: 'refresh',
+              label: 'Refresh',
+              icon: RefreshCw,
+              onClick: load,
+              disabled: busy,
+              loading: busy,
+            },
+          ]}
+          sheetTitle="Firewall actions"
+        >
           <button type="button" className="btn-secondary text-sm" onClick={load} disabled={busy}>
             <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Refresh
           </button>
           <button type="button" className="btn-primary text-sm" onClick={() => setAddOpen((v) => !v)} disabled={!live}>
             <Plus size={14} /> Add Rule
           </button>
-        </div>
+        </MobileOverflowCluster>
       </div>
       {error && <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{error}</div>}
       {addOpen && (
