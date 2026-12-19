@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -255,6 +256,92 @@ export function LoadingPage({ label = 'Loading…' }: { label?: string }) {
 
 /* ─── Tabs ─── */
 
+const MOBILE_TAB_MQ = '(max-width: 767px)';
+
+function isMobileTabViewport() {
+  return typeof window !== 'undefined' && window.matchMedia(MOBILE_TAB_MQ).matches;
+}
+
+/** Horizontal tab strip: edge fades + keep the active tab in view below `md`. */
+function useTabStripScroll(activeKey: string, tabCount: number) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+
+  const updateEdges = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el || !isMobileTabViewport()) {
+      setEdges((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const max = el.scrollWidth - el.clientWidth;
+    const left = el.scrollLeft > 2;
+    const right = max > 2 && el.scrollLeft < max - 2;
+    setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  const scrollActiveIntoView = useCallback((smooth: boolean) => {
+    if (!isMobileTabViewport()) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    const btn = el.querySelector<HTMLElement>('[data-tab-active="true"]');
+    if (!btn) return;
+    const pad = 16;
+    const left = btn.offsetLeft - pad;
+    const right = btn.offsetLeft + btn.offsetWidth + pad;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = smooth && !reduceMotion ? 'smooth' : 'auto';
+    if (left < el.scrollLeft) {
+      el.scrollTo({ left: Math.max(0, left), behavior });
+    } else if (right > el.scrollLeft + el.clientWidth) {
+      el.scrollTo({ left: Math.max(0, right - el.clientWidth), behavior });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    scrollActiveIntoView(true);
+    updateEdges();
+  }, [activeKey, tabCount, scrollActiveIntoView, updateEdges]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    updateEdges();
+    const onScroll = () => updateEdges();
+    el.addEventListener('scroll', onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          updateEdges();
+          scrollActiveIntoView(false);
+        })
+      : null;
+    ro?.observe(el);
+    const onViewport = () => {
+      updateEdges();
+      scrollActiveIntoView(false);
+    };
+    window.addEventListener('resize', onViewport);
+    const mq = window.matchMedia(MOBILE_TAB_MQ);
+    mq.addEventListener('change', onViewport);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+      window.removeEventListener('resize', onViewport);
+      mq.removeEventListener('change', onViewport);
+    };
+  }, [tabCount, updateEdges, scrollActiveIntoView]);
+
+  return { scrollerRef, edges };
+}
+
+function TabStripFades({ left, right }: { left: boolean; right: boolean }) {
+  return (
+    <>
+      {left && <span className="tab-scroll-fade tab-scroll-fade-left md:hidden" aria-hidden />}
+      {right && <span className="tab-scroll-fade tab-scroll-fade-right md:hidden" aria-hidden />}
+    </>
+  );
+}
+
 /** Generic in the key type, so a page can use a union and keep it end to end. */
 export function TabPills<K extends string>({
   tabs,
@@ -265,21 +352,35 @@ export function TabPills<K extends string>({
   active: K;
   onChange: (key: K) => void;
 }) {
+  const { scrollerRef, edges } = useTabStripScroll(active, tabs.length);
   return (
-    <div className="inline-flex flex-wrap gap-1 p-1 bg-slate-100 rounded-xl max-w-full">
-      {tabs.map((t) => (
-        <button
-          key={t.key}
-          type="button"
-          onClick={() => onChange(t.key)}
-          className={[
-            'text-xs font-semibold px-3 py-2 min-h-10 rounded-lg transition-all duration-200',
-            active === t.key ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700',
-          ].join(' ')}
-        >
-          {t.label}
-        </button>
-      ))}
+    <div className="tab-scroll-host tab-scroll-host-pills relative inline-flex max-w-full max-md:flex max-md:w-full">
+      <TabStripFades left={edges.left} right={edges.right} />
+      <div
+        ref={scrollerRef}
+        role="tablist"
+        className="tab-pills-scroll inline-flex flex-wrap gap-1 p-1 bg-slate-100 rounded-xl max-w-full max-md:flex max-md:flex-nowrap max-md:overflow-x-auto max-md:w-full"
+      >
+        {tabs.map((t) => {
+          const isActive = active === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-tab-active={isActive ? 'true' : undefined}
+              onClick={() => onChange(t.key)}
+              className={[
+                'text-xs font-semibold px-3 py-2 min-h-10 rounded-lg transition-all duration-200 whitespace-nowrap shrink-0',
+                isActive ? 'bg-white text-brand-600 shadow-sm' : 'text-slate-500 hover:text-slate-700',
+              ].join(' ')}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -295,31 +396,40 @@ export function TabBar<K extends string>({
   onChange: (key: K) => void;
   className?: string;
 }) {
+  const { scrollerRef, edges } = useTabStripScroll(active, tabs.length);
   return (
-    <div role="tablist" className={`flex flex-wrap items-center gap-1 border-b border-slate-200/80 -mx-1 px-1 ${className}`}>
-      {tabs.map((t) => {
-        const Icon = t.icon;
-        const isActive = active === t.key;
-        return (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={isActive}
-            onClick={() => onChange(t.key)}
-            className={[
-              'relative flex items-center gap-2 px-3 sm:px-4 py-2.5 min-h-11 text-sm font-medium whitespace-nowrap transition-colors',
-              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-700',
-            ].join(' ')}
-          >
-            {Icon && <Icon size={16} className={isActive ? 'text-brand-500' : 'text-slate-400'} />}
-            {t.label}
-            {isActive && (
-              <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-gradient-to-r from-brand-400 to-brand-600 rounded-full" />
-            )}
-          </button>
-        );
-      })}
+    <div className={`tab-scroll-host relative min-w-0 max-w-full ${className}`}>
+      <TabStripFades left={edges.left} right={edges.right} />
+      <div
+        ref={scrollerRef}
+        role="tablist"
+        className="tab-bar-scroll flex flex-nowrap md:flex-wrap items-center gap-1 border-b border-slate-200/80 -mx-1 px-1 overflow-x-auto md:overflow-visible"
+      >
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const isActive = active === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-tab-active={isActive ? 'true' : undefined}
+              onClick={() => onChange(t.key)}
+              className={[
+                'relative flex items-center gap-2 px-3 sm:px-4 py-2.5 min-h-11 text-sm font-medium whitespace-nowrap shrink-0 transition-colors',
+                isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-700',
+              ].join(' ')}
+            >
+              {Icon && <Icon size={16} className={isActive ? 'text-brand-500' : 'text-slate-400'} />}
+              {t.label}
+              {isActive && (
+                <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-gradient-to-r from-brand-400 to-brand-600 rounded-full" />
+              )}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -664,20 +774,22 @@ export function FormField({ label, hint, children, required }: { label: string; 
   );
 }
 
-export function SearchInput({ value, onChange, placeholder, className = '' }: {
+export function SearchInput({ value, onChange, placeholder, className = '', fluid = false }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   className?: string;
+  /** Fill remaining width in a flex row (mobile action bars). Desktop `w-64` callers stay unchanged. */
+  fluid?: boolean;
 }) {
   return (
-    <div className={`relative ${className}`}>
+    <div className={`relative min-w-0 ${fluid ? 'flex-1 w-full' : ''} ${className}`}>
       <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="input pl-9 py-2"
+        className="input pl-9 py-2 w-full min-w-0"
       />
     </div>
   );
@@ -785,3 +897,16 @@ export function LogPanel({
 }
 
 export const logBoxClass = 'bg-slate-950 border border-slate-800 rounded-xl p-4 h-[60vh] overflow-auto font-mono text-[12px] leading-relaxed text-slate-300';
+
+export {
+  ActionBar,
+  ActionSheet,
+  OverflowActions,
+  type ActionItem,
+  type ActionTone,
+  type ActionBarProps,
+  type ActionBarSearch,
+  type ActionBarBulk,
+  type ActionSheetProps,
+  type OverflowActionsProps,
+} from './ActionBar';
