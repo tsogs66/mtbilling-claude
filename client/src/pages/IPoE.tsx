@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
-  StatusBadge, TabBar, Toolbar, SearchInput, DataTable, IconAction, Toast,
+  StatusBadge, TabBar, ActionBar, DataTable, IconAction, Toast,
   Modal, ModalFooter, FormField, Card,
 } from '../components/ui';
 import { api, peso } from '../api';
@@ -527,54 +527,66 @@ export default function IPoE() {
 
         {(tab === 'users' || tab === 'offline' || tab === 'active') && (
           <>
-            <Toolbar
-              left={
-                <div>
-                  <div className="font-semibold text-slate-800">{sectionTitle}</div>
-                  <div className="text-xs text-slate-400">{sectionSub}</div>
-                </div>
-              }
-              right={
+            <ActionBar
+              meta={
                 <>
-                  <SearchInput value={search} onChange={setSearch} placeholder="Search IP / MAC / Host…" className="w-64" />
-                  <button type="button" className="btn-secondary" onClick={() => loadLeases()} disabled={busy || !current}>
-                    <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Refresh
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={exportCsv} title="Export leases and billing fields to CSV">
-                    <FileDown size={16} /> Export CSV
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => importFileRef.current?.click()}
-                    disabled={importBusy}
-                    title="Update lease billing fields from a CSV (mac column required)"
-                  >
-                    <FileUp size={16} /> {importBusy ? 'Importing…' : 'Import CSV'}
-                  </button>
-                  <input
-                    ref={importFileRef}
-                    type="file"
-                    accept=".csv,text/csv"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (file) importCsvFile(file);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn-secondary text-amber-800 border-amber-200 hover:bg-amber-50"
-                    onClick={openBillingRecheck}
-                    disabled={recheckBusy}
-                    title="Recheck overdue and past-grace leases"
-                  >
-                    <ClipboardCheck size={16} className={recheckBusy ? 'animate-pulse' : ''} />
-                    {recheckBusy ? 'Checking…' : 'Recheck expiry'}
-                  </button>
+                  <span className="font-semibold text-slate-800">{sectionTitle}</span>
+                  {sectionSub ? <span className="text-xs text-slate-400"> · {sectionSub}</span> : null}
                 </>
               }
+              search={{ value: search, onChange: setSearch, placeholder: 'Search IP / MAC / Host…' }}
+              actions={[
+                {
+                  key: 'refresh',
+                  label: 'Refresh',
+                  icon: RefreshCw,
+                  onClick: () => loadLeases(),
+                  disabled: !current,
+                  loading: busy,
+                },
+                {
+                  key: 'export',
+                  label: 'Export CSV',
+                  icon: FileDown,
+                  onClick: exportCsv,
+                  title: 'Export leases and billing fields to CSV',
+                },
+                {
+                  key: 'import',
+                  label: 'Import CSV',
+                  icon: FileUp,
+                  onClick: () => importFileRef.current?.click(),
+                  disabled: importBusy,
+                  loading: importBusy,
+                  loadingLabel: 'Importing…',
+                  title: 'Update lease billing fields from a CSV (mac column required)',
+                },
+                {
+                  key: 'recheck',
+                  label: 'Recheck expiry',
+                  icon: ClipboardCheck,
+                  onClick: openBillingRecheck,
+                  disabled: recheckBusy,
+                  loading: recheckBusy,
+                  loadingLabel: 'Checking…',
+                  title: 'Recheck overdue and past-grace leases',
+                  tone: 'amber',
+                },
+              ]}
+              extra={
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) importCsvFile(file);
+                  }}
+                />
+              }
+              sheetTitle="Lease actions"
             />
             <div className="p-4 pt-0 space-y-3">
               {!current && (
@@ -596,18 +608,20 @@ export default function IPoE() {
 
         {tab === 'profiles' && (
           <>
-            <Toolbar
-              left={
-                <div>
-                  <div className="font-semibold text-slate-800">IPoE Profiles</div>
-                  <div className="text-xs text-slate-400">Speed profiles for IPoE billing plans.</div>
-                </div>
+            <ActionBar
+              meta={
+                <>
+                  <span className="font-semibold text-slate-800">IPoE Profiles</span>
+                  <span className="text-xs text-slate-400"> · Speed profiles for IPoE billing plans.</span>
+                </>
               }
-              right={
-                <button type="button" className="btn-primary" onClick={() => setShowProfileAdd(true)}>
-                  <Plus size={16} /> Add Profile
-                </button>
-              }
+              primary={{
+                key: 'add-profile',
+                label: 'Add Profile',
+                shortLabel: 'Add',
+                icon: Plus,
+                onClick: () => setShowProfileAdd(true),
+              }}
             />
             <div className="p-4 pt-0">
               <DataTable
@@ -653,23 +667,32 @@ export default function IPoE() {
 
         {tab === 'servers' && (
           <>
-            <Toolbar
-              left={
-                <div>
-                  <div className="font-semibold text-slate-800">DHCP Servers</div>
-                  <div className="text-xs text-slate-400">Manage existing MikroTik DHCP servers and add new ones.</div>
-                </div>
-              }
-              right={
+            <ActionBar
+              meta={
                 <>
-                  <button type="button" className="btn-secondary" onClick={loadServers} disabled={!current || busy}>
-                    <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Refresh
-                  </button>
-                  <button type="button" className="btn-primary" onClick={() => setShowServerAdd(true)} disabled={!current}>
-                    <Plus size={16} /> Add DHCP Server
-                  </button>
+                  <span className="font-semibold text-slate-800">DHCP Servers</span>
+                  <span className="text-xs text-slate-400"> · Manage existing MikroTik DHCP servers and add new ones.</span>
                 </>
               }
+              primary={{
+                key: 'add-server',
+                label: 'Add DHCP Server',
+                shortLabel: 'Add',
+                icon: Plus,
+                onClick: () => setShowServerAdd(true),
+                disabled: !current,
+              }}
+              actions={[
+                {
+                  key: 'refresh',
+                  label: 'Refresh',
+                  icon: RefreshCw,
+                  onClick: loadServers,
+                  disabled: !current,
+                  loading: busy,
+                },
+              ]}
+              sheetTitle="Server actions"
             />
             <div className="p-4 pt-0 space-y-3">
               {!current && (
@@ -723,18 +746,20 @@ export default function IPoE() {
 
         {tab === 'plans' && (
           <>
-            <Toolbar
-              left={
-                <div>
-                  <div className="font-semibold text-slate-800">IPoE Billing Plans</div>
-                  <div className="text-xs text-slate-400">Billing plans for IPoE leases (separate from PPPoE).</div>
-                </div>
+            <ActionBar
+              meta={
+                <>
+                  <span className="font-semibold text-slate-800">IPoE Billing Plans</span>
+                  <span className="text-xs text-slate-400"> · Billing plans for IPoE leases (separate from PPPoE).</span>
+                </>
               }
-              right={
-                <button type="button" className="btn-primary" onClick={() => setShowPlanAdd(true)}>
-                  <Plus size={16} /> Add Plan
-                </button>
-              }
+              primary={{
+                key: 'add-plan',
+                label: 'Add Plan',
+                shortLabel: 'Add',
+                icon: Plus,
+                onClick: () => setShowPlanAdd(true),
+              }}
             />
             <div className="p-4 pt-0">
               <DataTable
