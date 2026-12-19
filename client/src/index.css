@@ -2042,6 +2042,13 @@ body {
   opacity: 0.7;
   cursor: not-allowed;
 }
+/* Overflow ⋯ is browse-only chrome; keep it tappable so the sheet can open.
+   Individual sheet actions stay blocked the same way as toolbar buttons. */
+.panel-readonly .theme-action-sheet-item:not([data-allow-write]) {
+  pointer-events: none;
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 /* Thin scrollbars */
 ::-webkit-scrollbar {
@@ -3913,3 +3920,75 @@ button.from-brand-500,
 .cc-stack button { height: 100%; min-width: 2px; transition: opacity 0.15s; }
 .cc-stack button:hover { opacity: 0.8; }
 .cc-stack.has-pick button:not(.is-on) { opacity: 0.35; }
+
+/* ── Mobile tab strips (TabBar / TabPills) ──
+   Below md the strip is a single nowrap row. Desktop keeps wrap + the
+   original chrome. Edge fades use a mask so they work on every theme
+   without having to match the page or card fill. */
+@media (max-width: 767px) {
+  .tab-bar-scroll,
+  .tab-pills-scroll {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 0.75rem;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .tab-bar-scroll::-webkit-scrollbar,
+  .tab-pills-scroll::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  .tab-bar-scroll > button,
+  .tab-pills-scroll > button {
+    scroll-snap-align: start;
+    flex-shrink: 0;
+  }
+  .tab-scroll-host.tab-fade-right .tab-bar-scroll,
+  .tab-scroll-host.tab-fade-right .tab-pills-scroll {
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 1.75rem), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 1.75rem), transparent 100%);
+  }
+  .tab-scroll-host.tab-fade-left .tab-bar-scroll,
+  .tab-scroll-host.tab-fade-left .tab-pills-scroll {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 100%);
+  }
+  .tab-scroll-host.tab-fade-left.tab-fade-right .tab-bar-scroll,
+  .tab-scroll-host.tab-fade-left.tab-fade-right .tab-pills-scroll {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 calc(100% - 1.75rem), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 calc(100% - 1.75rem), transparent 100%);
+  }
+}
+
+/* ── Mobile action overflow sheet (ActionBar / OverflowActions) ── */
+.theme-action-sheet {
+  background: var(--bottom-nav-sheet-bg, #ffffff);
+  color: var(--sidebar-fg, #334155);
+  border-top: 1px solid var(--bottom-nav-border, #e2e8f0);
+}
+.theme-action-sheet-header {
+  color: var(--sidebar-fg, #334155);
+  border-color: var(--bottom-nav-border, #e2e8f0);
+}
+.theme-action-sheet-item {
+  color: inherit;
+}
+.theme-action-sheet-item:hover:not(:disabled),
+.theme-action-sheet-item:focus-visible {
+  background: var(--sidebar-hover-bg, #f1f5f9);
+}
+.theme-action-sheet-icon {
+  background: var(--sidebar-icon-bg, #f1f5f9);
+  color: var(--sidebar-muted, #64748b);
+}
+.theme-action-sheet-item.is-destructive {
+  color: #e11d48;
+}
+.theme-action-sheet-item.is-destructive .theme-action-sheet-icon {
+  background: color-mix(in srgb, #e11d48 14%, transparent);
+  color: #e11d48;
+}
