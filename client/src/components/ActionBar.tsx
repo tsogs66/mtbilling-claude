@@ -281,6 +281,7 @@ export function OverflowActions({
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
+        data-allow-write
         onClick={() => setOpen(true)}
       >
         <MoreHorizontal size={18} />

@@ -2042,6 +2042,13 @@ body {
   opacity: 0.7;
   cursor: not-allowed;
 }
+/* Overflow ⋯ is browse-only chrome; keep it tappable so the sheet can open.
+   Individual sheet actions stay blocked the same way as toolbar buttons. */
+.panel-readonly .theme-action-sheet-item:not([data-allow-write]) {
+  pointer-events: none;
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 /* Thin scrollbars */
 ::-webkit-scrollbar {
@@ -3916,37 +3923,8 @@ button.from-brand-500,
 
 /* ── Mobile tab strips (TabBar / TabPills) ──
    Below md the strip is a single nowrap row. Desktop keeps wrap + the
-   original chrome; these rules only hide the scrollbar and paint edge fades. */
-.tab-scroll-host {
-  --tab-scroll-fade: var(--page-bg, #f1f5f9);
-}
-.card .tab-scroll-host,
-.card-interactive .tab-scroll-host {
-  --tab-scroll-fade: var(--card-bg, #ffffff);
-}
-.tab-scroll-host-pills {
-  --tab-scroll-fade: #f1f5f9;
-}
-:is([data-theme='dark'], [data-theme='onepiece'], [data-theme='steampunk'], [data-theme='isptech'], [data-theme='blueglass'], [data-theme='matrix'], [data-theme='orbital'])
-  .tab-scroll-host-pills {
-  --tab-scroll-fade: color-mix(in srgb, var(--card-bg, #0f172a) 88%, #fff 12%);
-}
-.tab-scroll-fade {
-  position: absolute;
-  top: 0;
-  bottom: 1px;
-  width: 1.6rem;
-  pointer-events: none;
-  z-index: 2;
-}
-.tab-scroll-fade-left {
-  left: 0;
-  background: linear-gradient(to right, var(--tab-scroll-fade) 12%, transparent);
-}
-.tab-scroll-fade-right {
-  right: 0;
-  background: linear-gradient(to left, var(--tab-scroll-fade) 12%, transparent);
-}
+   original chrome. Edge fades use a mask so they work on every theme
+   without having to match the page or card fill. */
 @media (max-width: 767px) {
   .tab-bar-scroll,
   .tab-pills-scroll {
@@ -3954,6 +3932,7 @@ button.from-brand-500,
     overscroll-behavior-x: contain;
     touch-action: pan-x pan-y;
     scroll-snap-type: x proximity;
+    scroll-padding-inline: 0.75rem;
     scrollbar-width: none;
     -ms-overflow-style: none;
   }
@@ -3967,6 +3946,21 @@ button.from-brand-500,
   .tab-pills-scroll > button {
     scroll-snap-align: start;
     flex-shrink: 0;
+  }
+  .tab-scroll-host.tab-fade-right .tab-bar-scroll,
+  .tab-scroll-host.tab-fade-right .tab-pills-scroll {
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 1.75rem), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 1.75rem), transparent 100%);
+  }
+  .tab-scroll-host.tab-fade-left .tab-bar-scroll,
+  .tab-scroll-host.tab-fade-left .tab-pills-scroll {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 100%);
+  }
+  .tab-scroll-host.tab-fade-left.tab-fade-right .tab-bar-scroll,
+  .tab-scroll-host.tab-fade-left.tab-fade-right .tab-pills-scroll {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 calc(100% - 1.75rem), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 1.75rem, #000 calc(100% - 1.75rem), transparent 100%);
   }
 }
 

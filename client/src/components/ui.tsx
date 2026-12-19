@@ -274,8 +274,10 @@ function useTabStripScroll(activeKey: string, tabCount: number) {
       return;
     }
     const max = el.scrollWidth - el.clientWidth;
-    const left = el.scrollLeft > 2;
-    const right = max > 2 && el.scrollLeft < max - 2;
+    // Snap + padding can leave a few px of scroll at rest; ignore that so the
+    // start edge does not fade the first tab.
+    const left = el.scrollLeft > 8;
+    const right = max > 8 && el.scrollLeft < max - 8;
     setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
@@ -333,13 +335,8 @@ function useTabStripScroll(activeKey: string, tabCount: number) {
   return { scrollerRef, edges };
 }
 
-function TabStripFades({ left, right }: { left: boolean; right: boolean }) {
-  return (
-    <>
-      {left && <span className="tab-scroll-fade tab-scroll-fade-left md:hidden" aria-hidden />}
-      {right && <span className="tab-scroll-fade tab-scroll-fade-right md:hidden" aria-hidden />}
-    </>
-  );
+function tabFadeClass(left: boolean, right: boolean) {
+  return [left ? 'tab-fade-left' : '', right ? 'tab-fade-right' : ''].filter(Boolean).join(' ');
 }
 
 /** Generic in the key type, so a page can use a union and keep it end to end. */
@@ -354,8 +351,7 @@ export function TabPills<K extends string>({
 }) {
   const { scrollerRef, edges } = useTabStripScroll(active, tabs.length);
   return (
-    <div className="tab-scroll-host tab-scroll-host-pills relative inline-flex max-w-full max-md:flex max-md:w-full">
-      <TabStripFades left={edges.left} right={edges.right} />
+    <div className={`tab-scroll-host tab-scroll-host-pills relative inline-flex max-w-full max-md:flex max-md:w-full ${tabFadeClass(edges.left, edges.right)}`}>
       <div
         ref={scrollerRef}
         role="tablist"
@@ -398,8 +394,7 @@ export function TabBar<K extends string>({
 }) {
   const { scrollerRef, edges } = useTabStripScroll(active, tabs.length);
   return (
-    <div className={`tab-scroll-host relative min-w-0 max-w-full ${className}`}>
-      <TabStripFades left={edges.left} right={edges.right} />
+    <div className={`tab-scroll-host relative min-w-0 max-w-full ${tabFadeClass(edges.left, edges.right)} ${className}`}>
       <div
         ref={scrollerRef}
         role="tablist"
