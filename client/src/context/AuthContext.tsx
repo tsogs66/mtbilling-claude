@@ -149,6 +149,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const canAccess = (permission: string) => {
     if (!user) return false;
+    // Help & About is available to every signed-in staff role.
+    if (permission === 'help') return true;
     // Unlicensed: show every menu (read-only browsing)
     if (!user.licenseActivated) return true;
     // Viewer / Read-only: full menu visibility

@@ -14,6 +14,7 @@ import {
   Sparkles, X, Loader2, CheckCircle2, AlertCircle, Inbox, Search,
   ArrowUp, ArrowDown, ArrowUpDown,
 } from 'lucide-react';
+import { InfoButton } from './InfoButton';
 /** Prefer pinning username / customer / name columns on mobile (not checkbox/# columns). */
 const FREEZE_COLUMN_KEYS = [
   'user',
@@ -813,12 +814,37 @@ export function EmptyState({ message, icon: Icon = Inbox }: { message: string; i
 
 /* ─── Form helpers ─── */
 
-export function FormField({ label, hint, children, required }: { label: string; hint?: string; children: ReactNode; required?: boolean }) {
+export function FormField({
+  label,
+  hint,
+  children,
+  required,
+  info,
+  infoTitle,
+  infoTopic,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+  required?: boolean;
+  /** Longer explanation shown behind an (i) button next to the label. */
+  info?: ReactNode;
+  infoTitle?: string;
+  /** Help topic id for the (i) "Full guide →" link (`/help#<infoTopic>`). */
+  infoTopic?: string;
+}) {
   return (
     <label className="block">
-      <span className="text-sm font-medium text-slate-700 mb-1.5 block">
-        {label}
-        {required && <span className="text-rose-500 ml-0.5">*</span>}
+      <span className="text-sm font-medium text-slate-700 mb-1.5 flex items-center gap-1">
+        <span>
+          {label}
+          {required && <span className="text-rose-500 ml-0.5">*</span>}
+        </span>
+        {info ? (
+          <InfoButton title={infoTitle || label} helpTopic={infoTopic} label={`About ${label}`}>
+            {info}
+          </InfoButton>
+        ) : null}
       </span>
       {children}
       {hint && <span className="text-xs text-slate-400 mt-1 block">{hint}</span>}
@@ -964,3 +990,5 @@ export {
   type OverflowActionsProps,
   type MobileOverflowClusterProps,
 } from './ActionBar';
+
+export { InfoButton } from './InfoButton';
