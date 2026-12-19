@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import { Loader2, MoreHorizontal, Search, X } from 'lucide-react';
 import { registerNativeSheet } from '../lib/nativeShell';
@@ -46,7 +47,7 @@ export type ActionItem = {
   /** Compact mobile label for the primary button (e.g. "Add" vs "Add New User"). */
   shortLabel?: string;
   icon?: ActionIcon;
-  onClick: () => void;
+  onClick?: () => void;
   disabled?: boolean;
   loading?: boolean;
   loadingLabel?: string;
@@ -57,6 +58,12 @@ export type ActionItem = {
   className?: string;
   /** Keep the action tappable in `panel-readonly` (browse-only controls). */
   allowWrite?: boolean;
+  /** External URL (e.g. GenieACS UI). Rendered as a real link so targets stay intact. */
+  href?: string;
+  /** In-app route. Rendered as a React Router link. */
+  to?: string;
+  target?: string;
+  rel?: string;
 };
 
 export type ActionBarSearch = {
@@ -148,19 +155,62 @@ function ActionGlyph({ action, size }: { action: ActionItem; size: number }) {
   return Icon ? <Icon size={size} /> : null;
 }
 
-function DesktopActionButton({ action }: { action: ActionItem }) {
+function actionControlClass(action: ActionItem, extra = '') {
   const tone = action.destructive ? 'rose' : (action.tone ?? 'default');
+  return ['btn-secondary', TONE_BTN[tone], action.className, extra].filter(Boolean).join(' ');
+}
+
+function runAction(action: ActionItem) {
+  action.onClick?.();
+}
+
+function DesktopActionButton({ action }: { action: ActionItem }) {
+  const disabled = action.disabled || action.loading;
+  const className = actionControlClass(action);
+  const body = (
+    <>
+      <ActionGlyph action={action} size={16} />
+      {actionLabel(action)}
+    </>
+  );
+  if (action.href && !disabled) {
+    return (
+      <a
+        href={action.href}
+        target={action.target}
+        rel={action.rel}
+        className={`${className} no-underline`}
+        title={action.title || action.label}
+        data-allow-write={action.allowWrite ? true : undefined}
+        onClick={() => runAction(action)}
+      >
+        {body}
+      </a>
+    );
+  }
+  if (action.to && !disabled) {
+    return (
+      <Link
+        to={action.to}
+        className={`${className} no-underline`}
+        title={action.title || action.label}
+        data-allow-write={action.allowWrite ? true : undefined}
+        onClick={() => runAction(action)}
+      >
+        {body}
+      </Link>
+    );
+  }
   return (
     <button
       type="button"
-      className={['btn-secondary', TONE_BTN[tone], action.className].filter(Boolean).join(' ')}
-      onClick={action.onClick}
-      disabled={action.disabled || action.loading}
+      className={className}
+      onClick={() => runAction(action)}
+      disabled={disabled}
       title={action.title || action.label}
       data-allow-write={action.allowWrite ? true : undefined}
     >
-      <ActionGlyph action={action} size={16} />
-      {actionLabel(action)}
+      {body}
     </button>
   );
 }
@@ -179,7 +229,7 @@ function PrimaryButton({
       className={['btn-primary shrink-0', compact ? 'px-3 text-xs sm:text-sm' : '', primary.className]
         .filter(Boolean)
         .join(' ')}
-      onClick={primary.onClick}
+      onClick={() => runAction(primary)}
       disabled={primary.disabled || primary.loading}
       title={primary.title || primary.label}
       data-allow-write={primary.allowWrite ? true : undefined}
@@ -250,32 +300,66 @@ export function ActionSheet({ open, onClose, title = 'Actions', actions }: Actio
               {items.map((action) => {
                 const destructive = action.destructive || action.tone === 'rose';
                 const disabled = action.disabled || action.loading;
+                const itemClass = [
+                  'theme-action-sheet-item flex w-full items-center gap-3 rounded-xl px-3 py-3 min-h-12 text-left text-sm font-medium transition-colors',
+                  destructive ? 'is-destructive' : '',
+                  disabled ? 'opacity-50 cursor-not-allowed' : '',
+                ].join(' ');
+                const body = (
+                  <>
+                    <span className="theme-action-sheet-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                      {action.icon || action.loading ? (
+                        <ActionGlyph action={action} size={18} />
+                      ) : (
+                        <MoreHorizontal size={18} />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1">{actionLabel(action)}</span>
+                  </>
+                );
+                const activate = () => {
+                  if (disabled) return;
+                  runAction(action);
+                  // Links need the default navigation to start before the sheet unmounts.
+                  if (action.href || action.to) window.setTimeout(onClose, 0);
+                  else onClose();
+                };
                 return (
                   <li key={action.key}>
-                    <button
-                      type="button"
-                      className={[
-                        'theme-action-sheet-item flex w-full items-center gap-3 rounded-xl px-3 py-3 min-h-12 text-left text-sm font-medium transition-colors',
-                        destructive ? 'is-destructive' : '',
-                        disabled ? 'opacity-50 cursor-not-allowed' : '',
-                      ].join(' ')}
-                      disabled={disabled}
-                      title={action.title || action.label}
-                      data-allow-write={action.allowWrite ? true : undefined}
-                      onClick={() => {
-                        onClose();
-                        action.onClick();
-                      }}
-                    >
-                      <span className="theme-action-sheet-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-                        {action.icon || action.loading ? (
-                          <ActionGlyph action={action} size={18} />
-                        ) : (
-                          <MoreHorizontal size={18} />
-                        )}
-                      </span>
-                      <span className="min-w-0 flex-1">{actionLabel(action)}</span>
-                    </button>
+                    {action.href && !disabled ? (
+                      <a
+                        href={action.href}
+                        target={action.target}
+                        rel={action.rel}
+                        className={`${itemClass} no-underline`}
+                        title={action.title || action.label}
+                        data-allow-write={action.allowWrite ? true : undefined}
+                        onClick={activate}
+                      >
+                        {body}
+                      </a>
+                    ) : action.to && !disabled ? (
+                      <Link
+                        to={action.to}
+                        className={`${itemClass} no-underline`}
+                        title={action.title || action.label}
+                        data-allow-write={action.allowWrite ? true : undefined}
+                        onClick={activate}
+                      >
+                        {body}
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        className={itemClass}
+                        disabled={disabled}
+                        title={action.title || action.label}
+                        data-allow-write={action.allowWrite ? true : undefined}
+                        onClick={activate}
+                      >
+                        {body}
+                      </button>
+                    )}
                   </li>
                 );
               })}

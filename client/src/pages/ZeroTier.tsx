@@ -49,12 +49,16 @@ export default function ZeroTier() {
     <Layout title="ZeroTier">
       {flash && <Flash type={flash.type} message={flash.msg} onDismiss={() => setFlash(null)} />}
 
-      <div className="flex items-center justify-between mb-6">
-        <PageHeader title="ZeroTier Networks" description="Configure ZeroTier controller access and view network status." icon={Globe} />
-        <button type="button" className="btn-secondary shrink-0" onClick={() => setSetupOpen((v) => !v)}>
-          <Settings size={16} /> Setup
-        </button>
-      </div>
+      <PageHeader
+        title="ZeroTier Networks"
+        description="Configure ZeroTier controller access and view network status."
+        icon={Globe}
+        actions={
+          <button type="button" className="btn-secondary shrink-0" onClick={() => setSetupOpen((v) => !v)}>
+            <Settings size={16} /> Setup
+          </button>
+        }
+      />
 
       {setupOpen && (
         <Card title="ZeroTier setup" className="max-w-4xl mb-5" interactive>

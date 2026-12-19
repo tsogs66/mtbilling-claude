@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FolderOpen, RefreshCw, Trash2, Upload } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, DataTable, EmptyState, Flash, FormField, Modal, ModalFooter } from '../components/ui';
+import { Card, DataTable, EmptyState, Flash, FormField, Modal, ModalFooter, MobileOverflowCluster } from '../components/ui';
 import { api } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 
@@ -75,9 +75,9 @@ export default function MikrotikFiles() {
     <Layout title="Mikrotik Files">
       {flash && <Flash type={flash.type} message={flash.msg} onDismiss={() => setFlash(null)} />}
 
-      <div className="flex flex-wrap items-center gap-3 mb-4">
+      <div className="flex flex-col gap-2 mb-4 md:flex-row md:flex-wrap md:items-center md:gap-3">
         <select
-          className="input max-w-xs"
+          className="input w-full md:max-w-xs"
           value={routerId || ''}
           onChange={(e) => {
             const r = routers.find((x) => x.id === Number(e.target.value));
@@ -90,12 +90,32 @@ export default function MikrotikFiles() {
             </option>
           ))}
         </select>
-        <button className="btn-secondary" onClick={load} disabled={busy || !routerId}>
-          <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Refresh
-        </button>
-        <button className="btn-primary" onClick={() => setUploadOpen(true)} disabled={!routerId}>
-          <Upload size={16} /> Upload
-        </button>
+        <MobileOverflowCluster
+          sheetTitle="File actions"
+          primary={
+            <button className="btn-primary" onClick={() => setUploadOpen(true)} disabled={!routerId}>
+              <Upload size={16} /> Upload
+            </button>
+          }
+          actions={[
+            {
+              key: 'refresh',
+              label: 'Refresh',
+              icon: RefreshCw,
+              onClick: load,
+              disabled: busy || !routerId,
+              loading: busy,
+              allowWrite: true,
+            },
+          ]}
+        >
+          <button className="btn-secondary" onClick={load} disabled={busy || !routerId}>
+            <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Refresh
+          </button>
+          <button className="btn-primary" onClick={() => setUploadOpen(true)} disabled={!routerId}>
+            <Upload size={16} /> Upload
+          </button>
+        </MobileOverflowCluster>
         {live && <span className="text-xs text-emerald-600 font-medium">Live from router</span>}
       </div>
 

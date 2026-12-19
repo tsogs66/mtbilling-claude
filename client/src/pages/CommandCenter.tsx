@@ -336,14 +336,14 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
     <Layout title="Command Center">
       <div className="cc space-y-5 pb-10">
         <header className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
             <div className="mr-auto min-w-0">
               <h2 className="font-display text-xl font-bold tracking-tight sm:text-2xl">Command Center</h2>
-              <p className="text-xs opacity-60">
+              <p className="hidden md:block text-xs opacity-60">
                 {feed ? `${num(subs.length)} subscribers \u00b7 updated ${updated}` : 'Loading the network and billing picture'}
               </p>
             </div>
-            <label className="cc-search">
+            <label className="cc-search w-full md:w-auto">
               <Search size={14} className="opacity-60" />
               <input
                 ref={searchRef}
@@ -354,7 +354,8 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
               />
               {!filters.search && <kbd className="cc-kbd">/</kbd>}
             </label>
-            <button type="button" className="cc-btn" onClick={() => setPaletteOpen(true)} title="Command palette">
+            <div className="flex items-center gap-2 overflow-x-auto md:overflow-visible flex-nowrap md:flex-wrap pb-0.5 md:pb-0">
+            <button type="button" className="cc-btn shrink-0" onClick={() => setPaletteOpen(true)} title="Command palette">
               <Command size={14} />
               <span className="hidden 2xl:inline">Jump to</span>
               <kbd className="cc-kbd">Ctrl K</kbd>
@@ -409,14 +410,15 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
               <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
               <span className="hidden 2xl:inline">{refreshing ? 'Syncing' : 'Refresh'}</span>
             </button>
-            <button type="button" className="cc-btn" onClick={onClassic} title="Back to the classic dashboard">
+            <button type="button" className="cc-btn shrink-0" onClick={onClassic} title="Back to the classic dashboard">
               <LayoutGrid size={14} />
               <span className="hidden xl:inline">Classic</span>
             </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="cc-seg cc-seg-lens" role="tablist" aria-label="Lens">
+          <div className="flex flex-nowrap md:flex-wrap items-center gap-2 overflow-x-auto md:overflow-visible">
+            <div className="cc-seg cc-seg-lens shrink-0" role="tablist" aria-label="Lens">
               {LENSES.map((l) => (
                 <button key={l.key} type="button" role="tab" aria-selected={lens === l.key} title={l.hint} className={lens === l.key ? 'is-on' : ''} onClick={() => focusLens(l.key, [])}>
                   {l.label}

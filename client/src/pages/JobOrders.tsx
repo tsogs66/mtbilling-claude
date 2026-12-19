@@ -95,7 +95,7 @@ export default function JobOrders() {
           </button>
         }
       >
-        <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="mb-4 flex flex-nowrap md:flex-wrap items-center gap-3 overflow-x-auto md:overflow-visible">
           <TabPills
             tabs={STATUSES.map((s) => ({ key: s.key || 'all', label: s.label }))}
             active={status || 'all'}

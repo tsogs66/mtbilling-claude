@@ -4,7 +4,7 @@ import {
   Router, RefreshCw, Power, ExternalLink, Loader2, Settings2, ChevronRight, Save, Wifi,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, SearchInput } from '../components/ui';
+import { Card, Flash, FormField, MobileOverflowCluster, SearchInput } from '../components/ui';
 import { api } from '../api';
 
 type AcsConfig = {
@@ -618,8 +618,8 @@ export default function CpeTr069() {
     <Layout title="CPE / TR-069 (GenieACS)">
       <Flash message={banner} onDismiss={() => setBanner('')} />
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="mb-3 md:mb-4 flex items-start md:items-center justify-end md:justify-between gap-2 md:gap-3">
+        <div className="hidden md:block min-w-0">
           <p className="text-sm text-slate-600 max-w-2xl">
             Manage customer Huawei and other TR-069 CPEs through{' '}
             <a href="https://genieacs.com/" className="text-brand-600 hover:underline" target="_blank" rel="noreferrer">
@@ -628,7 +628,43 @@ export default function CpeTr069() {
             . MikroTik PPPoE/IPoE stays the access server; ACS handles CPE configuration over CWMP.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <MobileOverflowCluster
+          className="shrink-0"
+          sheetTitle="CPE actions"
+          primary={
+            <button type="button" className="btn-primary text-sm inline-flex items-center gap-1.5 px-3" onClick={loadDevices} disabled={loading}>
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
+            </button>
+          }
+          actions={[
+            ...(config?.uiUrl
+              ? [{
+                  key: 'genieacs',
+                  label: 'GenieACS UI',
+                  icon: ExternalLink,
+                  href: config.uiUrl,
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  allowWrite: true,
+                }]
+              : []),
+            {
+              key: 'settings',
+              label: 'ACS settings',
+              icon: Settings2,
+              to: '/settings',
+              allowWrite: true,
+            },
+            {
+              key: 'autolink',
+              label: 'Run autolink',
+              icon: RefreshCw,
+              onClick: runAutolink,
+              disabled: autolinkBusy || loading,
+              loading: autolinkBusy,
+            },
+          ]}
+        >
           {config?.uiUrl ? (
             <a href={config.uiUrl} target="_blank" rel="noreferrer" className="btn-secondary text-sm inline-flex items-center gap-1.5">
               <ExternalLink size={14} /> GenieACS UI
@@ -643,7 +679,7 @@ export default function CpeTr069() {
           <button type="button" className="btn-primary text-sm inline-flex items-center gap-1.5" onClick={loadDevices} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh list
           </button>
-        </div>
+        </MobileOverflowCluster>
       </div>
 
       {!config?.enabled && (
@@ -659,7 +695,7 @@ export default function CpeTr069() {
       <div className="flex flex-col lg:grid lg:grid-cols-5 gap-4 min-w-0">
         <Card className="lg:col-span-2 p-0 overflow-hidden order-1 min-w-0">
           <div className="p-3 border-b border-slate-100">
-            <SearchInput value={search} onChange={setSearch} placeholder="Search device ID or subscriber…" />
+            <SearchInput fluid value={search} onChange={setSearch} placeholder="Search device ID or subscriber…" />
           </div>
           <div className="max-h-[min(70vh,560px)] overflow-y-auto divide-y divide-slate-100">
             {loading && (
@@ -737,7 +773,32 @@ export default function CpeTr069() {
                     </div>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <MobileOverflowCluster
+                  className="shrink-0"
+                  sheetTitle="Device actions"
+                  primary={
+                    <button type="button" className="btn-secondary text-xs inline-flex items-center gap-1" onClick={() => queueRefresh('refresh')} disabled={busy || !detail}>
+                      <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} /> Refresh
+                    </button>
+                  }
+                  actions={[
+                    {
+                      key: 'fetch-all',
+                      label: 'Fetch all parameters',
+                      icon: RefreshCw,
+                      onClick: () => queueRefresh('fetch-all'),
+                      disabled: busy || !detail,
+                    },
+                    {
+                      key: 'reboot',
+                      label: 'Reboot',
+                      icon: Power,
+                      onClick: reboot,
+                      disabled: busy || !detail,
+                      destructive: true,
+                    },
+                  ]}
+                >
                   <button type="button" className="btn-secondary text-xs inline-flex items-center gap-1" onClick={() => queueRefresh('refresh')} disabled={busy || !detail}>
                     <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} /> Refresh
                   </button>
@@ -747,7 +808,7 @@ export default function CpeTr069() {
                   <button type="button" className="btn-secondary text-xs text-rose-700 border-rose-200 inline-flex items-center gap-1" onClick={reboot} disabled={busy || !detail}>
                     <Power size={12} /> Reboot
                   </button>
-                </div>
+                </MobileOverflowCluster>
               </div>
 
               {refreshing && (
@@ -810,6 +871,7 @@ export default function CpeTr069() {
                 ) : (
                   <>
                     <SearchInput
+                      fluid
                       value={linkSearch}
                       onChange={setLinkSearch}
                       placeholder="Search name, username, or account #…"

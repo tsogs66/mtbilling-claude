@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ShieldCheck, Plus, Pencil, Trash2, UserPlus, Wallet, ExternalLink } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Modal, ModalFooter, FormField, PageHeader } from '../components/ui';
+import { Card, Modal, ModalFooter, FormField, PageHeader, MobileOverflowCluster } from '../components/ui';
 import { api } from '../api';
 
 /** Same keys as server ALL_PERMISSIONS. `routers` and `super-router` also grant Network. */
@@ -71,10 +71,10 @@ export default function PanelRoles() {
         icon={ShieldCheck}
       />
 
-      <div className="flex items-center justify-between mb-3">
-        <div>
+      <div className="flex flex-col gap-2 mb-3 md:flex-row md:items-center md:justify-between">
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold text-slate-700">Merchant portal accounts</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="hidden md:block text-xs text-slate-500 mt-0.5">
             Partners sign in at{' '}
             <Link to="/merchant" className="text-sky-600 hover:underline font-medium">
               /merchant
@@ -83,7 +83,28 @@ export default function PanelRoles() {
             there first (or use a private window). Recovery uses email + mobile.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <MobileOverflowCluster
+          className="shrink-0"
+          sheetTitle="Merchant actions"
+          primary={
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => setEditCashier({ email: '', mobile: '' })}
+            >
+              <Wallet size={16} /> New Merchant
+            </button>
+          }
+          actions={[
+            {
+              key: 'portal',
+              label: 'Open portal',
+              icon: ExternalLink,
+              to: '/merchant',
+              allowWrite: true,
+            },
+          ]}
+        >
           <Link to="/merchant" className="btn-secondary inline-flex items-center gap-1.5 text-sm">
             <ExternalLink size={14} /> Open portal
           </Link>
@@ -94,7 +115,7 @@ export default function PanelRoles() {
           >
             <Wallet size={16} /> New Merchant
           </button>
-        </div>
+        </MobileOverflowCluster>
       </div>
       <div className="card mb-6 overflow-hidden">
         <table className="w-full text-sm">

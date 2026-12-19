@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download, KeyRound, Plus, Printer, RefreshCw, Sparkles } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Modal, ModalFooter, FormField } from '../components/ui';
+import { Modal, ModalFooter, FormField, OverflowActions } from '../components/ui';
 import {
   Col, downloadCsv, moneyExact, money, num, PageBar, PanelHead, Pill, Reading, Readings, SearchBox, Table, Tabs, TONE_VAR,
 } from '../components/command/kit';
@@ -282,22 +282,40 @@ export default function Invoices() {
             title="Invoices & receivables"
             subtitle={loaded ? `${num(invoices.length)} invoices loaded \u00b7 ${num(openCount)} open \u00b7 ${num(overdueCount)} overdue` : 'Loading receivables'}
           >
-            <SearchBox inputRef={searchRef} value={search} onChange={setSearch} placeholder="Invoice, customer or account" />
-            <button type="button" className="cc-btn" onClick={() => load()} title="Refresh">
-              <RefreshCw size={14} />
-            </button>
-            <button type="button" className="cc-btn" onClick={exportCsv} disabled={rows.length === 0} title="Export the rows shown as CSV">
-              <Download size={14} /> <span className="hidden md:inline">CSV</span>
-            </button>
-            <Link to="/subscriber-portal" className="cc-btn">
-              <KeyRound size={14} /> <span className="hidden md:inline">Subscriber Portal</span>
-            </Link>
-            <button type="button" className="cc-btn" onClick={batch} disabled={batchBusy}>
-              <Sparkles size={14} /> {batchBusy ? 'Generating\u2026' : 'Batch generate'}
-            </button>
-            <button type="button" className="cc-btn is-on" onClick={() => setCreateOpen(true)}>
-              <Plus size={14} /> New invoice
-            </button>
+            <div className="w-full md:w-auto">
+              <SearchBox inputRef={searchRef} value={search} onChange={setSearch} placeholder="Invoice, customer or account" />
+            </div>
+            <div className="hidden md:contents">
+              <button type="button" className="cc-btn" onClick={() => load()} title="Refresh">
+                <RefreshCw size={14} />
+              </button>
+              <button type="button" className="cc-btn" onClick={exportCsv} disabled={rows.length === 0} title="Export the rows shown as CSV">
+                <Download size={14} /> <span className="hidden md:inline">CSV</span>
+              </button>
+              <Link to="/subscriber-portal" className="cc-btn">
+                <KeyRound size={14} /> <span className="hidden md:inline">Subscriber Portal</span>
+              </Link>
+              <button type="button" className="cc-btn" onClick={batch} disabled={batchBusy}>
+                <Sparkles size={14} /> {batchBusy ? 'Generating\u2026' : 'Batch generate'}
+              </button>
+              <button type="button" className="cc-btn is-on" onClick={() => setCreateOpen(true)}>
+                <Plus size={14} /> New invoice
+              </button>
+            </div>
+            <div className="flex md:hidden items-center gap-2 ml-auto">
+              <button type="button" className="cc-btn is-on shrink-0" onClick={() => setCreateOpen(true)}>
+                <Plus size={14} /> New
+              </button>
+              <OverflowActions
+                sheetTitle="Invoice actions"
+                actions={[
+                  { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: () => load(), allowWrite: true },
+                  { key: 'csv', label: 'Export CSV', icon: Download, onClick: exportCsv, disabled: rows.length === 0, allowWrite: true },
+                  { key: 'portal', label: 'Subscriber Portal', icon: KeyRound, to: '/subscriber-portal', allowWrite: true },
+                  { key: 'batch', label: batchBusy ? 'Generating…' : 'Batch generate', icon: Sparkles, onClick: batch, disabled: batchBusy, loading: batchBusy },
+                ]}
+              />
+            </div>
           </PageBar>
 
           <Readings count={6}>

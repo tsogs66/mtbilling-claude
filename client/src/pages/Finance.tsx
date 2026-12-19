@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Modal, ModalFooter, FormField } from '../components/ui';
+import { Modal, ModalFooter, FormField, OverflowActions } from '../components/ui';
 import {
   Col, compactMoney, money, moneyExact, num, PageBar, PanelHead, Reading, Readings, Table, TONE_VAR,
 } from '../components/command/kit';
@@ -113,12 +113,27 @@ export default function Finance() {
       <div className="cc space-y-5 pb-10">
         <header className="space-y-3">
           <PageBar title="Financial reporting" subtitle={`Month starting ${data.monthStart || 'this month'} \u00b7 MRR, cashflow, receivables and expenses`}>
-            <Link to="/sales" className="cc-btn">Sales detail</Link>
-            <Link to="/invoices" className="cc-btn">Invoices / AR</Link>
-            <button type="button" className="cc-btn" onClick={load} title="Refresh"><RefreshCw size={14} /></button>
-            <button type="button" className="cc-btn is-on" onClick={printSales}>
-              <Printer size={14} /> Print report
-            </button>
+            <div className="hidden md:contents">
+              <Link to="/sales" className="cc-btn">Sales detail</Link>
+              <Link to="/invoices" className="cc-btn">Invoices / AR</Link>
+              <button type="button" className="cc-btn" onClick={load} title="Refresh"><RefreshCw size={14} /></button>
+              <button type="button" className="cc-btn is-on" onClick={printSales}>
+                <Printer size={14} /> Print report
+              </button>
+            </div>
+            <div className="flex md:hidden items-center gap-2">
+              <button type="button" className="cc-btn is-on" onClick={printSales}>
+                <Printer size={14} /> Print
+              </button>
+              <OverflowActions
+                sheetTitle="Finance actions"
+                actions={[
+                  { key: 'sales', label: 'Sales detail', to: '/sales', allowWrite: true },
+                  { key: 'invoices', label: 'Invoices / AR', to: '/invoices', allowWrite: true },
+                  { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: load, allowWrite: true },
+                ]}
+              />
+            </div>
           </PageBar>
 
           <Readings count={6}>

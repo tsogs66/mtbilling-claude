@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Globe2, Loader2, RefreshCw, Settings, Shield, Unplug } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, LoadingPage, PageHeader, StatusBadge } from '../components/ui';
+import { Card, Flash, FormField, LoadingPage, PageHeader, StatusBadge, MobileOverflowCluster } from '../components/ui';
 import { api, publicApi } from '../api';
 
 type TgJob = { action: string; log: string; running: boolean; code: number | null; startedAt: number };
@@ -367,6 +367,17 @@ export default function Twingate() {
     }
   };
 
+  const runCoexist = async () => {
+    setBusy(true);
+    try {
+      await api.post('/twingate/coexist');
+      pollJob('coexist');
+    } catch (e: any) {
+      setBusy(false);
+      setFlash({ type: 'error', msg: e?.response?.data?.error || 'Coexist apply failed' });
+    }
+  };
+
   const emergencyRestore = async () => {
     if (!confirm('Stop Twingate and restore host DNS? Use this if the panel lost internet after connecting.')) return;
     setBusy(true);
@@ -428,46 +439,68 @@ sudo systemctl restart mt-billing-api nginx
         </Card>
       )}
 
-      <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
-        <PageHeader
-          title="Twingate Remote Access"
-          description="Connect this panel to OLTs and devices on other subnets via Twingate ZTNA."
-          icon={Globe2}
-        />
-        <div className="flex gap-2 flex-wrap">
-          <button type="button" className="btn-secondary shrink-0" onClick={() => load({ live: true })}>
-            <RefreshCw size={16} /> Refresh
-          </button>
-          <button
-            type="button"
-            className="btn-secondary shrink-0 text-rose-700 border-rose-200"
-            onClick={emergencyRestore}
-            disabled={busy}
+      <PageHeader
+        title="Twingate Remote Access"
+        description="Connect this panel to OLTs and devices on other subnets via Twingate ZTNA."
+        icon={Globe2}
+        actions={
+          <MobileOverflowCluster
+            sheetTitle="Twingate actions"
+            primary={
+              <button type="button" className="btn-secondary shrink-0 px-3" onClick={() => setSetupOpen((v) => !v)}>
+                <Settings size={16} /> Setup
+              </button>
+            }
+            actions={[
+              {
+                key: 'refresh',
+                label: 'Refresh',
+                icon: RefreshCw,
+                onClick: () => load({ live: true }),
+                allowWrite: true,
+              },
+              {
+                key: 'restore',
+                label: 'Emergency restore',
+                icon: Unplug,
+                onClick: () => { void emergencyRestore(); },
+                disabled: busy,
+                destructive: true,
+              },
+              {
+                key: 'coexist',
+                label: 'Fix LAN coexistence',
+                icon: Shield,
+                onClick: () => { void runCoexist(); },
+                disabled: busy,
+              },
+            ]}
           >
-            <Unplug size={16} /> Emergency restore
-          </button>
-          <button
-            type="button"
-            className="btn-secondary shrink-0"
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await api.post('/twingate/coexist');
-                pollJob('coexist');
-              } catch (e: any) {
-                setBusy(false);
-                setFlash({ type: 'error', msg: e?.response?.data?.error || 'Coexist apply failed' });
-              }
-            }}
-            disabled={busy}
-          >
-            <Shield size={16} /> Fix LAN coexistence
-          </button>
-          <button type="button" className="btn-secondary shrink-0" onClick={() => setSetupOpen((v) => !v)}>
-            <Settings size={16} /> Setup
-          </button>
-        </div>
-      </div>
+            <button type="button" className="btn-secondary shrink-0" onClick={() => load({ live: true })}>
+              <RefreshCw size={16} /> Refresh
+            </button>
+            <button
+              type="button"
+              className="btn-secondary shrink-0 text-rose-700 border-rose-200"
+              onClick={emergencyRestore}
+              disabled={busy}
+            >
+              <Unplug size={16} /> Emergency restore
+            </button>
+            <button
+              type="button"
+              className="btn-secondary shrink-0"
+              onClick={() => { void runCoexist(); }}
+              disabled={busy}
+            >
+              <Shield size={16} /> Fix LAN coexistence
+            </button>
+            <button type="button" className="btn-secondary shrink-0" onClick={() => setSetupOpen((v) => !v)}>
+              <Settings size={16} /> Setup
+            </button>
+          </MobileOverflowCluster>
+        }
+      />
 
       <Card className="max-w-4xl mb-5 border-sky-200 bg-sky-50/50" interactive>
         <div className="flex gap-3 text-sm text-sky-950">
