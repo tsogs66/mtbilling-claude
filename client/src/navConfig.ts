@@ -3,7 +3,7 @@ import {
   BarChart3, Boxes, Wifi, FileCode2, Globe, Building2, Settings, ShieldCheck,
   DownloadCloud, ScrollText, KeyRound, Activity, Bell, Link2,
   Cloud, Satellite, RadioTower, Cable, ClipboardList, FileText,
-  TrendingUp, Globe2, UserRoundCog, Wrench,
+  TrendingUp, Globe2,   UserRoundCog, Wrench, HelpCircle,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -86,6 +86,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/roles', label: 'Panel Roles', icon: ShieldCheck, permission: 'roles' },
       { to: '/updater', label: 'Updater', icon: DownloadCloud, permission: 'updater' },
       { to: '/license', label: 'License', icon: KeyRound, permission: 'license' },
+      { to: '/help', label: 'Help & About', icon: HelpCircle, permission: 'help' },
     ],
   },
 ];
@@ -163,6 +164,7 @@ export function buildNavSections(
 
 export function permissionForPath(pathname: string): string {
   if (pathname === '/' || pathname === '') return 'dashboard';
+  if (pathname === '/help' || pathname.startsWith('/help/')) return 'help';
   if (pathname.startsWith('/ops')) return 'pppoe';
   const map: Record<string, string> = {
     '/terminal': 'terminal',

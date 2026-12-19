@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ChevronDown, RefreshCw, LogOut, Router as RouterIcon,
-  Sun, Moon, Anchor, Cog, Network, Palette, Binary, Satellite,
+  Sun, Moon, Anchor, Cog, Network, Palette, Binary, Satellite, HelpCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useRouterDevice } from '../context/RouterContext';
@@ -169,6 +170,15 @@ export default function Topbar({ title }: { title: string }) {
         </div>
 
         <TopbarNotifications />
+
+        <Link
+          to="/help"
+          className="theme-topbar-icon-btn p-2"
+          title="Help & About"
+          aria-label="Help & About"
+        >
+          <HelpCircle size={18} />
+        </Link>
 
         <button
           type="button"

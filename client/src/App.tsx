@@ -38,6 +38,7 @@ import Noc from './pages/Noc';
 import CpeTr069 from './pages/CpeTr069';
 import OperationsDesk from './pages/OperationsDesk';
 import AreaStatus from './pages/AreaStatus';
+import Help from './pages/Help';
 import { Loader2 } from 'lucide-react';
 import Logo from './components/Logo';
 import { useEffect } from 'react';
@@ -86,7 +87,10 @@ function RequireAccess({ children }: { children: React.ReactNode }) {
   const perm = permissionForPath(loc.pathname);
   // Area-outage publishing moved here from Operations Desk (pppoe). Staff who
   // could publish before can still open this page from the desk pointer.
-  const allowed = canAccess(perm) || (loc.pathname === '/outage-monitor' && canAccess('pppoe'));
+  const allowed =
+    loc.pathname === '/help' ||
+    canAccess(perm) ||
+    (loc.pathname === '/outage-monitor' && canAccess('pppoe'));
   if (!allowed) {
     if (canAccess('dashboard') && loc.pathname !== '/') return <Navigate to="/" replace />;
     if (canAccess('license') && loc.pathname !== '/license') return <Navigate to="/license" replace />;
@@ -162,6 +166,7 @@ export default function App() {
                 <Route path="/super-router" element={<Navigate to="/network?tab=routers" replace />} />
                 <Route path="/tech-tools" element={<TechTools />} />
                 <Route path="/license" element={<License />} />
+                <Route path="/help" element={<Help />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </RequireAccess>
