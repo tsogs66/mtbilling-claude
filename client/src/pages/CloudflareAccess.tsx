@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Cloud, Copy, ExternalLink, Globe2, Loader2, RefreshCw, Save, ShieldAlert } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, LoadingPage, Progress, StatusBadge, TabBar } from '../components/ui';
+import { Card, Flash, FormField, InfoButton, LoadingPage, Progress, StatusBadge, TabBar } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
 import { copyTextOrPrompt } from '../lib/clipboard';
@@ -297,11 +297,12 @@ export default function CloudflareAccess() {
             <ShieldAlert size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="font-semibold text-slate-800">Same machine check (LAN vs Cloudflare)</div>
-            <p className="text-sm text-slate-600 mt-0.5">
-              If NOC / Dashboard look different on your LAN IP vs the tunnel hostname, the tunnel is usually
-              installed on <b>another</b> PC/USB image. Both URLs must show the same hostname and counts.
-            </p>
+            <div className="font-semibold text-slate-800 inline-flex items-center gap-1">
+              Same machine check (LAN vs Cloudflare)
+              <InfoButton title="Same machine check" helpTopic="cloudflare" label="About the same machine check">
+                <p>If NOC / Dashboard look different on your LAN IP vs the tunnel hostname, the tunnel is usually installed on another PC/USB image. Both URLs must show the same hostname and counts.</p>
+              </InfoButton>
+            </div>
           </div>
           <button type="button" className="btn-secondary shrink-0" disabled={compareBusy} onClick={runCompare}>
             <RefreshCw size={16} className={compareBusy ? 'animate-spin' : ''} /> Compare now
@@ -377,13 +378,12 @@ export default function CloudflareAccess() {
         </button>
       </Card>
 
-      <Card className="mb-5 border-sky-200 bg-sky-50/50">
-        <p className="text-sm text-sky-900">
-          <b>Works with Twingate.</b> cloudflared is outbound-only and does not take over your LAN. After starting
-          Twingate, use Network → Twingate → <b>Fix LAN coexistence</b> so local routes and DNS stay on this host while
-          both tunnels run.
-        </p>
-      </Card>
+      <div className="mb-5 flex items-center gap-1 text-sm text-slate-600">
+        Works with Twingate
+        <InfoButton title="Cloudflare and Twingate" helpTopic="cloudflare" label="About Cloudflare and Twingate together">
+          <p>cloudflared is outbound-only and does not take over your LAN. After starting Twingate, use Network → Twingate → Fix LAN coexistence so local routes and DNS stay on this host while both tunnels run.</p>
+        </InfoButton>
+      </div>
 
       </>
       )}
@@ -395,10 +395,12 @@ export default function CloudflareAccess() {
             <Globe2 size={20} />
           </div>
           <div className="min-w-0">
-            <div className="font-semibold text-slate-800">Pay portal (public)</div>
-            <p className="text-sm text-slate-500 mt-0.5">
-              Subscriber payment links use this Cloudflare hostname. This is not the staff admin login.
-            </p>
+            <div className="font-semibold text-slate-800 inline-flex items-center gap-1">
+              Pay portal (public)
+              <InfoButton title="Public pay portal" helpTopic="cloudflare" label="About the public pay portal">
+                <p>Subscriber payment links use this Cloudflare hostname. This is not the staff admin login.</p>
+              </InfoButton>
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
@@ -415,10 +417,12 @@ export default function CloudflareAccess() {
           )}
         </div>
         <div className="mt-4">
-          <div className="font-semibold text-slate-800 text-sm">Staff login (Cloudflare)</div>
-          <p className="text-xs text-slate-500 mt-0.5 mb-2">
-            Works after Apply heals nginx for full panel. Turn off Access / Bot Fight on this host.
-          </p>
+          <div className="font-semibold text-slate-800 text-sm inline-flex items-center gap-1 mb-2">
+            Staff login (Cloudflare)
+            <InfoButton title="Staff login on Cloudflare" helpTopic="cloudflare" label="About staff login on Cloudflare">
+              <p>Works after Apply heals nginx for full panel. Turn off Access / Bot Fight on this host.</p>
+            </InfoButton>
+          </div>
           <div className="flex flex-wrap gap-2 items-center mb-4">
             <div className="flex-1 min-w-[240px] input font-mono text-sm bg-slate-50 truncate">
               {tunnelLoginUrl || '(Apply tunnel with a hostname first)'}
@@ -441,10 +445,12 @@ export default function CloudflareAccess() {
               </a>
             )}
           </div>
-          <div className="font-semibold text-slate-800 text-sm">Staff login (LAN)</div>
-          <p className="text-xs text-slate-500 mt-0.5 mb-2">
-            Fastest on-site — always available even if Cloudflare edge blocks login.
-          </p>
+          <div className="font-semibold text-slate-800 text-sm inline-flex items-center gap-1 mb-2">
+            Staff login (LAN)
+            <InfoButton title="Staff login on LAN" helpTopic="cloudflare" label="About staff login on LAN">
+              <p>Fastest on-site — always available even if Cloudflare edge blocks login.</p>
+            </InfoButton>
+          </div>
           <div className="flex flex-wrap gap-2 items-center">
             <div className="flex-1 min-w-[240px] input font-mono text-sm bg-slate-50 truncate">
               {adminLoginUrl || '(Click Refresh status to detect LAN IP)'}
@@ -517,21 +523,23 @@ export default function CloudflareAccess() {
             <Cloud size={20} />
           </div>
           <div className="min-w-0">
-            <div className="font-semibold text-slate-800">Cloudflare Tunnel token</div>
-            <p className="text-sm text-slate-500 mt-0.5">
-              Create a tunnel in{' '}
-              <a
-                href="https://one.dash.cloudflare.com/"
-                target="_blank"
-                rel="noreferrer"
-                className="text-brand-600 hover:underline font-medium"
-              >
-                Cloudflare Zero Trust
-              </a>
-              , add a Public Hostname to{' '}
-              <code className="text-slate-600">http://127.0.0.1:{app.cf_tunnel_port || 80}</code>, then paste the
-              connector token here.
-            </p>
+            <div className="font-semibold text-slate-800 inline-flex items-center gap-1">
+              Cloudflare Tunnel token
+              <InfoButton title="Tunnel setup" helpTopic="cloudflare" label="About Cloudflare Tunnel setup">
+                <p>
+                  Create a tunnel in{' '}
+                  <a
+                    href="https://one.dash.cloudflare.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-brand-600 hover:underline font-medium"
+                  >
+                    Cloudflare Zero Trust
+                  </a>
+                  , add a Public Hostname to http://127.0.0.1:{app.cf_tunnel_port || 80}, then paste the connector token here.
+                </p>
+              </InfoButton>
+            </div>
           </div>
         </div>
 
@@ -551,12 +559,11 @@ export default function CloudflareAccess() {
           </div>
         </div>
 
-        <p className="text-xs text-slate-500 mb-4 max-w-2xl">
-          Cloudflare <strong>502 Bad gateway / Host Error</strong> means this PC/RPi stopped answering the tunnel
-          (often after Twingate DNS changes). Staff login stays on the{' '}
-          <strong>LAN IP</strong>. On the appliance console:{' '}
-          <code className="text-[11px] bg-slate-100 px-1 rounded">sudo bash /opt/mt-billing/install/mt-billing-net-rescue.sh</code>
-          {' '}— then Update the panel so the network watchdog can auto-restart cloudflared.
+        <p className="text-xs text-slate-500 mb-4 inline-flex items-center gap-1">
+          Tunnel troubleshooting
+          <InfoButton title="Tunnel 502 / Host Error" helpTopic="cloudflare" label="About tunnel 502 errors">
+            <p>Cloudflare 502 Bad gateway / Host Error means this PC/RPi stopped answering the tunnel (often after Twingate DNS changes). Staff login stays on the LAN IP. On the appliance console: sudo bash /opt/mt-billing/install/mt-billing-net-rescue.sh — then Update the panel so the network watchdog can auto-restart cloudflared.</p>
+          </InfoButton>
         </p>
 
         {job && (
@@ -616,7 +623,7 @@ export default function CloudflareAccess() {
                 value={app.cf_tunnel_hostname || ''}
                 onChange={(e) => setApp((s: any) => ({ ...s, cf_tunnel_hostname: e.target.value }))}
               />
-              <span className="text-xs text-slate-400 mt-1 block">Hostname on your Cloudflare zone</span>
+              <span className="text-xs text-slate-400 mt-1 block">Cloudflare zone hostname</span>
             </FormField>
             <FormField label="Local service port">
               <input
@@ -627,20 +634,21 @@ export default function CloudflareAccess() {
                   setApp((s: any) => ({ ...s, cf_tunnel_port: Number(e.target.value) || 80 }))
                 }
               />
-              <span className="text-xs text-slate-400 mt-1 block">Must match Cloudflare → http://127.0.0.1:PORT</span>
+              <span className="text-xs text-slate-400 mt-1 inline-flex items-center gap-1">
+                Local nginx port
+                <InfoButton title="Local service port" helpTopic="cloudflare" label="About local service port">
+                  <p>Must match Cloudflare → http://127.0.0.1:PORT</p>
+                </InfoButton>
+              </span>
             </FormField>
           </div>
 
-          <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2 text-xs text-slate-500 space-y-1">
-            <div>
-              After the tunnel is running, payment links and this website link both use{' '}
-              <span className="font-mono text-slate-700">https://your-hostname</span>.
-            </div>
-            <div>
-              One-time only (if Install fails):{' '}
-              <code className="text-slate-700">sudo bash /opt/mt-billing/install/mt-billing-grant-updater-root.sh</code>
-              {' '}— after that, manage the tunnel from this page without SSH.
-            </div>
+          <div className="text-xs text-slate-500 inline-flex items-center gap-1">
+            After the tunnel is running
+            <InfoButton title="After tunnel start" helpTopic="cloudflare" label="About after the tunnel is running">
+              <p>Payment links and this website link both use https://your-hostname.</p>
+              <p>One-time only (if Install fails): sudo bash /opt/mt-billing/install/mt-billing-grant-updater-root.sh — after that, manage the tunnel from this page without SSH.</p>
+            </InfoButton>
           </div>
 
           <div className="flex flex-wrap justify-end gap-2">

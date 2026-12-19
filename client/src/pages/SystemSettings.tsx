@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
-  StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, FormField, MobileOverflowCluster,
+  StatusBadge, TabBar, Flash, LoadingPage, SettingsSection, Modal, FormField, MobileOverflowCluster, InfoButton,
 } from '../components/ui';
 import { api } from '../api';
 import { usePageTab } from '../lib/usePageTab';
@@ -149,15 +149,18 @@ function PanelSettings({ app, setA, save }: any) {
             value={app.public_base_url || ''}
             onChange={(e) => setA({ public_base_url: e.target.value })}
           />
-          <span className="text-xs text-slate-400 mt-1 block">
-            Globally reachable URL for subscriber payment links (your domain or Cloudflare Tunnel). Also editable under Payment Links.
+          <span className="text-xs text-slate-400 mt-1 inline-flex items-center gap-1">
+            Subscriber payment-link base
+            <InfoButton title="Public pay portal URL" helpTopic="system-settings" label="About public pay portal URL">
+              <p>Globally reachable URL for subscriber payment links (your domain or Cloudflare Tunnel). Also editable under Payment Links.</p>
+            </InfoButton>
           </span>
         </label>
-        <div className="rounded-lg border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-600">
-          Cloudflare Tunnel is on the{' '}
-          <Link to="/cloudflare" className="font-medium text-brand-600 hover:underline">Cloudflare Tunnel</Link>{' '}
-          page. Twingate and ZeroTier are under Remote Access. Script generation is on{' '}
-          <Link to="/ai-scripting" className="font-medium text-brand-600 hover:underline">AI Scripting</Link>.
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600">
+          <Link to="/cloudflare" className="font-medium text-brand-600 hover:underline">Cloudflare Tunnel</Link>
+          <Link to="/twingate" className="font-medium text-brand-600 hover:underline">Twingate</Link>
+          <Link to="/zerotier" className="font-medium text-brand-600 hover:underline">ZeroTier</Link>
+          <Link to="/ai-scripting" className="font-medium text-brand-600 hover:underline">AI Scripting</Link>
         </div>
         <div className="flex justify-end">
           <button type="button" className="btn-primary" onClick={() => save({ theme: app.theme || theme })}>Save Panel Settings</button>
@@ -203,9 +206,12 @@ function ServerRestart({ flash }: { flash: (m: string) => void }) {
   return (
     <SettingsSection icon={Power} title="Server Restart" className="mt-5">
       <div className="max-w-2xl space-y-4">
-        <p className="text-sm text-slate-500">
-          Restart the API service. Active sessions will be disconnected briefly. Use this after configuration changes or updates that require a full service restart.
-        </p>
+        <div className="flex items-center gap-1 text-sm text-slate-600">
+          Restart the API service
+          <InfoButton title="API restart" helpTopic="system-settings" label="About API restart">
+            <p>Active sessions will be disconnected briefly. Use this after configuration changes or updates that require a full service restart.</p>
+          </InfoButton>
+        </div>
         {!confirm ? (
           <button type="button" className="btn-secondary border-rose-200 text-rose-700 hover:bg-rose-50" onClick={() => setConfirm(true)}>
             <Power size={16} /> Restart API server
@@ -273,12 +279,14 @@ function AndroidAppInstall() {
               <Smartphone size={22} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-base font-bold text-slate-900">Install the Android app</div>
-              <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                Native Android shell for this panel. The APK below is auto-built from the latest update,
-                so it always matches the version currently running here. On first launch, enter this
-                panel&apos;s URL, then sign in with your usual credentials.
-              </p>
+              <div className="text-base font-bold text-slate-900 inline-flex items-center gap-1">
+                Install the Android app
+                <InfoButton title="Staff Android app" helpTopic="system-settings" label="About the staff Android app">
+                  <p>Native Android shell for this panel. The APK is auto-built from the latest update, so it matches the version currently running here.</p>
+                  <p>On first launch, enter this panel&apos;s URL, then sign in. Allow Install unknown apps. Debug builds may show an “app not verified” notice.</p>
+                  <p>In-place updates: set published build number to match the GitHub release. If Android says App not installed, uninstall once (old signature) then install from GitHub CI builds.</p>
+                </InfoButton>
+              </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 <a
                   className="btn-primary inline-flex items-center gap-2 text-sm"
@@ -296,18 +304,6 @@ function AndroidAppInstall() {
                   <ExternalLink size={16} /> Release notes
                 </a>
               </div>
-              <ol className="mt-3 text-xs text-slate-500 space-y-1 list-decimal pl-4 leading-relaxed">
-                <li>Open this page on the Android device (or transfer <code className="text-slate-700">app-debug.apk</code> to it).</li>
-                <li>Tap the APK and allow <b>&ldquo;Install unknown apps&rdquo;</b> for your browser/files app when prompted.</li>
-                <li>It is a debug build (unsigned), so Android may show an &ldquo;app not verified&rdquo; notice — that is expected.</li>
-                <li>Launch the app, enter this panel&apos;s URL, then sign in.</li>
-                <li>
-                  <b>In-place updates:</b> set published build number to match the GitHub release (e.g.{' '}
-                  <code className="text-slate-700">android-apps-v8</code> → version code <b>8</b>). The app prompts
-                  and opens the system installer. Use the same APK series; if Android says &ldquo;App not installed&rdquo;,
-                  uninstall once (old signature) then install from GitHub CI builds.
-                </li>
-              </ol>
               <div className="mt-4 pt-4 border-t border-emerald-500/20 space-y-2">
                 <div className="text-sm font-semibold text-slate-800">Staff app in-app update</div>
                 <div className="grid sm:grid-cols-3 gap-2">
@@ -432,14 +428,19 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
   return (
     <SettingsSection icon={RadioTower} title="TR-069 / GenieACS (customer CPE)">
       <div className="space-y-4 max-w-2xl">
-        <p className="text-sm text-slate-500">
-          Run{' '}
-          <a href="https://docs.genieacs.com/en/latest/installation-guide.html" className="text-brand-600 hover:underline" target="_blank" rel="noreferrer">
-            GenieACS
-          </a>{' '}
-          on this host or a management VM. CPEs (Huawei HG8145, etc.) must reach CWMP on TCP <b>7547</b> and use your ACS URL.
-          MikroTik PPPoE/IPoE is unchanged — ACS manages the home router separately.
-        </p>
+        <div className="flex items-center gap-1 text-sm text-slate-600">
+          GenieACS setup
+          <InfoButton title="GenieACS setup" helpTopic="system-settings" label="About GenieACS setup">
+            <p>
+              Run{' '}
+              <a href="https://docs.genieacs.com/en/latest/installation-guide.html" className="text-brand-600 hover:underline" target="_blank" rel="noreferrer">
+                GenieACS
+              </a>{' '}
+              on this host or a management VM. CPEs (Huawei HG8145, etc.) must reach CWMP on TCP 7547 and use your ACS URL.
+            </p>
+            <p>MikroTik PPPoE/IPoE is unchanged — ACS manages the home router separately.</p>
+          </InfoButton>
+        </div>
         <label className="flex items-center gap-2 text-sm text-slate-700">
           <input type="checkbox" checked={!!cfg.enabled} onChange={(e) => setC({ enabled: e.target.checked })} />
           Enable TR-069 integration in MT-Billing
@@ -472,21 +473,32 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
             <input type="checkbox" checked={cfg.provisionOnInstall !== false} onChange={(e) => setC({ provisionOnInstall: e.target.checked })} />
             On new-install job completion: autolink, tag, refresh TR-069 tree
           </label>
-          <FormField label="Autolink interval (minutes)" hint="Background sync when autolink is enabled.">
+          <FormField
+            label="Autolink interval (minutes)"
+            info="Background sync when autolink is enabled."
+            infoTopic="system-settings"
+          >
             <input className="input text-sm w-32" type="number" min={5} max={240} value={cfg.autolinkIntervalMin ?? 15} onChange={(e) => setC({ autolinkIntervalMin: Number(e.target.value) })} />
           </FormField>
-          <FormField label="CWMP ACS URL (optional)" hint="Pushed to CPE on install when set (Huawei ManagementServer.URL).">
+          <FormField
+            label="CWMP ACS URL (optional)"
+            info="Pushed to CPE on install when set (Huawei ManagementServer.URL)."
+            infoTopic="system-settings"
+          >
             <input className="input font-mono text-sm" value={cfg.cwmpUrl || ''} onChange={(e) => setC({ cwmpUrl: e.target.value })} placeholder="http://your-genieacs:7547/" />
           </FormField>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/80 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-slate-800">Automatic telemetry refresh</div>
+            <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
+              Automatic telemetry refresh
+              <InfoButton title="Automatic telemetry refresh" helpTopic="tr069-telemetry" label="About automatic telemetry refresh">
+                <p>On the ONU&apos;s own inform, GenieACS re-reads optical power, device info, WAN/PPPoE, Wi-Fi, and LAN hosts only when the cached copy is older than the interval.</p>
+                <p>A 5-minute inform does not start a connection request or walk the whole tree. A CPE is not asked for another vendor&apos;s optical object.</p>
+              </InfoButton>
+            </div>
             <TelemetryRefreshBadge status={telemetry?.status} />
           </div>
-          <p className="text-sm text-slate-500">
-            On the ONU&apos;s own inform, GenieACS re-reads optical power, device info, WAN/PPPoE, Wi-Fi, and LAN hosts only when the cached copy is older than the interval. A 5-minute inform does not start a connection request or walk the whole tree. A CPE is not asked for another vendor&apos;s optical object.
-          </p>
           <label className="flex items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"
@@ -495,7 +507,12 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
             />
             Refresh telemetry during periodic and boot informs
           </label>
-          <FormField label="Refresh interval (hours)" hint="Default 12. Allowed range is 1 to 168. Saving installs or removes the GenieACS provision and presets.">
+          <FormField
+            label="Refresh interval (hours)"
+            hint="Default 12. Range 1–168."
+            info="Saving installs or removes the GenieACS provision and presets."
+            infoTopic="tr069-telemetry"
+          >
             <input
               className="input text-sm w-32"
               type="number"
@@ -509,8 +526,11 @@ function GenieAcsSettings({ flash }: { flash: (m: string) => void }) {
             <p className="text-sm text-rose-600">{telemetry.error}</p>
           )}
           {telemetry?.tagging === 'started' && (
-            <p className="text-xs text-slate-500">
-              CPE data-model tags update in the background. A new ONU is picked up on the next pass, about every 15 minutes.
+            <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+              CPE data-model tags updating
+              <InfoButton title="CPE data-model tags" helpTopic="tr069-telemetry" label="About CPE data-model tags">
+                <p>CPE data-model tags update in the background. A new ONU is picked up on the next pass, about every 15 minutes.</p>
+              </InfoButton>
             </p>
           )}
         </div>
@@ -1077,10 +1097,12 @@ function DatabaseManagement({ flash }: any) {
         </button>
 
         <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-          <div className="text-sm font-semibold text-slate-800">Automatic backups</div>
-          <p className="text-xs text-slate-500">
-            Schedule periodic full database backups and keep the newest N copies.
-          </p>
+          <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
+            Automatic backups
+            <InfoButton title="Automatic backups" helpTopic="backup-restore" label="About automatic backups">
+              <p>Schedule periodic full database backups and keep the newest N copies.</p>
+            </InfoButton>
+          </div>
           <label className="inline-flex items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"
@@ -1127,10 +1149,12 @@ function DatabaseManagement({ flash }: any) {
         </div>
 
         <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-          <div className="text-sm font-semibold text-slate-800">Selective backup &amp; restore</div>
-          <p className="text-xs text-slate-500">
-            Choose categories (settings, clients, network, reports, operations). Selective backups are JSON files — restore only replaces those tables.
-          </p>
+          <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
+            Selective backup &amp; restore
+            <InfoButton title="Selective backup & restore" helpTopic="backup-restore" label="About selective backup and restore">
+              <p>Choose categories (settings, clients, network, reports, operations). Selective backups are JSON files — restore only replaces those tables.</p>
+            </InfoButton>
+          </div>
           <div className="flex flex-wrap gap-3">
             {categories.map((c) => (
               <label key={c.id} className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
@@ -1198,7 +1222,12 @@ function DatabaseManagement({ flash }: any) {
         </div>
 
         <div className="rounded-lg bg-amber-50/60 border border-amber-100 p-4">
-          <div className="text-sm font-semibold text-slate-700 mb-2">Restore from downloaded backup</div>
+          <div className="text-sm font-semibold text-slate-700 mb-2 inline-flex items-center gap-1">
+            Restore from downloaded backup
+            <InfoButton title="Full database restore" helpTopic="backup-restore" label="About full database restore">
+              <p>Use a panel backup (.db / .sqlite). After upload the API restarts to load it. Confirm you have a current backup first.</p>
+            </InfoButton>
+          </div>
           <div className="flex flex-wrap items-center gap-3 mb-3">
             <button type="button" className="btn-primary" onClick={() => fileRef.current?.click()} disabled={busy}>
               Choose file
@@ -1246,10 +1275,6 @@ function DatabaseManagement({ flash }: any) {
           ) : (
             <p className="text-sm text-slate-500 mb-3">No backup file selected.</p>
           )}
-          <p className="text-xs text-slate-500 mb-3">
-            Use a panel backup (<code className="text-slate-600">.db</code> / <code className="text-slate-600">.sqlite</code>).
-            After upload the API restarts to load it.
-          </p>
           <button
             type="button"
             className="w-full flex items-center justify-center gap-2 bg-amber-400 hover:bg-amber-500 text-white font-medium py-2.5 rounded-lg disabled:opacity-60"
@@ -1384,11 +1409,13 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
               <Monitor size={22} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-base font-bold text-slate-900">Windows installer</div>
-              <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                Install the full panel on Windows 10/11 or Server as a Windows service (API + UI on one port).
-                Then set the PC as an <b>Edge</b> node below to sync with this hub.
-              </p>
+              <div className="text-base font-bold text-slate-900 inline-flex items-center gap-1">
+                Windows installer
+                <InfoButton title="Windows installer" helpTopic="hub-edge-sync" label="About the Windows installer">
+                  <p>Install the full panel on Windows 10/11 or Server as a Windows service (API + UI on one port). Then set the PC as an Edge node below to sync with this hub.</p>
+                  <p>Unzip mt-billing-windows-x64.zip, right-click install.cmd → Run as administrator, open http://127.0.0.1/, sign in admin / admin123, then configure Edge sync.</p>
+                </InfoButton>
+              </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 <a
                   className="btn-primary inline-flex items-center gap-2 text-sm"
@@ -1407,12 +1434,6 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
                   <ExternalLink size={16} /> Release notes
                 </a>
               </div>
-              <ol className="mt-3 text-xs text-slate-500 space-y-1 list-decimal pl-4 leading-relaxed">
-                <li>Unzip <code className="text-slate-700">mt-billing-windows-x64.zip</code>.</li>
-                <li>Right-click <code className="text-slate-700">install.cmd</code> → Run as administrator.</li>
-                <li>Open <code className="text-slate-700">http://127.0.0.1/</code> — sign in <code className="text-slate-700">admin</code> / <code className="text-slate-700">admin123</code>.</li>
-                <li>Configure Edge sync below.</li>
-              </ol>
             </div>
           </div>
         </div>
@@ -1423,11 +1444,13 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
               <Usb size={22} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-base font-bold text-slate-900">PC USB installer (Linux appliance)</div>
-              <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                Flash this image to a USB stick, boot the PC from USB (UEFI), and it installs MT-Billing onto the
-                internal disk. Then set the PC as an <b>Edge</b> node below to sync with this hub.
-              </p>
+              <div className="text-base font-bold text-slate-900 inline-flex items-center gap-1">
+                PC USB installer (Linux appliance)
+                <InfoButton title="PC USB installer" helpTopic="hub-edge-sync" label="About the PC USB installer">
+                  <p>Flash this image to a USB stick, boot the PC from USB (UEFI), and it installs MT-Billing onto the internal disk. Then set the PC as an Edge node below to sync with this hub.</p>
+                  <p>Write mt-billing-pc-usb-amd64.img.xz with Balena Etcher or Rufus (DD Image mode). Boot from USB with Ethernet connected. The installer wipes the largest internal disk, clones the OS, then powers off. Unplug USB, boot from internal disk; firstboot needs internet. Sign in admin / admin123, then configure Edge sync.</p>
+                </InfoButton>
+              </div>
               <MobileOverflowCluster
                 className="mt-3"
                 sheetTitle="USB installer downloads"
@@ -1500,23 +1523,17 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
                   <ExternalLink size={16} /> All flash images
                 </a>
               </MobileOverflowCluster>
-              <ol className="mt-3 text-xs text-slate-500 space-y-1 list-decimal pl-4 leading-relaxed">
-                <li>Write <code className="text-slate-700">mt-billing-pc-usb-amd64.img.xz</code> with Balena Etcher or Rufus (DD Image mode).</li>
-                <li>Boot the PC from that USB stick (UEFI), Ethernet connected.</li>
-                <li>Installer wipes the largest internal disk, clones the OS, then powers off.</li>
-                <li>Unplug USB → boot from internal disk → firstboot installs the panel (needs internet).</li>
-                <li>Sign in (<code className="text-slate-700">admin</code> / <code className="text-slate-700">admin123</code>), then configure Edge sync below.</li>
-              </ol>
             </div>
           </div>
         </div>
 
-        <p className="text-sm text-slate-500 leading-relaxed">
-          Install the full panel on a local PC (Windows installer, USB/flash, or normal install). Set this server as{' '}
-          <b>Hub</b> and each PC as <b>Edge</b> with the same sync token. While a PC is offline it keeps working
-          on its local database; changes are <b>held in a queue</b> and flushed when the hub is reachable again.
-          Coming online also <b>pulls the latest hub data</b>.
-        </p>
+        <div className="flex items-center gap-1 text-sm text-slate-600">
+          Hub / edge sync
+          <InfoButton title="Hub / edge sync" helpTopic="hub-edge-sync" label="About hub and edge sync">
+            <p>Install the full panel on a local PC (Windows installer, USB/flash, or normal install). Set this server as Hub and each PC as Edge with the same sync token.</p>
+            <p>While a PC is offline it keeps working on its local database; changes are held in a queue and flushed when the hub is reachable again. Coming online also pulls the latest hub data.</p>
+          </InfoButton>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <FormField label="Role">
@@ -1550,7 +1567,12 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
         </label>
 
         {form.role === 'edge' && (
-          <FormField label="Hub URL" hint="Base URL of the central server, e.g. https://billing.example.com or http://192.168.1.10">
+          <FormField
+            label="Hub URL"
+            hint="e.g. https://billing.example.com"
+            info="Base URL of the central server, e.g. https://billing.example.com or http://192.168.1.10"
+            infoTopic="hub-edge-sync"
+          >
             <input
               className="input font-mono text-sm"
               value={form.hubUrl}
@@ -1562,7 +1584,9 @@ function LocalPcSync({ flash }: { flash: (m: string) => void }) {
 
         <FormField
           label="Shared sync token"
-          hint="Same token on hub and every edge PC. Keep it secret."
+          hint="Keep it secret."
+          info="Same token on hub and every edge PC."
+          infoTopic="hub-edge-sync"
         >
           <div className="flex flex-wrap gap-2">
             <input
@@ -1722,10 +1746,12 @@ function AccountReset({ flash }: any) {
   return (
     <SettingsSection icon={KeyRound} title="Account Reset">
       <div className="space-y-4 max-w-md">
-        <p className="text-sm text-slate-500">
-          Change the password for the current panel account. You must confirm with your{' '}
-          <b>current password</b> or a vendor <b>password recovery key</b> (from the activator).
-        </p>
+        <div className="flex items-center gap-1 text-sm text-slate-600">
+          Change password
+          <InfoButton title="Account password" helpTopic="system-settings" label="About password reset">
+            <p>Change the password for the current panel account. Confirm with your current password or a vendor password recovery key (from the activator).</p>
+          </InfoButton>
+        </div>
         <label className="block">
           <span className="text-sm font-semibold text-slate-700 mb-1 block">Current Password</span>
           <input className="input" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Leave blank if using recovery key" />
@@ -1849,10 +1875,12 @@ function TwoFactorAuth({ flash }: any) {
           </div>
         ) : setup ? (
           <div className="space-y-4">
-            <p className="text-sm text-slate-500">
-              Scan this QR code with Google Authenticator, Authy, or any TOTP app, then enter the
-              6-digit code it shows to confirm.
-            </p>
+            <div className="flex items-center gap-1 text-sm text-slate-600">
+              Scan QR, then enter the 6-digit code
+              <InfoButton title="2FA setup" helpTopic="system-settings" label="About 2FA setup">
+                <p>Scan this QR code with Google Authenticator, Authy, or any TOTP app, then enter the 6-digit code it shows to confirm.</p>
+              </InfoButton>
+            </div>
             <img src={setup.qrDataUrl} alt="2FA QR code" className="w-48 h-48 rounded-xl border border-slate-200" />
             <FormField label="Can't scan? Enter this key manually">
               <code className="input font-mono text-xs bg-slate-50 block break-all">{setup.secret}</code>
@@ -1908,10 +1936,12 @@ function TwoFactorAuth({ flash }: any) {
           </div>
         ) : (
           <div className="space-y-3">
-            <p className="text-sm text-slate-500">
-              Require a 6-digit code from an authenticator app in addition to your password when
-              signing in to this account.
-            </p>
+            <div className="flex items-center gap-1 text-sm text-slate-600">
+              Authenticator app required at sign-in
+              <InfoButton title="Two-factor authentication" helpTopic="system-settings" label="About two-factor authentication">
+                <p>Require a 6-digit code from an authenticator app in addition to your password when signing in to this account.</p>
+              </InfoButton>
+            </div>
             <button type="button" className="btn-primary" onClick={startSetup} disabled={busy || enabled === null}>
               {busy ? 'Starting…' : 'Enable two-factor authentication'}
             </button>

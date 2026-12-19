@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Mail, MessageSquare, Send, PlayCircle, Bell, Clock, PowerOff } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, StatusBadge, Toggle, TabBar, Flash, DataTable, FormField } from '../components/ui';
+import { Card, StatusBadge, Toggle, TabBar, Flash, DataTable, FormField, InfoButton } from '../components/ui';
 import { ReminderComposer } from '../components/ReminderComposer';
 import { NapSubscriberPicker } from '../components/NapSubscriberPicker';
 import { api } from '../api';
@@ -169,7 +169,11 @@ export default function Notifications() {
       {tab === 'send' && (
         <Card title="Send Notification">
           <div className="space-y-3">
-            <FormField label="Recipients" hint="Tick NAP boxes to select everyone on them, then untick anyone who should be skipped.">
+            <FormField
+              label="Recipients"
+              info="Tick NAP boxes to select everyone on them, then untick anyone who should be skipped."
+              infoTopic="notifications"
+            >
               <div className="flex flex-wrap gap-2 mb-3">
                 {(['all', 'selected'] as const).map((t) => (
                   <button
@@ -222,12 +226,14 @@ export default function Notifications() {
       )}
 
       {tab === 'automation' && (
-        <Card title="Enforcement & dunning policy">
+        <Card
+          title="Enforcement & dunning policy"
+          infoTopic="notifications"
+          info={
+            <p>One policy for expiry reminders, the non-payment grace window, auto-disable, and past-due dunning SMS. Reminders, profile changes, disconnection, and dunning texts run on the same schedule.</p>
+          }
+        >
           <div className="space-y-4">
-            <p className="text-sm text-slate-500">
-              One policy for expiry reminders, the non-payment grace window, auto-disable, and past-due dunning SMS.
-              Reminders, profile changes, disconnection, and dunning texts run on the same schedule.
-            </p>
             <Row icon={<Bell size={16} className="text-brand-500" />} label="Expiry reminders" desc="Notify clients before their plan expires">
               <Toggle label="Expiry reminders" on={!!settings.reminder_enabled} onChange={() => saveSettings({ reminder_enabled: settings.reminder_enabled ? 0 : 1 })} />
             </Row>
@@ -252,12 +258,18 @@ export default function Notifications() {
             <Row
               icon={<PowerOff size={16} className="text-rose-500" />}
               label="Auto-disable on non-payment"
-              desc="Disable when overdue past the grace period (from due date). SMS/email are sent for expiry reminders (above) and when the account is disabled — not when it first moves to the non-payment profile during grace or Recheck expiry."
+              desc="Disable when overdue past the grace period (from due date)."
+              info="SMS/email are sent for expiry reminders (above) and when the account is disabled — not when it first moves to the non-payment profile during grace or Recheck expiry."
             >
               <Toggle label="Auto-disable on non-payment" on={!!settings.autodisable_enabled} onChange={() => saveSettings({ autodisable_enabled: settings.autodisable_enabled ? 0 : 1 })} />
             </Row>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
-              <span className="text-slate-500">Grace hours after due date (within grace → non-payment profile, then disable)</span>
+              <span className="text-slate-500 inline-flex items-center gap-1">
+                Grace hours after due date
+                <InfoButton title="Grace hours" helpTopic="notifications" label="About grace hours">
+                  <p>Within grace the account moves to the non-payment profile, then disable.</p>
+                </InfoButton>
+              </span>
               <input
                 type="number"
                 min={1}
@@ -267,7 +279,7 @@ export default function Notifications() {
               />
             </div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
-              <span className="text-slate-500">Non-payment profile used when the subscriber has no expiration profile of their own</span>
+              <span className="text-slate-500">Non-payment profile</span>
               <input
                 className="input w-full sm:w-48"
                 value={settings.non_payment_profile || 'non-payments'}
@@ -281,12 +293,13 @@ export default function Notifications() {
             <Row
               icon={<MessageSquare size={16} className="text-amber-600" />}
               label="Automatic dunning SMS"
-              desc="Text subscribers on the warn days below, using the template. The same pass that enforces grace and disable sends these — there is no second dunning clock. Send a batch immediately from Operations Desk → Aging."
+              desc="Text subscribers on the warn days below, using the template."
+              info="The same pass that enforces grace and disable sends these — there is no second dunning clock. Send a batch immediately from Operations Desk → Aging."
             >
               <Toggle label="Automatic dunning SMS" on={!!settings.dunning_enabled} onChange={() => saveSettings({ dunning_enabled: settings.dunning_enabled ? 0 : 1 })} />
             </Row>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
-              <span className="text-slate-500">Warn on these days past due (comma-separated, 0 = due today)</span>
+              <span className="text-slate-500">Warn days past due (0 = due today)</span>
               <input
                 className="input w-full sm:w-40"
                 value={settings.dunning_warn_days ?? '0,3'}
@@ -295,7 +308,12 @@ export default function Notifications() {
               />
             </div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm pl-0 sm:pl-7">
-              <span className="text-slate-500">Disconnect day named in the SMS ({'{disconnect}'}). Grace hours above is when the account is actually disabled.</span>
+              <span className="text-slate-500 inline-flex items-center gap-1">
+                Disconnect day in SMS ({'{disconnect}'})
+                <InfoButton title="Dunning disconnect day" helpTopic="notifications" label="About dunning disconnect day">
+                  <p>Disconnect day named in the SMS. Grace hours above is when the account is actually disabled.</p>
+                </InfoButton>
+              </span>
               <input
                 type="number"
                 min={0}
@@ -318,7 +336,12 @@ export default function Notifications() {
             </div>
 
             <div className="border-t border-slate-100 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-slate-400 flex items-center gap-1.5"><Clock size={14} /> One scheduler runs reminders, grace/disable, and dunning SMS together (about every 5 minutes).</div>
+              <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                <Clock size={14} /> Shared scheduler
+                <InfoButton title="Enforcement scheduler" helpTopic="notifications" label="About the enforcement scheduler">
+                  <p>One scheduler runs reminders, grace/disable, and dunning SMS together (about every 5 minutes).</p>
+                </InfoButton>
+              </div>
               <button type="button" className="inline-flex items-center gap-2 text-sm border border-slate-200 rounded-lg px-3 py-1.5 hover:bg-slate-50 text-slate-600" onClick={runNow} disabled={busy}>
                 <PlayCircle size={15} /> Run checks now
               </button>
@@ -328,9 +351,15 @@ export default function Notifications() {
       )}
 
       {tab === 'smtp' && (
-        <Card title="Email (SMTP) Setup">
+        <Card
+          title="Email (SMTP) Setup"
+          infoTitle="SMTP setup"
+          infoTopic="notifications"
+          info={
+            <p>Configure an SMTP server to actually deliver email notifications and receipts. Leave empty to keep messages in simulated mode.</p>
+          }
+        >
           <div className="max-w-xl space-y-3">
-            <p className="text-sm text-slate-500">Configure an SMTP server to actually deliver email notifications and receipts. Leave empty to keep messages in simulated mode.</p>
             <label className="flex items-center gap-2 text-sm">
               <Toggle label="Email notifications enabled" on={!!settings.email_enabled} onChange={() => saveSettings({ email_enabled: settings.email_enabled ? 0 : 1 })} /> Email notifications enabled
             </label>
@@ -382,8 +411,11 @@ export default function Notifications() {
 
             {smsProvider === 'smsgate' ? (
               <>
-                <p className="text-sm text-slate-500">
-                  Use a free <a className="text-brand-600 underline" href="https://sms-gate.app/" target="_blank" rel="noreferrer">SMSGate</a> Android phone as your SMS gateway. Install the app, enable <strong>Cloud</strong> or <strong>Local Server</strong>, then copy the username and password from the app home screen. SMS is sent via your phone SIM (load cost only, no API fees).
+                <p className="text-sm text-slate-500 inline-flex items-center gap-1">
+                  SMSGate
+                  <InfoButton title="SMSGate setup" helpTopic="notifications" label="About SMSGate setup">
+                    <p>Use a free <a className="text-brand-600 underline" href="https://sms-gate.app/" target="_blank" rel="noreferrer">SMSGate</a> Android phone as your SMS gateway. Install the app, enable Cloud or Local Server, then copy the username and password from the app home screen. SMS is sent via your phone SIM (load cost only, no API fees).</p>
+                  </InfoButton>
                 </p>
                 <FormField label="API Endpoint">
                   <input
@@ -392,8 +424,11 @@ export default function Notifications() {
                     value={settings.sms_api_url || SMS_PROVIDER_DEFAULTS.smsgate.sms_api_url}
                     onChange={(e) => setS({ sms_api_url: e.target.value })}
                   />
-                  <p className="text-xs text-slate-400 mt-1">
-                    Cloud: leave default. Local mode: use your phone IP, e.g. <code>http://192.168.1.50:8080</code> (MT-Billing server must be on the same LAN).
+                  <p className="text-xs text-slate-400 mt-1 inline-flex items-center gap-1">
+                    Cloud: leave default
+                    <InfoButton title="SMSGate endpoint" helpTopic="notifications" label="About SMSGate API endpoint">
+                      <p>Cloud: leave default. Local mode: use your phone IP, e.g. http://192.168.1.50:8080 (MT-Billing server must be on the same LAN).</p>
+                    </InfoButton>
                   </p>
                 </FormField>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -415,15 +450,18 @@ export default function Notifications() {
               </>
             ) : smsProvider === 'semaphore' ? (
               <>
-                <p className="text-sm text-slate-500">
-                  Connect your <a className="text-brand-600 underline" href="https://semaphore.co/" target="_blank" rel="noreferrer">Semaphore</a> account. Get your API key from the Semaphore dashboard. Messages are sent via <code>apikey</code>, <code>number</code>, <code>message</code>, and <code>sendername</code>.
+                <p className="text-sm text-slate-500 inline-flex items-center gap-1">
+                  Semaphore
+                  <InfoButton title="Semaphore setup" helpTopic="notifications" label="About Semaphore setup">
+                    <p>Connect your <a className="text-brand-600 underline" href="https://semaphore.co/" target="_blank" rel="noreferrer">Semaphore</a> account. Get your API key from the Semaphore dashboard. Messages are sent via apikey, number, message, and sendername.</p>
+                  </InfoButton>
                 </p>
                 <FormField label={settings.sms_api_pass_set ? 'API Key (saved)' : 'API Key'}>
                   <input className="input" type="password" placeholder={settings.sms_api_pass_set ? '••••••• (leave blank to keep)' : 'Your Semaphore API key'} value={smsPass} onChange={(e) => setSmsPass(e.target.value)} />
                 </FormField>
                 <FormField label="Sender Name (sendername)">
                   <input className="input" maxLength={11} placeholder="Approved sender name" value={settings.sms_sender || ''} onChange={(e) => setS({ sms_sender: e.target.value })} />
-                  <p className="text-xs text-slate-400 mt-1">Must be an approved sender name on your Semaphore account.</p>
+                  <p className="text-xs text-slate-400 mt-1">Approved sender name</p>
                 </FormField>
                 <FormField label="API Endpoint (optional)">
                   <input className="input" value={settings.sms_api_url || SMS_PROVIDER_DEFAULTS.semaphore.sms_api_url} onChange={(e) => setS({ sms_api_url: e.target.value })} />
@@ -431,8 +469,11 @@ export default function Notifications() {
               </>
             ) : (
               <>
-                <p className="text-sm text-slate-500">
-                  Connect your <a className="text-brand-600 underline" href="https://www.bulksms.com.ph/sms_api.php" target="_blank" rel="noreferrer">bulksms.com.ph</a> (iSMS) account to send real SMS. Requests use the <code>un</code>, <code>pwd</code>, <code>dstno</code>, <code>msg</code>, <code>type</code>, <code>agreedterm</code> and <code>sendid</code> parameters.
+                <p className="text-sm text-slate-500 inline-flex items-center gap-1">
+                  iSMS
+                  <InfoButton title="iSMS setup" helpTopic="notifications" label="About iSMS setup">
+                    <p>Connect your <a className="text-brand-600 underline" href="https://www.bulksms.com.ph/sms_api.php" target="_blank" rel="noreferrer">bulksms.com.ph</a> (iSMS) account to send real SMS. Requests use the un, pwd, dstno, msg, type, agreedterm and sendid parameters.</p>
+                  </InfoButton>
                 </p>
                 <FormField label="API Endpoint">
                   <input className="input" value={settings.sms_api_url || ''} onChange={(e) => setS({ sms_api_url: e.target.value })} />
@@ -540,13 +581,32 @@ export default function Notifications() {
   );
 }
 
-function Row({ icon, label, desc, children }: { icon: React.ReactNode; label: string; desc: string; children: React.ReactNode }) {
+function Row({
+  icon,
+  label,
+  desc,
+  info,
+  children,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  desc: string;
+  info?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div className="flex items-start sm:items-center gap-2 min-w-0">
         <span className="shrink-0 mt-0.5 sm:mt-0">{icon}</span>
         <div className="min-w-0">
-          <div className="text-sm font-medium text-slate-700">{label}</div>
+          <div className="text-sm font-medium text-slate-700 inline-flex items-center gap-1">
+            {label}
+            {info ? (
+              <InfoButton title={label} helpTopic="notifications" label={`About ${label}`}>
+                <p>{info}</p>
+              </InfoButton>
+            ) : null}
+          </div>
           <div className="text-xs text-slate-400 leading-snug">{desc}</div>
         </div>
       </div>

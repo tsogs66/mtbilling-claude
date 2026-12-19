@@ -58,6 +58,9 @@ export function Card({
   interactive = false,
   icon: Icon,
   noPadding = false,
+  info,
+  infoTitle,
+  infoTopic,
 }: {
   title?: string;
   right?: ReactNode;
@@ -66,6 +69,11 @@ export function Card({
   interactive?: boolean;
   icon?: LucideIcon;
   noPadding?: boolean;
+  /** Longer explanation shown behind an (i) button next to the title. */
+  info?: ReactNode;
+  infoTitle?: string;
+  /** Help topic id for the (i) "Full guide →" link (`/help#<infoTopic>`). */
+  infoTopic?: string;
 }) {
   return (
     <div className={`${interactive ? 'card-interactive' : 'card'} ${className}`}>
@@ -79,6 +87,11 @@ export function Card({
                 </span>
               )}
               {title}
+              {info ? (
+                <InfoButton title={infoTitle || title} helpTopic={infoTopic} label={`About ${title}`}>
+                  {info}
+                </InfoButton>
+              ) : null}
             </h3>
           )}
           {right}
@@ -235,12 +248,20 @@ export function PageHeader({
   description,
   icon: Icon,
   actions,
+  info,
+  infoTitle,
+  infoTopic,
 }: {
   title: string;
   description?: string;
   icon?: LucideIcon;
   /** Optional header actions. Desktop stays inline; keep mobile clusters compact (primary + ⋯). */
   actions?: ReactNode;
+  /** Longer explanation shown behind an (i) button next to the title. */
+  info?: ReactNode;
+  infoTitle?: string;
+  /** Help topic id for the (i) "Full guide →" link (`/help#<infoTopic>`). */
+  infoTopic?: string;
 }) {
   return (
     <div className={`mb-3 md:mb-6 animate-fade-in-up ${actions ? 'flex items-start md:items-center justify-between gap-2 md:gap-3' : ''}`}>
@@ -255,6 +276,11 @@ export function PageHeader({
           <h2 className="font-display text-lg md:text-xl font-bold text-slate-900 tracking-tight leading-tight">
             {title}
           </h2>
+          {info ? (
+            <InfoButton title={infoTitle || title} helpTopic={infoTopic} label={`About ${title}`}>
+              {info}
+            </InfoButton>
+          ) : null}
         </div>
         {description && (
           <p className="hidden md:block text-sm text-slate-500 max-w-3xl ml-[52px]">{description}</p>
