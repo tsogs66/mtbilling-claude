@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Copy, Link2, Plus, Trash2, RefreshCw, Globe2, Save, Network, Check, X, ImageIcon, Send, Mail, MessageSquare, Wallet, CreditCard, BarChart3, Settings, ClipboardCheck } from 'lucide-react';
 import CashierClosePanel from '../components/CashierClosePanel';
 import Layout from '../components/Layout';
-import { ActionBar, Card, StatusBadge, IconAction, TabPills, TabBar, FormField, MobileOverflowCluster } from '../components/ui';
+import { ActionBar, Card, StatusBadge, IconAction, TabPills, TabBar, FormField, MobileOverflowCluster, InfoButton } from '../components/ui';
 import { usePageTab } from '../lib/usePageTab';
 import { api, peso } from '../api';
 import { copyTextOrPrompt } from '../lib/clipboard';
@@ -515,14 +515,15 @@ export default function PayPortal() {
             <Link2 size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="font-semibold text-slate-800">Pay portal public base</div>
-            <p className="text-sm text-slate-500 mt-0.5">
-              Subscriber payment links (Cloudflare Tunnel / public base). Staff admin login stays on the LAN IP — see{' '}
-              <Link to="/cloudflare" className="text-brand-600 hover:underline font-medium">
+            <div className="font-semibold text-slate-800 inline-flex items-center gap-1">
+              Pay portal public base
+              <InfoButton title="Pay portal public base" helpTopic="payment-links" label="About pay portal public base">
+                <p>Subscriber payment links use the Cloudflare Tunnel / public base. Staff admin login stays on the LAN IP.</p>
+              </InfoButton>
+              <Link to="/cloudflare" className="text-brand-600 hover:underline font-medium text-sm">
                 Cloudflare Tunnel
               </Link>
-              .
-            </p>
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
@@ -550,11 +551,12 @@ export default function PayPortal() {
             <Globe2 size={20} />
           </div>
           <div className="min-w-0">
-            <div className="font-semibold text-slate-800">Pay portal URL</div>
-            <p className="text-sm text-slate-500 mt-0.5">
-              For collectors on your LAN/VPN, use this panel’s <span className="font-medium text-slate-700">LAN IP</span>.
-              For internet subscribers, use Cloudflare Tunnel or DynDNS.
-            </p>
+            <div className="font-semibold text-slate-800 inline-flex items-center gap-1">
+              Pay portal URL
+              <InfoButton title="Pay portal URL" helpTopic="payment-links" label="About pay portal URL">
+                <p>For collectors on your LAN/VPN, use this panel’s LAN IP. For internet subscribers, use Cloudflare Tunnel or DynDNS.</p>
+              </InfoButton>
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2 items-end">
@@ -597,11 +599,12 @@ export default function PayPortal() {
             <CreditCard size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="font-semibold text-slate-800">PayMongo (online checkout)</div>
-            <p className="text-sm text-slate-500 mt-0.5">
-              Hosted GCash / Maya / QR Ph checkout. Payment confirms via webhook and activates the subscriber
-              automatically. Leave secret fields blank to keep the saved value.
-            </p>
+            <div className="font-semibold text-slate-800 inline-flex items-center gap-1">
+              PayMongo (online checkout)
+              <InfoButton title="PayMongo checkout" helpTopic="paymongo" label="About PayMongo checkout">
+                <p>Hosted GCash / Maya / QR Ph checkout. Payment confirms via webhook and activates the subscriber automatically. Leave secret fields blank to keep the saved value.</p>
+              </InfoButton>
+            </div>
           </div>
           <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 shrink-0">
             <input
@@ -685,11 +688,12 @@ export default function PayPortal() {
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 mb-3">
           <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
             <div>
-              <div className="text-sm font-semibold text-slate-800">Pay page channels</div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Control what subscribers see on <span className="font-mono">/pay/…</span>. With PayMongo on, turn off
-                manual GCash/Maya QR proof and keep Cash for merchant walk-ins.
-              </p>
+              <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
+                Pay page channels
+                <InfoButton title="Pay page channels" helpTopic="paymongo" label="About pay page channels">
+                  <p>Control what subscribers see on /pay/…. With PayMongo on, turn off manual GCash/Maya QR proof and keep Cash for merchant walk-ins.</p>
+                </InfoButton>
+              </div>
             </div>
             {paymongoEnabled && (
               <button
@@ -811,9 +815,11 @@ export default function PayPortal() {
             {paymongoTest.message}
           </p>
         )}
-        <p className="text-[11px] text-slate-500 mt-1.5">
-          Test connection creates a ₱10 checkout against your saved key and ticked methods, the same call the
-          subscriber&apos;s <b>Pay online</b> button makes. Nothing is charged.
+        <p className="text-[11px] text-slate-500 mt-1.5 inline-flex items-center gap-1">
+          Test connection
+          <InfoButton title="PayMongo test connection" helpTopic="paymongo" label="About PayMongo test connection">
+            <p>Test connection creates a ₱10 checkout against your saved key and ticked methods, the same call the subscriber&apos;s Pay online button makes. Nothing is charged.</p>
+          </InfoButton>
         </p>
       </Card>
       </>
@@ -821,27 +827,21 @@ export default function PayPortal() {
 
       {view === 'links' && (
       <Card>
-        <div className="text-sm text-slate-500 mb-4">
-          {paymongoEnabled && !manualGcash && !manualMaya ? (
-            <>
-              Subscribers pay <b>online via PayMongo</b> (auto-activates) or <b>Cash</b> at a merchant (awaits approval).
-              Items <b>For approval</b> are mostly cash proofs — Approve restores internet when needed.
-            </>
-          ) : (
-            <>
-              Subscribers can submit GCash, Maya, or Cash proof on the pay page
-              {paymongoEnabled ? ' (or pay instantly with PayMongo)' : ''}. Items <b>For approval</b> sort to the top of
-              the Links tab — Approve restores internet.
-            </>
-          )}{' '}
-          Paid subscribers are listed under the <b>Paid</b> tab.
-          Manage QR photos and cash merchants under{' '}
+        <div className="flex flex-wrap items-center gap-2 mb-4 text-sm text-slate-600">
+          <span className="inline-flex items-center gap-1">
+            Payment links
+            <InfoButton title="Payment links" helpTopic="payment-links" label="About payment links">
+              {paymongoEnabled && !manualGcash && !manualMaya ? (
+                <p>Subscribers pay online via PayMongo (auto-activates) or Cash at a merchant (awaits approval). Items For approval are mostly cash proofs — Approve restores internet when needed.</p>
+              ) : (
+                <p>Subscribers can submit GCash, Maya, or Cash proof on the pay page{paymongoEnabled ? ' (or pay instantly with PayMongo)' : ''}. Items For approval sort to the top of the Links tab — Approve restores internet.</p>
+              )}
+              <p>Paid subscribers are listed under the Paid tab. New links are valid for {LINK_TTL_DAYS} days. Entries tagged Portal were opened by the subscriber.</p>
+            </InfoButton>
+          </span>
           <a href="/subscriber-portal?tab=payments" className="text-brand-600 font-semibold hover:underline">
-            Subscriber Portal → Payments
+            QR photos &amp; merchants
           </a>
-          .
-          New links are valid for <b>{LINK_TTL_DAYS} days</b>.
-          Entries tagged <b>Portal</b> were opened by the subscriber (no admin link required).
         </div>
         <div className="flex flex-wrap gap-2 items-end mb-6">
           <label className="text-sm flex-1 min-w-[200px]">
@@ -870,11 +870,12 @@ export default function PayPortal() {
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 mb-6">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
             <div>
-              <div className="font-semibold text-slate-800 text-sm">Resend payment links</div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Only <b>expired</b> accounts or those due within <b>{RESEND_WITHIN_DAYS} days</b>. Fresh links last{' '}
-                {LINK_TTL_DAYS} days. Send by email and/or SMS, or copy.
-              </p>
+              <div className="font-semibold text-slate-800 text-sm inline-flex items-center gap-1">
+                Resend payment links
+                <InfoButton title="Resend payment links" helpTopic="payment-links" label="About resending payment links">
+                  <p>Only expired accounts or those due within {RESEND_WITHIN_DAYS} days. Fresh links last {LINK_TTL_DAYS} days. Send by email and/or SMS, or copy.</p>
+                </InfoButton>
+              </div>
               <p className="text-xs text-brand-700 mt-1">{resendLabel}</p>
             </div>
             <MobileOverflowCluster
@@ -1218,10 +1219,10 @@ export default function PayPortal() {
           <div>
             <div className="font-semibold text-slate-800 inline-flex items-center gap-2">
               <Wallet size={18} className="text-amber-600" /> Merchant deposits
+              <InfoButton title="Merchant remittance" helpTopic="payment-links" label="About merchant remittance">
+                <p>Merchant partners activate subscribers immediately. Cash collections are remitted (deposit proof or PayMongo). Online / PayMongo subscriber payments settle to the ISP and are not queued.</p>
+              </InfoButton>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Merchant partners activate subscribers immediately. <b>Cash</b> collections are remitted (deposit proof or PayMongo). Online / PayMongo subscriber payments settle to the ISP and are not queued.
-            </p>
           </div>
           <button type="button" className="btn-secondary text-sm" onClick={load}>
             <RefreshCw size={14} /> Refresh
@@ -1346,9 +1347,6 @@ export default function PayPortal() {
             <div className="font-semibold text-slate-800 inline-flex items-center gap-2">
               <BarChart3 size={18} className="text-sky-600" /> Settlement report
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Collectibles and deposit totals by merchant/cashier.
-            </p>
           </div>
           <button
             type="button"

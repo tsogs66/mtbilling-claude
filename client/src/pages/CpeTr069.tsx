@@ -4,7 +4,7 @@ import {
   Router, RefreshCw, Power, ExternalLink, Loader2, Settings2, ChevronRight, Save, Wifi,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, MobileOverflowCluster, SearchInput } from '../components/ui';
+import { Card, Flash, FormField, InfoButton, MobileOverflowCluster, SearchInput } from '../components/ui';
 import { api } from '../api';
 
 type AcsConfig = {
@@ -618,15 +618,18 @@ export default function CpeTr069() {
     <Layout title="CPE / TR-069 (GenieACS)">
       <Flash message={banner} onDismiss={() => setBanner('')} />
 
-      <div className="mb-3 md:mb-4 flex items-start md:items-center justify-end md:justify-between gap-2 md:gap-3">
-        <div className="hidden md:block min-w-0">
-          <p className="text-sm text-slate-600 max-w-2xl">
-            Manage customer Huawei and other TR-069 CPEs through{' '}
-            <a href="https://genieacs.com/" className="text-brand-600 hover:underline" target="_blank" rel="noreferrer">
-              GenieACS
-            </a>
-            . MikroTik PPPoE/IPoE stays the access server; ACS handles CPE configuration over CWMP.
-          </p>
+      <div className="mb-3 md:mb-4 flex items-start md:items-center justify-between gap-2 md:gap-3">
+        <div className="min-w-0 inline-flex items-center gap-1 text-sm text-slate-600">
+          CPE / TR-069
+          <InfoButton title="CPE / TR-069" helpTopic="tr069" label="About CPE / TR-069">
+            <p>
+              Manage customer Huawei and other TR-069 CPEs through{' '}
+              <a href="https://genieacs.com/" className="text-brand-600 hover:underline" target="_blank" rel="noreferrer">
+                GenieACS
+              </a>
+              . MikroTik PPPoE/IPoE stays the access server; ACS handles CPE configuration over CWMP.
+            </p>
+          </InfoButton>
         </div>
         <MobileOverflowCluster
           className="shrink-0"
@@ -905,8 +908,11 @@ export default function CpeTr069() {
               </div>
 
               {!detail && detailError && (
-                <p className="text-xs text-slate-500">
-                  TR-069 parameter view is unavailable until GenieACS returns this device. Linking still saves the device ID on the subscriber for autolink and provisioning.
+                <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+                  Parameter view unavailable
+                  <InfoButton title="TR-069 parameter view" helpTopic="tr069" label="About unavailable TR-069 parameters">
+                    <p>TR-069 parameter view is unavailable until GenieACS returns this device. Linking still saves the device ID on the subscriber for autolink and provisioning.</p>
+                  </InfoButton>
                 </p>
               )}
 
@@ -1031,7 +1037,9 @@ export default function CpeTr069() {
                                 </FormField>
                                 <FormField
                                   label="Password"
-                                  hint="Write-only over TR-069 (hidden by router for security—enter a new password to update)"
+                                  hint="Enter a new password to update"
+                                  info="Write-only over TR-069 (hidden by router for security — enter a new password to update)."
+                                  infoTopic="tr069"
                                 >
                                   <input
                                     className="input text-sm font-mono"

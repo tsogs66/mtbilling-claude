@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, SearchInput, TabPills } from '../components/ui';
+import { Card, Flash, FormField, InfoButton, SearchInput, TabPills } from '../components/ui';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import { api, peso } from '../api';
 import { openReceiptForPrint } from '../lib/receiptPrint';
@@ -49,12 +49,13 @@ export default function OperationsDesk() {
 
   return (
     <Layout title="Operations desk">
-      <p className="text-sm text-slate-600 mb-3 max-w-3xl">
-        One place for the subscriber record, partial payments and official receipts, aging SMS,
-        NAP dispatch, and CGNAT lookup. Drawer close sits with deposits on Payment Links.
-        Daily collections are on the Sales Report and Finance. Public area-outage notices are
-        published from Outage Monitor.
-      </p>
+      <div className="mb-3 flex items-center gap-1 text-sm text-slate-600">
+        Operations desk
+        <InfoButton title="Operations desk" helpTopic="operations-desk" label="About Operations desk">
+          <p>One place for the subscriber record, partial payments and official receipts, aging SMS, NAP dispatch, and CGNAT lookup.</p>
+          <p>Drawer close sits with deposits on Payment Links. Daily collections are on the Sales Report and Finance. Public area-outage notices are published from Outage Monitor.</p>
+        </InfoButton>
+      </div>
       <div className="mb-4">
         <TabPills
           tabs={tabs.map(([id, label]) => ({ key: id, label }))}
@@ -270,8 +271,11 @@ function SubscriberTab({ initialId }: { initialId: number }) {
                   </select>
                   <input className="input" placeholder="Extend months (0 = partial only)" value={pay.extendMonths} onChange={(e) => setPay({ ...pay, extendMonths: e.target.value })} />
                   <input className="input" placeholder="Note (optional)" value={pay.note} onChange={(e) => setPay({ ...pay, note: e.target.value })} />
-                  <p className="text-[11px] text-slate-500">
-                    Extending settles open invoices, restores the MikroTik profile and re-arms expiry for the new due date.
+                  <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                    Extend months
+                    <InfoButton title="Partial payment extend" helpTopic="operations-desk" label="About extending on payment">
+                      <p>Extending settles open invoices, restores the MikroTik profile and re-arms expiry for the new due date.</p>
+                    </InfoButton>
                   </p>
                   <button type="button" className="btn-primary text-sm" disabled={busy} onClick={() => void takePayment()}>
                     {busy ? 'Working…' : 'Issue official receipt'}
@@ -435,11 +439,12 @@ function AgingTab() {
 function CollectionsPointer() {
   return (
     <Card className="p-4 space-y-3">
-      <h2 className="font-semibold">Collections live in Finance</h2>
-      <p className="text-sm text-slate-600">
-        This desk no longer duplicates the collections views. Daily totals are on the Sales Report,
-        recurring revenue is in Finance, and the cashier drawer closes on Payment Links next to deposits and settlement.
-      </p>
+      <h2 className="font-semibold inline-flex items-center gap-1">
+        Collections live in Finance
+        <InfoButton title="Collections moved" helpTopic="operations-desk" label="About collections">
+          <p>Daily totals are on the Sales Report, recurring revenue is in Finance, and the cashier drawer closes on Payment Links next to deposits and settlement.</p>
+        </InfoButton>
+      </h2>
       <div className="flex flex-wrap gap-2">
         <Link className="btn-secondary text-sm" to="/sales">Sales Report</Link>
         <Link className="btn-secondary text-sm" to="/finance">Finance & MRR</Link>
@@ -575,7 +580,12 @@ function CgnatTab() {
   return (
     <Card className="p-4 space-y-3">
       <Flash message={err} type="error" onDismiss={() => setErr('')} />
-      <p className="text-xs text-slate-500">Paste firewall or CGNAT lines: <code>2026-10-23T01:00:00Z 10.0.0.5:1234 203.0.113.8:54321 tcp</code></p>
+      <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+        Paste a CGNAT line
+        <InfoButton title="CGNAT line format" helpTopic="operations-desk" label="About CGNAT line format">
+          <p>Paste firewall or CGNAT lines: <code>2026-10-23T01:00:00Z 10.0.0.5:1234 203.0.113.8:54321 tcp</code></p>
+        </InfoButton>
+      </p>
       <textarea className="input min-h-[60px]" placeholder="One log line" value={line} onChange={(e) => setLine(e.target.value)} />
       <button type="button" className="btn-secondary text-xs" disabled={!line.trim()} onClick={() => void storeLine()}>Store line</button>
       {msg && <p className="text-xs text-emerald-700">{msg}</p>}
@@ -608,11 +618,12 @@ function CgnatTab() {
 function StatusAdminTab() {
   return (
     <Card className="p-4 space-y-2 max-w-xl">
-      <h2 className="font-semibold text-slate-800">Area outages are published from Outage Monitor</h2>
-      <p className="text-sm text-slate-600">
-        Title, detail, NAP, PON, and ETA — plus clearing an active notice — live next to NAP broadcasts
-        and subscriber portal outage reports.
-      </p>
+      <h2 className="font-semibold text-slate-800 inline-flex items-center gap-1">
+        Area outages
+        <InfoButton title="Area outages" helpTopic="operations-desk" label="About area outages">
+          <p>Title, detail, NAP, PON, and ETA — plus clearing an active notice — live on Outage Monitor next to NAP broadcasts and subscriber portal outage reports.</p>
+        </InfoButton>
+      </h2>
       <p className="text-sm">
         <Link className="text-brand-600 underline font-medium" to="/outage-monitor?tab=response#area-status-publish">
           Open Outage Monitor
@@ -661,15 +672,22 @@ function PolicyTab() {
   return (
     <Card className="p-4 space-y-2 max-w-xl">
       <Flash message={err} type="error" onDismiss={() => setErr('')} />
-      <p className="text-sm text-slate-600">
-        Reminders, grace, the non-payment profile, auto-disable, and dunning SMS are one policy under{' '}
+      <p className="text-sm text-slate-600 inline-flex items-center gap-1">
         <Link to="/notifications?tab=automation" className="text-brand-600 underline">
-          Notifications → Reminders &amp; Auto-disable
+          Reminders &amp; Auto-disable
         </Link>
-        . Aging → Send dunning SMS now uses that same policy.
+        <InfoButton title="Enforcement policy" helpTopic="notifications" label="About enforcement policy">
+          <p>Reminders, grace, the non-payment profile, auto-disable, and dunning SMS are one policy under Notifications → Reminders &amp; Auto-disable. Aging → Send dunning SMS now uses that same policy.</p>
+        </InfoButton>
       </p>
       <FormField label="Branch name"><input className="input" value={form.branch_name || ''} onChange={(e) => setForm({ ...form, branch_name: e.target.value })} /></FormField>
-      <FormField label="Official receipt prefix" hint="The OR series is per site — it is deliberately not shared by hub/edge sync."><input className="input" value={form.bir_or_prefix || ''} onChange={(e) => setForm({ ...form, bir_or_prefix: e.target.value })} /></FormField>
+      <FormField
+        label="Official receipt prefix"
+        info="The OR series is per site — it is deliberately not shared by hub/edge sync."
+        infoTopic="operations-desk"
+      >
+        <input className="input" value={form.bir_or_prefix || ''} onChange={(e) => setForm({ ...form, bir_or_prefix: e.target.value })} />
+      </FormField>
       <FormField label="Next OR number">{form.bir_or_next}</FormField>
       <FormField label="RADIUS NAS IP"><input className="input" value={form.radius_nas_ip || ''} onChange={(e) => setForm({ ...form, radius_nas_ip: e.target.value })} /></FormField>
       <button type="button" className="btn-primary text-sm" disabled={busy} onClick={() => void save()}>

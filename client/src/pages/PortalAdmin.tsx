@@ -5,7 +5,7 @@ import {
   Binary, Satellite, Wallet, CalendarClock,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { ActionBar, Card, FormField, Modal, ModalFooter, PageHeader, StatusBadge, TabBar } from '../components/ui';
+import { ActionBar, Card, FormField, InfoButton, Modal, ModalFooter, PageHeader, StatusBadge, TabBar } from '../components/ui';
 import { api, peso } from '../api';
 import { subscribePortalLive } from '../lib/portalLive';
 import { PortalPaymentsPanel } from '../components/portal/PortalPaymentsPanel';
@@ -279,11 +279,12 @@ function PortalRequestsPanel() {
             <li className="py-6 text-center text-slate-400 text-sm">No pending extensions.</li>
           )}
         </ul>
-        <p className="text-xs text-slate-400 pt-2 border-t border-slate-100">
-          New requests are approved automatically: 3 days each, up to 3 times until the subscriber
-          pays. After the third, an unpaid account goes non-payment and is disabled. Only requests
-          left over from before that rule appear here. Accept grants the days you enter (at most 3,
-          and never more than they asked). The 3-use limit still applies.
+        <p className="text-xs text-slate-400 pt-2 border-t border-slate-100 inline-flex items-center gap-1">
+          Leftover extension requests
+          <InfoButton title="Service extensions" helpTopic="portal-extensions" label="About service extensions">
+            <p>New requests are approved automatically: 3 days each, up to 3 times until the subscriber pays. After the third, an unpaid account goes non-payment and is disabled.</p>
+            <p>Only requests left over from before that rule appear here. Accept grants the days you enter (at most 3, and never more than they asked). The 3-use limit still applies.</p>
+          </InfoButton>
         </p>
       </Card>
       <Card title="Referral leads" icon={Users}>
@@ -560,8 +561,11 @@ export default function PortalAdmin() {
     <Layout title="Subscriber Portal">
       <PageHeader
         title="Subscriber Portal"
-        description="Portal logins auto-use account number + phone. Subscribers set their own password after first login."
         icon={Globe2}
+        infoTopic="portal-accounts"
+        info={
+          <p>Portal logins auto-use account number + phone. Subscribers set their own password after first login.</p>
+        }
       />
 
       {toast && (
@@ -642,11 +646,13 @@ export default function PortalAdmin() {
               },
             ]}
             meta={
-              <p className="text-xs text-slate-500 max-w-md md:text-right">
-                Default login: <span className="font-medium text-slate-700">account number</span> +{' '}
-                <span className="font-medium text-slate-700">phone</span>. After first login they can keep it or set a new password.
-                Manage contacts in <Link to="/pppoe" className="text-brand-600 hover:underline">PPPoE</Link>.
-              </p>
+              <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                Default login
+                <InfoButton title="Portal login" helpTopic="portal-accounts" label="About portal login">
+                  <p>Default login is account number + phone. After first login they can keep it or set a new password. Manage contacts in PPPoE.</p>
+                </InfoButton>
+                <Link to="/pppoe" className="text-brand-600 hover:underline">PPPoE</Link>
+              </span>
             }
             sheetTitle="Portal account actions"
           />
@@ -743,12 +749,15 @@ export default function PortalAdmin() {
       )}
 
       {tab === 'plans' && (
-        <Card title="Plan change requests" icon={Zap}>
-          <p className="text-sm text-slate-500 mb-3">
-            Subscribers request plan changes from <code className="text-brand-600">/portal</code>.
-            Accepting applies the new plan and replaces open invoices with a 30-day proration
-            (consumed days × old rate + remaining days × new rate).
-          </p>
+        <Card
+          title="Plan change requests"
+          icon={Zap}
+          infoTitle="Plan-change proration"
+          infoTopic="portal-proration"
+          info={
+            <p>Subscribers request plan changes from /portal. Accepting applies the new plan and replaces open invoices with a 30-day proration (consumed days × old rate + remaining days × new rate).</p>
+          }
+        >
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -819,15 +828,20 @@ export default function PortalAdmin() {
       {tab === 'payments' && <PortalPaymentsPanel onToast={show} />}
 
       {tab === 'settings' && (
-        <Card title="Portal page settings" icon={Settings2}>
-          <p className="text-sm text-slate-500 mb-4">
-            These appear on the public subscriber login at <code className="text-brand-600">/portal</code>.
-            Company name and pay numbers still come from Company settings.
-          </p>
+        <Card
+          title="Portal page settings"
+          icon={Settings2}
+          infoTopic="portal-accounts"
+          info={
+            <p>These appear on the public subscriber login at /portal. Company name and pay numbers still come from Company settings.</p>
+          }
+        >
           <div className="grid md:grid-cols-2 gap-4">
             <FormField
               label="Portal link"
-              hint="Used in SMS / notifications as {portal_url}. Leave blank to auto-detect from Public URL / Cloudflare. Prefer without https://"
+              hint="Leave blank to auto-detect."
+              info="Used in SMS / notifications as {portal_url}. Leave blank to auto-detect from Public URL / Cloudflare. Prefer without https://"
+              infoTopic="portal-accounts"
             >
               <input
                 className="input font-mono text-sm"
@@ -850,7 +864,7 @@ export default function PortalAdmin() {
                 onChange={(e) => setSettings({ ...settings, title: e.target.value })}
               />
             </FormField>
-            <FormField label="Subtitle" hint="Shown under the title (defaults to product name if blank)">
+            <FormField label="Subtitle" hint="Defaults to product name if blank">
               <input
                 className="input"
                 value={settings.subtitle}
@@ -904,14 +918,19 @@ export default function PortalAdmin() {
               ))}
             </div>
             <div className="md:col-span-2 rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
-              <div className="text-sm font-semibold text-slate-800">PANORTH Android app</div>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Subscribers who install the native <strong>PANORTH</strong> APK (<code className="text-brand-600">com.tsogs.panorth</code>)
-                are prompted to update when the published build number is higher than what they have. Installing the new APK
-                replaces the app in place — no uninstall required. Set version code to <code>0</code> to disable update prompts.
-              </p>
+              <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
+                PANORTH Android app
+                <InfoButton title="PANORTH Android app" helpTopic="portal-accounts" label="About PANORTH Android updates">
+                  <p>Subscribers who install the native PANORTH APK (com.tsogs.panorth) are prompted to update when the published build number is higher than what they have. Installing the new APK replaces the app in place — no uninstall required. Set version code to 0 to disable update prompts.</p>
+                </InfoButton>
+              </div>
               <div className="grid sm:grid-cols-3 gap-3">
-                <FormField label="Published version code" hint="Must exceed installed APK build">
+                <FormField
+                  label="Published version code"
+                  hint="0 disables prompts"
+                  info="Must exceed installed APK build. Set to 0 to disable update prompts."
+                  infoTopic="portal-accounts"
+                >
                   <input
                     type="number"
                     min={0}
@@ -922,14 +941,14 @@ export default function PortalAdmin() {
                     }
                   />
                 </FormField>
-                <FormField label="Version name" hint="Shown to subscribers">
+                <FormField label="Version name">
                   <input
                     className="input font-mono text-sm"
                     value={settings.androidVersionName ?? '1.0'}
                     onChange={(e) => setSettings({ ...settings, androidVersionName: e.target.value })}
                   />
                 </FormField>
-                <FormField label="APK download URL" hint="HTTPS link to .apk file">
+                <FormField label="APK download URL" hint="HTTPS .apk link">
                   <input
                     className="input font-mono text-sm"
                     value={settings.androidApkUrl ?? ''}
@@ -962,10 +981,12 @@ export default function PortalAdmin() {
               ) : null}
             </div>
             <div className="md:col-span-2 space-y-2">
-              <div className="text-sm font-medium text-slate-700">Portal theme</div>
-              <p className="text-xs text-slate-500">
-                Changes the look of the public subscriber portal at <code className="text-brand-600">/portal</code>.
-              </p>
+              <div className="text-sm font-medium text-slate-700 inline-flex items-center gap-1">
+                Portal theme
+                <InfoButton title="Portal theme" helpTopic="portal-accounts" label="About portal theme">
+                  <p>Changes the look of the public subscriber portal at /portal.</p>
+                </InfoButton>
+              </div>
               <div className="grid sm:grid-cols-2 gap-3">
                 {PORTAL_THEMES.map(({ key, label, hint, Icon }) => {
                   const active = settings.theme === key;
@@ -1024,7 +1045,7 @@ export default function PortalAdmin() {
                 onChange={(e) => setEdit({ ...edit, customer_name: e.target.value })}
               />
             </FormField>
-            <FormField label="Account number" hint="Used to sign in at /portal">
+            <FormField label="Account number" hint="Sign-in username">
               <input
                 className="input"
                 value={edit.account_number || ''}
@@ -1048,7 +1069,7 @@ export default function PortalAdmin() {
             </FormField>
             <FormField
               label="New password"
-              hint="Leave blank to keep current. Or reset to phone number below."
+              hint="Leave blank to keep current."
             >
               <input
                 className="input"
@@ -1143,10 +1164,12 @@ function EnablePortalModal({
       footer={<ModalFooter onCancel={onClose} onConfirm={save} busy={busy} confirmLabel="Enable" />}
     >
       <div className="space-y-3">
-        <p className="text-sm text-slate-500">
-          Default login is <strong>account number</strong> + <strong>phone number</strong>. After first sign-in at{' '}
-          <code className="text-brand-600">/portal</code> they can keep that password or choose a new one.
-        </p>
+        <div className="flex items-center gap-1 text-sm text-slate-600">
+          Default login: account number + phone
+          <InfoButton title="Enable portal access" helpTopic="portal-accounts" label="About enabling portal access">
+            <p>Default login is account number + phone number. After first sign-in at /portal they can keep that password or choose a new one.</p>
+          </InfoButton>
+        </div>
         <FormField label="Subscriber" required>
           <select className="input" value={pppoe_user_id} onChange={(e) => setId(e.target.value)}>
             <option value="">Select…</option>

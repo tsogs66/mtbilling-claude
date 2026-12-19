@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Globe2, Loader2, RefreshCw, Settings, Shield, Unplug } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, FormField, LoadingPage, PageHeader, StatusBadge, MobileOverflowCluster } from '../components/ui';
+import { Card, Flash, FormField, InfoButton, LoadingPage, PageHeader, StatusBadge, MobileOverflowCluster } from '../components/ui';
 import { api, publicApi } from '../api';
 
 type TgJob = { action: string; log: string; running: boolean; code: number | null; startedAt: number };
@@ -441,8 +441,11 @@ sudo systemctl restart mt-billing-api nginx
 
       <PageHeader
         title="Twingate Remote Access"
-        description="Connect this panel to OLTs and devices on other subnets via Twingate ZTNA."
         icon={Globe2}
+        infoTopic="twingate"
+        info={
+          <p>Connect this panel to OLTs and devices on other subnets via Twingate ZTNA. This page installs a headless Client with a Service Key — not a Connector.</p>
+        }
         actions={
           <MobileOverflowCluster
             sheetTitle="Twingate actions"
@@ -502,24 +505,24 @@ sudo systemctl restart mt-billing-api nginx
         }
       />
 
-      <Card className="max-w-4xl mb-5 border-sky-200 bg-sky-50/50" interactive>
-        <div className="flex gap-3 text-sm text-sky-950">
-          <Globe2 size={18} className="shrink-0 mt-0.5 text-sky-600" />
-          <div className="space-y-1">
-            <p className="font-semibold">Connector vs this panel (Client)</p>
-            <p>
-              <b>Connectors</b> (Admin → Connectors) sit on a LAN and publish it into Twingate. You already have
-              Connected ones on Homelab — use those. A Connector named like <code className="font-mono text-xs">mtbilling</code>{' '}
-              that says <b>Not yet connected</b> was never deployed; this page does <b>not</b> install Connectors.
-            </p>
-            <p>
-              This page installs a headless <b>Client</b> with a <b>Service Key</b> (Admin → Services) so the panel can{' '}
-              <i>reach</i> Resources through your existing Connectors. Paste a Service Key below — not a Connector
-              deploy token.
-            </p>
-          </div>
-        </div>
-      </Card>
+      <div className="max-w-4xl mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+        <span className="inline-flex items-center gap-1">
+          Connector vs Client
+          <InfoButton title="Connector vs this panel (Client)" helpTopic="twingate" label="About Twingate Connector vs Client">
+            <p>Connectors (Admin → Connectors) sit on a LAN and publish it into Twingate. Use the ones already Connected. A Connector named like mtbilling that says Not yet connected was never deployed; this page does not install Connectors.</p>
+            <p>This page installs a headless Client with a Service Key (Admin → Services) so the panel can reach Resources through your existing Connectors. Paste a Service Key — not a Connector deploy token.</p>
+          </InfoButton>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          LAN coexistence &amp; rescue
+          <InfoButton title="Cloudflare Tunnel + Twingate" helpTopic="twingate" label="About Twingate LAN coexistence and rescue">
+            <p>Both can run together. After connecting Twingate, MT-Billing pins local LAN routes and puts public DNS first so cloudflared and local devices keep working. Use Fix LAN coexistence anytime routes look wrong. Twingate Resources should be specific remote device IPs — never broad CIDRs that include this panel’s LAN.</p>
+            <p>Twingate rewrites DNS to 100.95.* by default; coexistence rewrites it to public/local first. If the panel still looks offline, click Emergency restore, or SSH: sudo bash /opt/mt-billing/install/mt-billing-twingate.sh emergency-restore</p>
+            <p>If SSH / remote terminal dies after Install &amp; connect, plug in a monitor+keyboard and run the same command (or sudo bash /opt/mt-billing/install/mt-billing-net-rescue.sh). Then reconnect by LAN IP, not hostname.</p>
+            <p>A network watchdog (installed on update / Twingate apply) rewrites DNS every minute if Twingate puts 100.95.* first again — that is what causes login to fail after some time on Proxmox, RPi, and Wyse.</p>
+          </InfoButton>
+        </span>
+      </div>
 
       {data.tunOk === false && (
         <Card className="max-w-4xl mb-5 border-rose-200 bg-rose-50/70" interactive>
@@ -567,58 +570,26 @@ echo tun | sudo tee /etc/modules-load.d/tun.conf
         </Card>
       )}
 
-      <Card className="max-w-4xl mb-5 border-amber-200 bg-amber-50/60" interactive>
-        <div className="flex gap-3 text-sm text-amber-900">
-          <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-600" />
-          <div className="space-y-1">
-            <p className="font-semibold">Cloudflare Tunnel + Twingate side-by-side</p>
-            <p>
-              Both can run together. After connecting Twingate, MT-Billing pins your local LAN routes and puts
-              public DNS first so <b>cloudflared</b> and local devices keep working. Use <b>Fix LAN coexistence</b> anytime
-              routes look wrong. Twingate Resources should be <b>specific remote device IPs</b> — never broad CIDRs that
-              include this panel’s LAN.
-            </p>
-            <p>
-              Twingate rewrites DNS to <code className="font-mono text-xs">100.95.*</code> by default; coexistence rewrites
-              it to public/local first. If the panel still looks offline, click <b>Emergency restore</b>, or SSH:
-            </p>
-            <pre className="text-xs font-mono bg-white/80 border border-amber-200 rounded-lg px-3 py-2 overflow-x-auto">
-              sudo bash /opt/mt-billing/install/mt-billing-twingate.sh emergency-restore
-            </pre>
-            <p>
-              If SSH / remote terminal dies after Install &amp; connect, plug in a monitor+keyboard and run the same
-              command (or <code className="font-mono text-xs">sudo bash /opt/mt-billing/install/mt-billing-net-rescue.sh</code>
-              ). Then reconnect by <b>LAN IP</b>, not hostname.
-            </p>
-            <p>
-              A <b>network watchdog</b> (installed on update / Twingate apply) rewrites DNS every minute if Twingate
-              puts <code className="font-mono text-xs">100.95.*</code> first again — that is what causes login to fail
-              &quot;after some time&quot; on Proxmox, RPi, and Wyse.
-            </p>
-            <p>
-              In Twingate Admin: keep the Connector online, and define Resources as <b>specific device IPs</b> — not broad{' '}
-              <code className="font-mono text-xs">192.168.0.0/16</code> ranges that include this panel.
-            </p>
-          </div>
-        </div>
-      </Card>
-
       {setupOpen && (
-        <Card title="Twingate setup" className="max-w-4xl mb-5" interactive>
+        <Card
+          title="Twingate setup"
+          className="max-w-4xl mb-5"
+          interactive
+          infoTopic="twingate"
+          info={
+            <>
+              <p>Use a Service Key (Admin → Services) — headless auth is automatic; there is no Accept / approve click. Paste the entire JSON (must include version, network, and the full private_key).</p>
+              <p>You need an online Connector, Resources (OLT/router IPs), and this Service granted those Resources. Then Save, then Install &amp; connect.</p>
+            </>
+          }
+        >
           <div className="space-y-3">
-            <p className="text-sm text-slate-500">
-              Use a <b>Service Key</b> (Admin → Services) — headless auth is automatic; there is no Accept / approve
-              click. Paste the <b>entire</b> JSON (must include <code className="font-mono text-xs">version</code>,{' '}
-              <code className="font-mono text-xs">network</code>, and the full <code className="font-mono text-xs">private_key</code>
-              ). You need an online <b>Connector</b>, <b>Resources</b> (OLT/router IPs), and this Service granted those
-              Resources. Then Save, then Install &amp; connect.
-            </p>
             <FormField
               label="Service Key (JSON)"
               hint={
                 settings?.serviceKeySet
-                  ? 'Key is saved. Leave blank to keep current.'
-                  : 'Must start with {"version":…,"network":"your-net",…} — not just private_key'
+                  ? 'Leave blank to keep current.'
+                  : 'Paste the full JSON, not just private_key'
               }
             >
               <textarea

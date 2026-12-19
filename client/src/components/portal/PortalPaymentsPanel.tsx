@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Banknote, Pencil, Plus, Save, Store, Trash2, UploadCloud } from 'lucide-react';
-import { Card, FormField, Modal, ModalFooter } from '../ui';
+import { Card, FormField, InfoButton, Modal, ModalFooter } from '../ui';
 import { api } from '../../api';
 import { cropMerchantQr, compressImageDataUrl } from '../../lib/cropMerchantQr';
 
@@ -178,11 +178,14 @@ export function PortalPaymentsPanel({ onToast }: { onToast: (msg: string) => voi
         <div className="text-sm rounded-lg px-3 py-2 bg-rose-50 text-rose-700 border border-rose-100">{error}</div>
       )}
 
-      <Card title="GCash / Maya QR photos" icon={UploadCloud}>
-        <p className="text-sm text-slate-500 mb-4">
-          These photos appear on the subscriber payment portal when customers choose GCash or Maya.
-          Moved here from Company settings.
-        </p>
+      <Card
+        title="GCash / Maya QR photos"
+        icon={UploadCloud}
+        infoTopic="payment-links"
+        info={
+          <p>These photos appear on the subscriber payment portal when customers choose GCash or Maya.</p>
+        }
+      >
         {company && (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -276,8 +279,11 @@ export function PortalPaymentsPanel({ onToast }: { onToast: (msg: string) => voi
           </button>
         }
       >
-        <p className="text-sm text-slate-500 mb-3">
-          Subscribers paying <b>cash</b> on the payment portal pick one of these merchants.
+        <p className="text-xs text-slate-500 mb-3 inline-flex items-center gap-1">
+          Cash merchants
+          <InfoButton title="Cash merchants" helpTopic="payment-links" label="About cash merchants">
+            <p>Subscribers paying cash on the payment portal pick one of these merchants.</p>
+          </InfoButton>
         </p>
         {merchants.length === 0 ? (
           <p className="text-sm text-slate-400 py-6 text-center">No cash merchants yet.</p>
