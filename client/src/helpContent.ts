@@ -45,6 +45,7 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Open Dashboard from the sidebar. Unlicensed panels show System Overview instead of Command Center.',
           'On Command Center, press Ctrl/Cmd+K to open the command palette, or / to focus search.',
           'Use the classic dashboard toggle when you need host vitals and per-router graphs.',
+          'Command Center saved views keep the lens, filters, queue tab, and runway window. The page URL also carries them so a view can be shared.',
         ],
       },
     ],
@@ -64,6 +65,12 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Create or edit a user, assign a billing plan and MikroTik profile, then save so the secret is written to the active router.',
           'Use Users, Offline, Active Connections, Profiles, Servers, Billing Plans, Usage, and Fair Use tabs.',
           'Record a payment or resend a pay link from the user row. Disable for non-payment follows the expiry protocol, not a silent delete.',
+          'Billing plan names live only in this panel and in the PPP secret comment. They point at an existing /ppp/profile and are never created on the router.',
+          'Bulk plan change updates the panel plan, secret comment, and MikroTik profile, then disables each secret for 2 seconds so active sessions pick up the new plan.',
+          'Bulk MikroTik profile change updates /ppp/secret only. Billing plan and comment stay the same. Sessions are bounced for 2 seconds the same way.',
+          'After a payment on an expired or non-payment account, MikroTik disables the secret for 2 seconds then enables it to refresh the live session.',
+          'Usage sampling: the first sample sets a baseline from each <pppoe-*> interface; later samples accumulate download and upload. The Services tab is a DNS cache popularity snapshot, not bytes per website.',
+          'CSV import row numbers match the file with the header excluded (row 1 is the first data row).',
         ],
       },
       {
@@ -77,6 +84,10 @@ export const HELP_SECTIONS: HelpSection[] = [
           'From PPPoE (or IPoE), run Recheck expiry. The panel first previews accounts to expire, disable, or restore.',
           'Confirm to start a background job. Large batches poll progress so Cloudflare timeouts do not hide the result.',
           'If nothing is overdue, past grace, or waiting to restore, the panel reports that no actions were found.',
+          'Grace is counted from each account’s due date. Within grace the PPP profile switches to non-payment; past grace the secret is disabled; a later due-date extension restores the plan profile.',
+          'Recheck does not send expiry-reminder or non-payment SMS/email. Notifications come from Notification settings and when an account is disabled after grace.',
+          'Execute still refreshes MikroTik grace/disable schedules even when no accounts need a profile change.',
+          'IPoE recheck marks overdue leases non-payment and blocks leases past grace on the DHCP server.',
         ],
       },
       {
@@ -90,6 +101,7 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Select the target router in the top bar before syncing.',
           'Use Fetch from MikroTik on the subscriber page. Profiles and servers load from the same device.',
           'If the router is unreachable, the panel falls back to database records so you can still browse offline.',
+          'After bulk plan or profile changes, each secret is disabled for 2 seconds and enabled again so the live session uses the new profile.',
         ],
       },
       {
@@ -132,6 +144,8 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Manage IPoE users the same way as PPPoE: plans, payments, and pay-link resend.',
           'Import or export CSV when onboarding a batch of leases.',
           'Open the Rogue MACs tab to review unknown devices and block them on the access router.',
+          'IPoE billing plans are stored separately from PPPoE plans.',
+          'Rogue MAC scan compares live DHCP leases against known IPoE panel MACs and trusted entries. Unknown hardware can be blocked on the router.',
         ],
       },
       {
@@ -325,6 +339,10 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Look up FBT, PLC, or FBTC splitter loss before splicing a NAP.',
           'Use the optical budget panel to estimate ONU receive power along the feeder and NAP chain.',
           'Save splitter models the field team actually uses so later jobs reuse the same numbers.',
+          'Splitter loss rows are typical reference values. Verify against the hardware datasheet for precision-critical budgets. Every row is editable.',
+          'Available NAPs are splitter capacity minus assigned clients, computed from the live topology and sorted by most free ports first.',
+          'Topology lookup walks OLT PON → fiber spans → FBT trunk or tap, or a PLC cassette. A box with no splitter is a direct connection (0 dB splitter loss). Downstream fiber is 1490 nm; the upstream estimate uses 1310 nm.',
+          'Optical budget counts connectors and splices on the span once. Splitter insertion loss is the reference value only. A direct OLT-to-NAP link and an end-of-line PLC cassette both compute with no splitter error.',
         ],
       },
     ],
@@ -344,6 +362,7 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Add each router with host, API user, and password. Probe until status is online.',
           'Select the active router in the top bar before opening WAN, Firewall, or Routes tabs.',
           'Live tabs read the device directly. If credentials are missing, those tabs stay empty rather than showing sample data.',
+          'Leave the API password blank on edit to keep the saved value.',
         ],
       },
       {
@@ -357,6 +376,10 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Add an OLT with a management host or web URL so the panel can probe it.',
           'Open ONUs / subscribers to match optical terminals to billing accounts.',
           'An OLT without an address can be stored, but ONU reads stay unavailable until a host is set.',
+          'The OLT name is the same record as the Topology map pin. Saving the pin updates this record; map coordinates stay where the map left them.',
+          'OLT web address reads per-ONU optical power when SNMP is unavailable, and defaults to the management host. If that UI is behind Cloudflare Access, paste a Zero Trust service token so the panel can still read ONUs.',
+          'ONU Rx is graded against thresholds the OLT reports. Subscribers match on CPE MAC, ONU serial, or live PPPoE caller-id; ⊂ marks a last-digit match and ± a near one.',
+          'SNMP discover only reads the OLT. It does not change configuration. Send the OID table if the per-ONU poller needs wiring to the right columns.',
         ],
       },
       {
@@ -370,6 +393,11 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Place NAPs and clients, then draw cables so outages are visible on the plant.',
           'Use weather overlays when planning outdoor work.',
           'Click a client pin to jump to the subscriber record.',
+          'Cable colors: Online green, Offline red, Expired rose, Non-payment amber, Disabled gray. Paths animate OLT → NAP → ONU.',
+          'Default map coordinates are used when a device has no location yet.',
+          'An OLT pin is the same record as Network → OLT. Saving the pin updates ONU scans and NOC. Web login stays on the Network form.',
+          'One cable path per topology connection. Choose an existing Server/OLT/NAP/Client link, then Edit path.',
+          'One splitter output line carries one downstream unit. A NAP’s own clients draw from its tap leg; a cascaded NAP continues on the through leg.',
         ],
       },
       {
@@ -383,6 +411,7 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Pick a device that has SSH credentials saved.',
           'Use the terminal for short diagnostics; save lasting config changes through the proper Network tools.',
           'NOC device SSH sessions open here with that device already selected.',
+          'The device list includes Network routers and NOC custom devices that have SSH credentials. MikroTik routers can fall back to API/demo when SSH is unavailable.',
         ],
       },
       {
@@ -424,6 +453,8 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Save API keys on the Setup tab before generating.',
           'Describe the change, review the script, then apply it on the router yourself or through Network tools.',
           'Keep history so you can reuse a known-good script.',
+          'A claude.ai subscription is not an Anthropic API key. Create keys in Anthropic Console.',
+          'Grok and Cursor share one key, model, and base URL. Leave the base URL blank for xAI. grok and the older cursor provider name both call this same integration.',
         ],
       },
       {
@@ -470,6 +501,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         how: [
           'Save the controller token and network ID, then authorize members.',
           'Confirm the panel host and routers share the same ZeroTier network before relying on overlay IPs.',
+          'Leave the API token blank on save to keep the stored token. Create a token at my.zerotier.com → Account → API Access.',
         ],
       },
       {
@@ -504,6 +536,8 @@ export const HELP_SECTIONS: HelpSection[] = [
         how: [
           'Add devices with a probe target. Watch up/down state and latency.',
           'Open SSH from a NOC device to land in Network Terminal with that device selected.',
+          'The device host must be reachable from this panel. Use Twingate if it sits on another subnet.',
+          'Empty TCP ports default to 161, 23, 22, 80, 443, and 8080. Leave the SSH password blank on edit to keep the saved value.',
         ],
       },
       {
@@ -516,6 +550,9 @@ export const HELP_SECTIONS: HelpSection[] = [
         how: [
           'Review Services, Uplink, and Uptime tabs during an incident.',
           'Add custom monitors for upstream portals your NOC actually depends on.',
+          'Via Router probes from the selected MikroTik (subscriber WAN view). Internet feeds use public and crowdsourced status. The Uptime tab uses the same probe mode.',
+          'The monitor catalog only enables public internet feeds. It does not run local network probes.',
+          'Prometheus scrape: GET /api/status-hub/metrics.',
         ],
       },
       {
@@ -530,6 +567,9 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Watch clustered offline subscribers by NAP or area.',
           'Publish an area status notice when customers need a public update. Operations Desk points here for that job.',
           'Staff with PPPoE access can open this page even without the uptime permission.',
+          'This page is separate from Status Hub router probes. It combines crowdsourced public outages and portal subscriber reports.',
+          'Publishing an area-status notice does not send SMS. NAP broadcasts still text the subscribers on the boxes you select.',
+          'NAP notify lets you untick subscribers. SMS, email, and in-portal activity use that subscriber’s own name, account, and portal address.',
         ],
       },
       {
@@ -560,6 +600,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         how: [
           'Set the company name and logo before printing receipts for customers.',
           'Keep phone and address current so pay links and notices show the right ISP identity.',
+          'Payment QR photos and cash merchants are managed under Subscriber Portal → Payments. They appear on the public payment portal.',
         ],
       },
       {
@@ -630,6 +671,7 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Take a database backup first.',
           'Check the available version, then run the update and wait for the panel to come back.',
           'Reload the browser after the updater finishes so the new UI assets load.',
+          'If Update from GitHub fails, run install/mt-billing-fix-now.sh once as root on the Pi or LXC, then retry Update from this page without SSH.',
         ],
       },
       {
@@ -643,6 +685,7 @@ export const HELP_SECTIONS: HelpSection[] = [
           'Copy the Hardware ID and send it to your vendor.',
           'Paste the duration-bound key and activate. Write access unlocks after a successful activation.',
           'If activation fails, confirm the key matches this machine’s Hardware ID and has not expired.',
+          'The vendor picks the key duration (30 days, 90 days, 1 year, or lifetime) when generating the key from this Hardware ID.',
         ],
       },
     ],

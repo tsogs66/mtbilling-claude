@@ -4,7 +4,7 @@ import {
   ExternalLink, History, Zap,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Flash, LoadingPage, PageHeader, StatusBadge, TabBar } from '../components/ui';
+import { Card, Flash, LoadingPage, PageHeader, StatusBadge, TabBar, InfoButton } from '../components/ui';
 import { api } from '../api';
 import { copyText } from '../lib/clipboard';
 
@@ -116,7 +116,10 @@ export default function AiScripting() {
       <PageHeader
         title="AI Scripting"
         icon={Bot}
-        description="Generate MikroTik RouterOS scripts with Claude (Anthropic) or Grok / Cursor (xAI and OpenAI-compatible gateways)."
+        infoTopic="ai-scripting"
+        info={
+          <p>Generate MikroTik RouterOS scripts with Claude (Anthropic) or Grok / Cursor (xAI and OpenAI-compatible gateways).</p>
+        }
       />
 
       <Flash message={banner} type="success" />
@@ -261,7 +264,6 @@ function SetupTab({
             <div className="font-semibold text-slate-800 flex items-center gap-2">
               <Bot size={18} className="text-brand-500" /> AI Scripting assistant
             </div>
-            <p className="text-sm text-slate-500 mt-1">Enable script generation from the Generate tab.</p>
           </div>
           <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
             <input
@@ -275,14 +277,21 @@ function SetupTab({
         </div>
       </Card>
 
-      <Card title="Claude API (Anthropic)">
+      <Card
+        title="Claude API (Anthropic)"
+        infoTopic="ai-scripting"
+        infoTitle="Claude API"
+        info={
+          <p>
+            Instant RouterOS script generation through the Anthropic Messages API. Get an API key from Anthropic Console. A claude.ai subscription is not an API key.
+          </p>
+        }
+      >
         <div className="space-y-4">
           <p className="text-sm text-slate-500">
-            Instant RouterOS script generation through the Anthropic Messages API. Get an API key from{' '}
             <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-0.5">
               Anthropic Console <ExternalLink size={12} />
             </a>
-            {' '}(a claude.ai subscription is not an API key).
           </p>
           <div className="flex items-center gap-2 text-sm">
             <StatusBadge status={cfg.ai_api_key_set ? 'active' : 'offline'} />
@@ -319,15 +328,21 @@ function SetupTab({
         </div>
       </Card>
 
-      <Card title="Grok / Cursor (xAI)">
+      <Card
+        title="Grok / Cursor (xAI)"
+        infoTopic="ai-scripting"
+        infoTitle="Grok / Cursor"
+        info={
+          <p>
+            One setup for xAI Grok and for Cursor or any other OpenAI-compatible gateway. The default endpoint is https://api.x.ai/v1. A key previously saved as Cursor is kept and used automatically.
+          </p>
+        }
+      >
         <div className="space-y-4">
           <p className="text-sm text-slate-500">
-            One setup for xAI Grok and for Cursor or any other OpenAI-compatible gateway.
-            The default endpoint is <code className="text-xs bg-slate-100 px-1 rounded">https://api.x.ai/v1</code>.
-            A key previously saved as Cursor is kept and used automatically. Create an xAI key at{' '}
             <a href="https://console.x.ai/" target="_blank" rel="noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-0.5">
               console.x.ai <ExternalLink size={12} />
-            </a>.
+            </a>
           </p>
           <div className="flex items-center gap-2 text-sm">
             <StatusBadge status={grokReady ? 'active' : 'offline'} />
@@ -365,9 +380,12 @@ function SetupTab({
               </span>
             </label>
           </div>
-          <div className="rounded-lg bg-sky-50 border border-sky-100 px-4 py-3 text-xs text-sky-800">
-            Grok and Cursor share this key, model, and base URL. Requests use chat completions (<code>Authorization: Bearer</code>) at the base URL above. <code>grok</code> and the older <code>cursor</code> provider name both call this same integration.
-          </div>
+          <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+            Shared Grok / Cursor setup
+            <InfoButton title="Grok / Cursor provider" helpTopic="ai-scripting" label="About Grok and Cursor">
+              <p>Grok and Cursor share this key, model, and base URL. Requests use chat completions (Authorization: Bearer) at the base URL above. grok and the older cursor provider name both call this same integration.</p>
+            </InfoButton>
+          </p>
           <div className="flex justify-end gap-2">
             <button
               className="inline-flex items-center gap-1.5 text-sm border border-slate-200 rounded-lg px-3 py-2 hover:bg-slate-50 text-slate-600 disabled:opacity-50"

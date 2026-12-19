@@ -40,8 +40,9 @@ export default function Logs() {
       <div className="max-w-5xl mx-auto">
         <PageHeader
           title="Log Viewer"
-          description="Browse router, panel, web server, email, and SMS delivery logs."
           icon={Code2}
+          infoTopic="logs"
+          info={<p>Browse router, panel, web server, email, and SMS delivery logs. Filter by source when tracing a failed payment notice or router sync.</p>}
         />
 
         <TabBar tabs={[...TABS]} active={tab} onChange={setTab} className="mb-5" />

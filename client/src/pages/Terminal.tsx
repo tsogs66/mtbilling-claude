@@ -270,8 +270,9 @@ export default function TerminalPage() {
     <Layout title="Network Terminal">
       <PageHeader
         title="Network Terminal"
-        description="SSH session to routers or NOC devices with SSH credentials. MikroTik routers also support API/demo fallback."
         icon={TerminalSquare}
+        infoTopic="terminal"
+        info={<p>SSH session to routers or NOC devices with SSH credentials. MikroTik routers also support API/demo fallback.</p>}
       />
       <div className="grid grid-cols-1 xl:grid-cols-4 gap-5">
         <div className="xl:col-span-1 space-y-4">
@@ -279,7 +280,9 @@ export default function TerminalPage() {
             <div className="space-y-4">
               <FormField
                 label="Device"
-                hint="Routers from Network → Routers and NOC custom devices with SSH."
+                infoTitle="Terminal device"
+                infoTopic="terminal"
+                info={<p>Routers from Network → Routers and NOC custom devices with SSH.</p>}
               >
                 <select
                   className="input"

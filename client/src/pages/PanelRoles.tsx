@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ShieldCheck, Plus, Pencil, Trash2, UserPlus, Wallet, ExternalLink } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Modal, ModalFooter, FormField, PageHeader, MobileOverflowCluster } from '../components/ui';
+import { Card, Modal, ModalFooter, FormField, PageHeader, MobileOverflowCluster, InfoButton } from '../components/ui';
 import { api } from '../api';
 
 /** Same keys as server ALL_PERMISSIONS. `routers` and `super-router` also grant Network. */
@@ -67,21 +67,27 @@ export default function PanelRoles() {
     <Layout title="Panel Roles">
       <PageHeader
         title="Roles & Users"
-        description="Assign menu access by role. Create merchant portal accounts for business partners (email login, mobile = initial password)."
         icon={ShieldCheck}
+        infoTopic="panel-roles"
+        info={
+          <p>Assign menu access by role. Create merchant portal accounts for business partners (email login, mobile = initial password).</p>
+        }
       />
 
       <div className="flex flex-col gap-2 mb-3 md:flex-row md:items-center md:justify-between">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-slate-700">Merchant portal accounts</h2>
-          <p className="hidden md:block text-xs text-slate-500 mt-0.5">
-            Partners sign in at{' '}
-            <Link to="/merchant" className="text-sky-600 hover:underline font-medium">
-              /merchant
-            </Link>{' '}
-            (email = login; initial password = mobile). If you are already in the staff panel, sign out
-            there first (or use a private window). Recovery uses email + mobile.
-          </p>
+          <h2 className="text-sm font-semibold text-slate-700 inline-flex items-center gap-1">
+            Merchant portal accounts
+            <InfoButton title="Merchant accounts" helpTopic="panel-roles" label="About merchant accounts">
+              <p>
+                Partners sign in at{' '}
+                <Link to="/merchant" className="text-sky-600 hover:underline font-medium">
+                  /merchant
+                </Link>{' '}
+                (email = login; initial password = mobile). If you are already in the staff panel, sign out there first (or use a private window). Recovery uses email + mobile.
+              </p>
+            </InfoButton>
+          </h2>
         </div>
         <MobileOverflowCluster
           className="shrink-0"
@@ -391,9 +397,11 @@ function MerchantModal({ cashier, onClose, onSaved }: any) {
       footer={<ModalFooter onCancel={onClose} onConfirm={save} busy={busy} confirmLabel="Save Merchant" />}
     >
       <div className="space-y-3">
-        <p className="text-xs text-slate-500">
-          Email is the login username. Initial password is the mobile number. Partners use{' '}
-          <code className="text-slate-700">/merchant</code> only (not the full staff panel).
+        <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+          Merchant login
+          <InfoButton title="Merchant login" helpTopic="panel-roles" label="About merchant login">
+            <p>Email is the login username. Initial password is the mobile number. Partners use /merchant only (not the full staff panel).</p>
+          </InfoButton>
         </p>
         <FormField label="Email" required>
           <input

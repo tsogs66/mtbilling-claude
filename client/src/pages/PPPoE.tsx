@@ -4,7 +4,7 @@ import { Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Tr
 import Layout from '../components/Layout';
 import {
   StatusBadge, TabBar, ActionBar, DataTable, IconAction, Toast,
-  Modal, ModalFooter, FormField, Card,
+  Modal, ModalFooter, FormField, Card, InfoButton,
 } from '../components/ui';
 import { api, peso, currencySymbol } from '../api';
 import LocationEditor, { DEFAULT_PIN } from '../components/LocationEditor';
@@ -1137,6 +1137,9 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                   {someSelected ? (
                     <span className="hidden md:inline text-brand-600 font-medium"> · {selected.size} selected</span>
                   ) : null}
+                  <InfoButton title="PPPoE users" helpTopic="pppoe" label="About PPPoE users">
+                    <p>Secrets, plans, and payments live here. Fetch from MikroTik pulls live secrets from the selected router. Recheck expiry previews overdue, grace, and restore actions before applying them.</p>
+                  </InfoButton>
                 </>
               }
               search={{
@@ -1289,7 +1292,6 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               sheetTitle="Session actions"
             />
             <div className="p-4 pt-0 space-y-3">
-              <p className="text-xs text-slate-400">Tap a username for the live traffic graph.</p>
               {!current && (
                 <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                   Select a MikroTik router in the top bar to load live PPP active sessions.
@@ -1320,9 +1322,9 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                       ).length
                     }
                   </span>
-                  <span className="ml-2 text-xs font-normal text-slate-500">
-                    MikroTik /ppp/profile only — billing plans stay under Billing Plans
-                  </span>
+                  <InfoButton title="PPP profiles" helpTopic="mikrotik-sync" label="About PPP profiles">
+                    <p>This tab lists MikroTik /ppp/profile entries only. Billing plans stay under Billing Plans and point at these profiles.</p>
+                  </InfoButton>
                 </>
               }
               primary={{
@@ -1438,9 +1440,9 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               meta={
                 <>
                   Billing Plans <span className="font-semibold text-slate-800">{plans.length}</span>
-                  <span className="ml-2 text-xs font-normal text-slate-500">
-                    Panel labels that point at MikroTik PPP profiles — never created on the router
-                  </span>
+                  <InfoButton title="Billing plans" helpTopic="pppoe" label="About billing plans">
+                    <p>Plan names live only in this panel and in the PPP secret comment. They point at an existing MikroTik /ppp/profile and are never created on the router.</p>
+                  </InfoButton>
                 </>
               }
               primary={{
@@ -1646,7 +1648,13 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
             <div className="text-sm text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2 mb-4">{bulkPlanError}</div>
           )}
           <div className="space-y-4">
-            <FormField label="New billing plan" required hint="Updates panel plan, PPP secret comment, and MikroTik profile.">
+            <FormField
+              label="New billing plan"
+              required
+              infoTitle="Bulk plan change"
+              infoTopic="pppoe"
+              info={<p>Updates the panel plan, PPP secret comment, and MikroTik profile for every selected user.</p>}
+            >
               <select className="input" value={bulkPlan} onChange={(e) => setBulkPlan(e.target.value)} disabled={bulkBusy}>
                 {plans.filter((p) => !isSystemPppName(p.name)).map((p) => (
                   <option key={p.id} value={p.name}>
@@ -1683,7 +1691,9 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
             <FormField
               label="MikroTik PPP profile"
               required
-              hint="Updates /ppp/secret profile only. Billing plan and comment are unchanged."
+              infoTitle="Bulk profile change"
+              infoTopic="pppoe"
+              info={<p>Updates /ppp/secret profile only. Billing plan and comment are unchanged.</p>}
             >
               <select
                 className="input"
@@ -1846,12 +1856,13 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                 </p>
               </div>
             )}
-            <p>
-              Grace is counted from each account’s <b>due date</b>. Within grace → switch PPP profile to non-payment (comment unchanged);
-              past grace → disable only; due extended while on non-payment → restore plan profile. MikroTik schedulers handle grace/disable offline.
-              Recheck does <b>not</b> send expiry-reminder or non-payment SMS/email. Subscribers are notified only from
-              Notification settings (days-before reminder) and when an account is disabled after grace.
-            </p>
+            <div className="flex items-center gap-1 text-sm text-slate-600">
+              Expiry protocol rules
+              <InfoButton title="Expiry recheck" helpTopic="expiry-recheck" label="About expiry recheck">
+                <p>Grace is counted from each account’s due date. Within grace the PPP profile switches to non-payment (comment unchanged); past grace the secret is disabled; a later due-date extension restores the plan profile.</p>
+                <p>MikroTik schedulers handle grace and disable offline. Recheck does not send expiry-reminder or non-payment SMS/email. Subscribers are notified from Notification settings and when an account is disabled after grace.</p>
+              </InfoButton>
+            </div>
             {!!recheckPreview.toRestore?.length && (
               <div>
                 <div className="font-semibold text-emerald-800 mb-1">
@@ -1913,8 +1924,11 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               </div>
             )}
             {!recheckPreview.toExpire.length && !recheckPreview.toDisable.length && !recheckPreview.toRestore?.length && (
-              <p className="text-xs text-slate-500">
-                No profile changes needed. Execute still refreshes MikroTik grace/disable schedules for active accounts.
+              <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+                No profile changes needed.
+                <InfoButton title="Expiry recheck" helpTopic="expiry-recheck" label="About empty recheck">
+                  <p>Execute still refreshes MikroTik grace/disable schedules for active accounts.</p>
+                </InfoButton>
               </p>
             )}
           </div>
@@ -1945,8 +1959,11 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                 <> · Router errors: <b className="text-rose-600">{recheckResult.result.routerErrors}</b></>
               )}
             </p>
-            <p className="text-xs text-slate-400">
-              MikroTik secrets and grace/disable schedulers were synced where router API credentials are configured.
+            <p className="text-xs text-slate-400 inline-flex items-center gap-1">
+              Router sync complete
+              <InfoButton title="MikroTik sync" helpTopic="mikrotik-sync" label="About recheck router sync">
+                <p>MikroTik secrets and grace/disable schedulers were synced where router API credentials are configured.</p>
+              </InfoButton>
             </p>
           </div>
         </Modal>
@@ -2056,13 +2073,18 @@ function ProfileFormModal({
   return (
     <Modal
       title={isEdit ? 'Edit Profile' : 'Add Profile'}
-      subtitle="Creates/updates /ppp/profile on the selected MikroTik when credentials are set."
       onClose={onClose}
       footer={<ModalFooter onCancel={onClose} onConfirm={save} confirmLabel={isEdit ? 'Save Changes' : 'Add Profile'} busy={busy} />}
     >
       {error && <div className="text-sm text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2 mb-4">{error}</div>}
       <div className="space-y-4">
-        <FormField label="Profile Name" required>
+        <FormField
+          label="Profile Name"
+          required
+          infoTitle="MikroTik sync"
+          infoTopic="mikrotik-sync"
+          info={<p>Creates or updates /ppp/profile on the selected MikroTik when API credentials are set.</p>}
+        >
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
         </FormField>
         <FormField label="Rate Limit" hint="e.g. 15M/15M or 10M/50M">
@@ -2145,23 +2167,31 @@ function PlanFormModal({
   return (
     <Modal
       title={isEdit ? 'Edit Billing Plan' : 'Add New Plan'}
-      subtitle="Panel-only. The plan name is never added to MikroTik — it only points at an existing /ppp/profile."
       onClose={onClose}
       footer={<ModalFooter onCancel={onClose} onConfirm={save} confirmLabel={isEdit ? 'Save Changes' : 'Create Plan'} busy={busy} />}
     >
       {error && <div className="text-sm text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2 mb-4">{error}</div>}
       <div className="space-y-4">
-        <FormField label="Plan Name" required hint="Used only in this panel and in the PPP secret comment — not created on the router.">
+        <FormField
+          label="Plan Name"
+          required
+          infoTitle="Billing plan name"
+          infoTopic="pppoe"
+          info={<p>Used only in this panel and in the PPP secret comment. The plan name is never created on the router.</p>}
+        >
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. UNLI500" autoFocus />
         </FormField>
         <FormField
           label="MikroTik PPP Profile"
           required
-          hint={
-            profileOptions.length
-              ? 'Must already exist under Profiles (MikroTik /ppp/profile). Saving this plan does not create or modify that profile.'
-              : 'No PPP profiles yet — fetch or add them on the Profiles tab first.'
+          hint={!profileOptions.length ? 'No PPP profiles yet — fetch or add them on the Profiles tab first.' : undefined}
+          info={
+            profileOptions.length ? (
+              <p>Must already exist under Profiles (MikroTik /ppp/profile). Saving this plan does not create or modify that profile.</p>
+            ) : undefined
           }
+          infoTitle="MikroTik PPP profile"
+          infoTopic="mikrotik-sync"
         >
           <select
             className="input"
@@ -2713,10 +2743,20 @@ function ProcessPaymentModal({ user, plans, onClose, onPaid }: { user: PUser; pl
               </button>
             ))}
           </div>
-          <span className="text-xs text-slate-400 mt-1 block">Extends expiration by whole month(s) from the current due date.</span>
+          <span className="text-xs text-slate-400 mt-1 inline-flex items-center gap-1">
+            Whole months from the current due date
+            <InfoButton title="Payment extension" helpTopic="pppoe" label="About months of extension">
+              <p>Extends expiration by whole month(s) from the current due date.</p>
+            </InfoButton>
+          </span>
         </div>
 
-        <FormField label="Non-Payment Profile" hint="MikroTik profile applied when the due date is reached (within grace).">
+        <FormField
+          label="Non-Payment Profile"
+          infoTitle="Non-payment profile"
+          infoTopic="expiry-recheck"
+          info={<p>MikroTik profile applied when the due date is reached (within grace).</p>}
+        >
           <select className="input" value={nonPaymentProfile} onChange={(e) => setNonPaymentProfile(e.target.value)}>
             {SYSTEM_EXPIRE_PROFILES.map((name) => (
               <option key={name} value={name}>{name}</option>
@@ -2734,10 +2774,12 @@ function ProcessPaymentModal({ user, plans, onClose, onPaid }: { user: PUser; pl
 
         {openInvoiceBalance > 0.009 && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
-            <div className="text-sm font-semibold text-amber-900">Open balance {peso(openInvoiceBalance)}</div>
-            <p className="text-xs text-amber-800 leading-relaxed">
-              Use this when a previous payment posted only the plan price. Example: the subscriber paid ₱887 after a plan change and only ₱700 was credited, so ₱187 is still open. Crediting that amount marks it paid and does not extend the due date.
-            </p>
+            <div className="text-sm font-semibold text-amber-900 inline-flex items-center gap-1">
+              Open balance {peso(openInvoiceBalance)}
+              <InfoButton title="Open balance credit" helpTopic="pppoe" label="About open balance credit">
+                <p>Use this when a previous payment posted only the plan price. Example: the subscriber paid ₱887 after a plan change and only ₱700 was credited, so ₱187 is still open. Crediting that amount marks it paid and does not extend the due date.</p>
+              </InfoButton>
+            </div>
             <FormField label="Amount already paid">
               <input
                 className="input"
@@ -2763,11 +2805,9 @@ function ProcessPaymentModal({ user, plans, onClose, onPaid }: { user: PUser; pl
         )}
 
         <div className="border-t border-slate-100 pt-3 space-y-3">
-          <p className="text-xs text-slate-500">
-            {contactLoaded
-              ? 'Choose channels below. You can edit phone/email here — values are saved on the account when payment is processed.'
-              : 'Loading account contact details…'}
-          </p>
+          {!contactLoaded ? (
+            <p className="text-xs text-slate-500">Loading account contact details…</p>
+          ) : null}
 
           <div className="rounded-xl border border-slate-200 p-3 space-y-2">
             <label className="flex items-center justify-between gap-3">
@@ -3023,7 +3063,12 @@ function UserFormModal({
             <FormField label="Expiration Date">
               <input className="input" type="date" value={form.subscription_due} onChange={(e) => set({ subscription_due: e.target.value })} />
             </FormField>
-            <FormField label="Expiration Profile" hint="MikroTik profile used within grace (not a billing plan).">
+            <FormField
+              label="Expiration Profile"
+              infoTitle="Expiration profile"
+              infoTopic="expiry-recheck"
+              info={<p>MikroTik profile used within grace. This is not a billing plan.</p>}
+            >
               <select className="input" value={form.expiration_profile} onChange={(e) => set({ expiration_profile: e.target.value })}>
                 {SYSTEM_EXPIRE_PROFILES.map((name) => (
                   <option key={name} value={name}>{name}</option>
@@ -3075,7 +3120,12 @@ function UserFormModal({
                 onChange={(e) => set({ acs_device_id: e.target.value })}
               />
             </FormField>
-            <FormField label="CPE WAN/LAN MAC (optional)" hint="Helps autolink match the right Huawei unit.">
+            <FormField
+              label="CPE WAN/LAN MAC (optional)"
+              infoTitle="CPE MAC autolink"
+              infoTopic="tr069"
+              info={<p>Helps autolink match the right Huawei unit.</p>}
+            >
               <input
                 className="input font-mono text-sm"
                 placeholder="AA:BB:CC:11:22:33"

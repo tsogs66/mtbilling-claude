@@ -8,7 +8,7 @@ import {
   Rows3, Search, Send, Timer, X, Zap,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Modal } from '../components/ui';
+import { InfoButton, Modal } from '../components/ui';
 import { ReminderComposer } from '../components/ReminderComposer';
 import CommandMap, { TONE_HEX } from '../components/command/CommandMap';
 import { Dot, money, num, PanelHead, pct, Popover, Reading, Readings, TONE_VAR } from '../components/command/kit';
@@ -366,7 +366,12 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
                   <input value={viewName} onChange={(e) => setViewName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveView()} placeholder="Name this view" className="cc-input flex-1" />
                   <button type="button" className="cc-btn is-on" onClick={saveView} disabled={!viewName.trim()}>Save</button>
                 </div>
-                <p className="text-[11px] opacity-60">Keeps the lens, filters, queue tab and runway window. The page link also carries them, so you can share it.</p>
+                <p className="text-[11px] opacity-60 inline-flex items-center gap-1">
+                  Saved views
+                  <InfoButton title="Saved views" helpTopic="dashboard" label="About saved views">
+                    <p>Keeps the lens, filters, queue tab and runway window. The page link also carries them, so you can share it.</p>
+                  </InfoButton>
+                </p>
                 {views.length === 0 && <p className="text-xs opacity-60">No saved views yet.</p>}
                 <ul className="space-y-1">
                   {views.map((v) => (

@@ -55,7 +55,12 @@ export default function License() {
 
   return (
     <Layout title="License" allowWrite>
-      <PageHeader title="Panel License" description="Activate with a duration-bound license key from your vendor." icon={KeyRound} />
+      <PageHeader
+        title="Panel License"
+        icon={KeyRound}
+        infoTopic="license"
+        info={<p>Activate with a duration-bound license key from your vendor. Until a valid key is applied, every menu is visible but the panel stays read-only.</p>}
+      />
       <Flash message={error} type="error" onDismiss={() => setError('')} />
 
       <Card className="max-w-2xl" interactive>
@@ -78,7 +83,12 @@ export default function License() {
         </div>
 
         <div className="space-y-5">
-          <FormField label="Hardware ID" hint="Send this Hardware ID to your vendor. They will pick an expiration (30d / 90d / 1y / lifetime) when generating the key.">
+          <FormField
+            label="Hardware ID"
+            infoTitle="Hardware ID"
+            infoTopic="license"
+            info={<p>Send this Hardware ID to your vendor. They will pick an expiration (30d / 90d / 1y / lifetime) when generating the key.</p>}
+          >
             <div className="flex items-center gap-2">
               <code className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-700 font-mono text-sm">{info.hardwareId}</code>
               <button type="button" className="btn-secondary shrink-0" onClick={copyHwid}>

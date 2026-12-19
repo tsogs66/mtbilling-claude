@@ -6,7 +6,7 @@ import {
   Activity, CircleDot, TrendingUp, Wallet, Calendar, KeyRound, ShieldAlert, Copy, CheckCircle2,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, Progress, Stat, StatTile, SectionTitle, TabPills } from '../components/ui';
+import { Card, Progress, Stat, StatTile, SectionTitle, TabPills, InfoButton } from '../components/ui';
 import { api, peso } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 import { useAuth } from '../context/AuthContext';
@@ -267,10 +267,14 @@ function SystemOverviewUnlicensed() {
         </Card>
       </div>
 
-      <Card className="mt-5" title="Next step" icon={KeyRound}>
-        <p className="text-sm text-slate-600 mb-3">
-          Send your Hardware ID to your vendor, paste the license key on the License page, then the full panel menus unlock for your role.
-        </p>
+      <Card
+        className="mt-5"
+        title="Next step"
+        icon={KeyRound}
+        infoTopic="license"
+        infoTitle="License activation"
+        info={<p>Send your Hardware ID to your vendor, paste the license key on the License page, then the full panel menus unlock for your role.</p>}
+      >
         <Link to="/license" className="btn-primary inline-flex items-center gap-2" data-allow-write>
           <KeyRound size={16} /> Go to License
         </Link>
@@ -341,12 +345,17 @@ function DashboardLicensed({ onCommand }: { onCommand: () => void }) {
         <div className="snap-dash-hero-inner">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-cyan-300/90 mb-1.5">Live operations</p>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-white tracking-tight flex items-center gap-2">
               Account Status{current ? <span className="text-orange-300"> — {current.name}</span> : ''}
+              <InfoButton
+                title="Dashboard"
+                helpTopic="dashboard"
+                label="About Dashboard"
+                className="text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <p>Classic dashboard for subscriber health, cashflow, host vitals, router status, sales, and live traffic. Command Center stays one click away.</p>
+              </InfoButton>
             </h2>
-            <p className="mt-1.5 text-sm text-slate-400 max-w-xl">
-              Subscriber health, cashflow, and host vitals in one glass cockpit.
-            </p>
           </div>
           <button type="button" onClick={onCommand} className="snap-dash-hero-badge flex cursor-pointer">
             <Activity size={16} className="text-orange-300" />

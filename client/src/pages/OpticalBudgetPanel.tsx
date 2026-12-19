@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { ArrowDownCircle, Plus, Trash2, Download, Save } from 'lucide-react';
-import { Card, FormField, IconAction, MobileOverflowCluster } from '../components/ui';
+import { Card, FormField, IconAction, MobileOverflowCluster, InfoButton } from '../components/ui';
 import { api } from '../api';
 import {
   DEFAULT_CONNECTOR_DB,
@@ -265,12 +265,15 @@ export default function OpticalBudgetPanel({
   };
 
   return (
-    <Card title="Optical Budget" icon={ArrowDownCircle}>
-      <p className="text-xs text-slate-400 mb-4">
-        Simulates an OLT PON port through fiber spans, unbalanced FBT trunk and tap outputs, and balanced PLC
-        cassettes, including an end-of-line PLC. Downstream fiber is 1490 nm; upstream fiber is 1310 nm. Splitter
-        insertion loss is the reference value only — connectors and splices are counted on the span, once.
-      </p>
+    <Card
+      title="Optical Budget"
+      icon={ArrowDownCircle}
+      infoTopic="tech-tools"
+      infoTitle="Optical budget"
+      info={
+        <p>Simulates an OLT PON port through fiber spans, unbalanced FBT trunk and tap outputs, and balanced PLC cassettes, including an end-of-line PLC. Downstream fiber is 1490 nm; upstream fiber is 1310 nm. Splitter insertion loss is the reference value only — connectors and splices are counted on the span, once.</p>
+      }
+    >
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
         <FormField label="OLT PON Tx (dBm)" hint="Typical GPON +3 to +7">
@@ -517,9 +520,14 @@ export default function OpticalBudgetPanel({
         <Plus size={16} /> Add branch
       </button>
 
-      <h3 className="text-sm font-semibold text-slate-700 mb-2">Per-branch results</h3>
+      <h3 className="text-sm font-semibold text-slate-700 mb-2 inline-flex items-center gap-1">
+        Per-branch results
+        <InfoButton title="Optical budget branches" helpTopic="tech-tools" label="About optical budget branches">
+          <p>A direct OLT-to-NAP link and an end-of-line PLC cassette both compute with no splitter error.</p>
+        </InfoButton>
+      </h3>
       {result.branches.length === 0 ? (
-        <p className="text-sm text-slate-400">Add a branch to calculate. A direct OLT-to-NAP link and an end-of-line PLC cassette both compute with no splitter error.</p>
+        <p className="text-sm text-slate-400">Add a branch to calculate.</p>
       ) : (
         <div className="space-y-3">
           {result.branches.map((b) => (

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Share2, Shield, Route, FileCode2, RefreshCw, Plus, Trash2, Copy, Check, Router as RouterIcon, Radio } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Card, StatusBadge, TabBar, TabPills, DataTable, Toggle, MobileOverflowCluster } from '../components/ui';
+import { Card, StatusBadge, TabBar, TabPills, DataTable, Toggle, MobileOverflowCluster, InfoButton } from '../components/ui';
 import { api } from '../api';
 import { usePageTab } from '../lib/usePageTab';
 import { useRouterDevice } from '../context/RouterContext';
@@ -37,7 +37,20 @@ export default function Network() {
   return (
     <Layout title="Network Management">
       <div className="mb-4 space-y-2">
-        <TabBar tabs={[...TABS]} active={tab} onChange={setTab} />
+        <div className="flex items-center gap-1">
+          <TabBar tabs={[...TABS]} active={tab} onChange={setTab} className="flex-1 min-w-0" />
+          <InfoButton
+            title={tab === 'olt' ? 'OLTs' : 'Network routers'}
+            helpTopic={tab === 'olt' ? 'olts' : 'network-routers'}
+            label={tab === 'olt' ? 'About OLTs' : 'About network routers'}
+          >
+            {tab === 'olt' ? (
+              <p>OLT inventory and ONU/subscriber matching. An OLT without an address can be stored, but ONU reads stay unavailable until a host is set.</p>
+            ) : (
+              <p>Add each router with host, API user, and password. Live WAN, firewall, routes, and VLAN tabs read the selected device directly.</p>
+            )}
+          </InfoButton>
+        </div>
         {tab !== 'routers' && tab !== 'olt' && (
           <span className="block text-xs text-slate-500 md:text-right">
             {current ? (

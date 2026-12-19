@@ -55,15 +55,17 @@ export default function RogueMacs({ embedded = false }: { embedded?: boolean }) 
       <Card
         title="Unauthorized DHCP clients"
         icon={ShieldAlert}
+        infoTopic="ipoe"
+        infoTitle="Rogue MACs"
+        info={
+          <p>Compares live DHCP leases against known IPoE panel MACs and trusted entries. Unknown hardware can be blocked on the router.</p>
+        }
         right={
           <button className="btn-primary" onClick={scan} disabled={busy}>
             <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> {busy ? 'Scanning…' : 'Scan router'}
           </button>
         }
       >
-        <p className="text-sm text-slate-500 mb-3">
-          Compares live DHCP leases against known IPoE panel MACs and trusted entries. Unknown hardware can be blocked on the router.
-        </p>
         {msg && <p className="text-sm text-slate-600 mb-3">{msg}</p>}
         <DataTable
           columns={[

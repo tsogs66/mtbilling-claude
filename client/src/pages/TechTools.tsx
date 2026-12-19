@@ -99,6 +99,11 @@ export default function TechTools() {
       <Card
         title="Splitter Loss Reference"
         icon={Cable}
+        infoTopic="tech-tools"
+        infoTitle="Splitter loss reference"
+        info={
+          <p>Typical/reference insertion-loss values — verify against your actual hardware&apos;s datasheet for precision-critical budgets. Every row is editable.</p>
+        }
         right={
           <button
             className="btn-primary"
@@ -121,10 +126,6 @@ export default function TechTools() {
             onChange={(k) => setTypeTab(k as SplitterType)}
           />
         </div>
-        <p className="text-xs text-slate-400 mb-3">
-          Typical/reference insertion-loss values — verify against your actual hardware&apos;s datasheet for
-          precision-critical budgets. Every row is editable.
-        </p>
         <DataTable
           columns={[
             { key: 'ratio', label: 'Ratio' },
@@ -179,6 +180,11 @@ function AvailableNaps({ naps }: { naps: TopologyNap[] }) {
     <Card
       title="Available NAPs"
       icon={Boxes}
+      infoTopic="tech-tools"
+      infoTitle="Available NAPs"
+      info={
+        <p>Free ports per NAP box, computed from the live topology (splitter capacity minus assigned clients). Sorted by most available first — use this to pick where a new subscriber should land.</p>
+      }
       right={
         <input
           className="input w-full md:w-56"
@@ -188,10 +194,6 @@ function AvailableNaps({ naps }: { naps: TopologyNap[] }) {
         />
       }
     >
-      <p className="text-xs text-slate-400 mb-3">
-        Free ports per NAP box, computed from the live topology (splitter capacity minus assigned clients).
-        Sorted by most available first — use this to pick where a new subscriber should land.
-      </p>
       <DataTable
         columns={[
           { key: 'name', label: 'NAP' },
@@ -276,12 +278,15 @@ function TopologyDbmLookup({ naps, rows, splitters }: { naps: TopologyNap[]; row
   const health = signalHealth(rx, min, max);
 
   return (
-    <Card title="Topology Lookup" icon={Route}>
-      <p className="text-xs text-slate-400 mb-4">
-        Walks a NAP&apos;s upstream chain (OLT PON → fiber spans → FBT trunk or tap, or a PLC cassette → this NAP).
-        A box with no splitter is a direct connection: 0 dB of splitter loss, plus any fiber, connectors and splices
-        stored on that hop. Downstream fiber is 1490 nm; the upstream estimate uses 1310 nm.
-      </p>
+    <Card
+      title="Topology Lookup"
+      icon={Route}
+      infoTopic="tech-tools"
+      infoTitle="Topology lookup"
+      info={
+        <p>Walks a NAP&apos;s upstream chain (OLT PON → fiber spans → FBT trunk or tap, or a PLC cassette → this NAP). A box with no splitter is a direct connection: 0 dB of splitter loss, plus any fiber, connectors and splices stored on that hop. Downstream fiber is 1490 nm; the upstream estimate uses 1310 nm.</p>
+      }
+    >
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
         <FormField label="NAP">
           <select className="input" value={napId} onChange={(e) => setNapId(e.target.value ? Number(e.target.value) : '')}>

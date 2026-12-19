@@ -51,8 +51,9 @@ export default function ZeroTier() {
 
       <PageHeader
         title="ZeroTier Networks"
-        description="Configure ZeroTier controller access and view network status."
         icon={Globe}
+        infoTopic="zerotier"
+        info={<p>Configure ZeroTier controller access and view network status. Confirm the panel host and routers share the same ZeroTier network before relying on overlay IPs.</p>}
         actions={
           <button type="button" className="btn-secondary shrink-0" onClick={() => setSetupOpen((v) => !v)}>
             <Settings size={16} /> Setup

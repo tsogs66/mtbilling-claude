@@ -4,7 +4,7 @@ import { MapContainer, TileLayer, Marker, Polyline, Popup, Tooltip as LTooltip, 
 import L from 'leaflet';
 import { Search, SlidersHorizontal, Maximize2, Minimize2, Plus, Server, X, Route, MapPin, Undo2, Sparkles, Wrench, Trash2, ChevronDown } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Modal, ModalFooter, FormField } from '../components/ui';
+import { Modal, ModalFooter, FormField, InfoButton } from '../components/ui';
 import { api } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 import { FALLBACK_MAP_LAT, FALLBACK_MAP_LNG, normalizeMapCenter } from '../lib/mapDefaults';
@@ -676,7 +676,6 @@ function MapLocationPicker({
   return (
     <Modal
       title="Pick on Map"
-      subtitle="Click the map to set coordinates, or edit values below."
       onClose={onClose}
       maxWidth="xl"
       footer={
@@ -1405,9 +1404,10 @@ export default function ClientsMap() {
                 className="text-sm border border-slate-200 rounded-lg pl-8 pr-3 py-2 w-full md:w-64 lg:w-80 focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
             </div>
-            <span className="hidden lg:inline text-xs text-slate-400 max-w-md">
-              Cables: Online green · Offline red · Expired rose · Non-payment amber · Disabled gray (animated OLT → NAP → ONU)
-            </span>
+            <InfoButton title="Topology map" helpTopic="topology" label="About topology cables">
+              <p>Cables: Online green · Offline red · Expired rose · Non-payment amber · Disabled gray (animated OLT → NAP → ONU).</p>
+              <p>Place NAPs and clients, then draw cables so outages are visible on the plant. Click a client pin to jump to the subscriber record.</p>
+            </InfoButton>
           </div>
         </div>
 
@@ -1420,7 +1420,9 @@ export default function ClientsMap() {
               <div className="flex items-center gap-2 mb-2">
                 <MapPin size={15} className="text-brand-500" />
                 <h3 className="text-sm font-semibold text-slate-700">Default map coordinates</h3>
-                <span className="text-xs text-slate-400 ml-auto">Used by map picker when a device has no location yet</span>
+                <InfoButton title="Default map coordinates" helpTopic="topology" label="About default map coordinates">
+                  <p>Used by the map picker when a device has no location yet.</p>
+                </InfoButton>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
                 <FormField label="Default latitude">
@@ -1464,7 +1466,7 @@ export default function ClientsMap() {
             <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 mb-3">
               <TopoPanel
                 title="Server Configuration"
-                action={<span className="text-[11px] text-slate-400">Map location</span>}
+                action={null}
               >
                 {servers.length === 0 ? (
                   <p className="text-sm text-slate-400 py-4 text-center">No servers added.</p>
@@ -1695,7 +1697,12 @@ export default function ClientsMap() {
                     <option value="nap-client">NAP → Client</option>
                   </select>
                 </FormField>
-                <FormField label="From" hint="Only topology-linked nodes">
+                <FormField
+                  label="From"
+                  infoTitle="Cable from"
+                  infoTopic="topology"
+                  info={<p>Only topology-linked nodes can be chosen as the start of a cable path.</p>}
+                >
                   <select
                     className="input"
                     value={routeFrom}
@@ -1778,8 +1785,11 @@ export default function ClientsMap() {
                   Editing one street path for this topology link. Click the map to add waypoints · <b>Undo</b> removes the last point · Save when done.
                 </p>
               ) : (
-                <p className="text-xs text-slate-500 mt-2">
-                  One cable path per topology connection. Choose an existing Server/OLT/NAP/Client link, then Edit path.
+                <p className="text-xs text-slate-500 mt-2 inline-flex items-center gap-1">
+                  Cable paths
+                  <InfoButton title="Cable paths" helpTopic="topology" label="About cable paths">
+                    <p>One cable path per topology connection. Choose an existing Server/OLT/NAP/Client link, then Edit path.</p>
+                  </InfoButton>
                 </p>
               )}
             </div>
@@ -2465,10 +2475,11 @@ export default function ClientsMap() {
                         )}
                       </div>
                       {isAsymmetric && (
-                        <p className="text-xs text-slate-400">
-                          This box's own clients draw from its tap leg; a NAP cascaded off its through leg
-                          continues the trunk. If a downstream NAP is instead wired into a tap leg, set that on
-                          the downstream NAP's own "Upstream Connection" field.
+                        <p className="text-xs text-slate-400 inline-flex items-center gap-1">
+                          Tap vs through legs
+                          <InfoButton title="Asymmetric splitter" helpTopic="topology" label="About tap and through legs">
+                            <p>This box&apos;s own clients draw from its tap leg; a NAP cascaded off its through leg continues the trunk. If a downstream NAP is instead wired into a tap leg, set that on the downstream NAP&apos;s own &quot;Upstream Connection&quot; field.</p>
+                          </InfoButton>
                         </p>
                       )}
                     </div>
@@ -2535,12 +2546,19 @@ export default function ClientsMap() {
                 <FormField label="Name" required>
                   <input className="input" value={editNap.name || ''} onChange={(e) => setEditNap({ ...editNap, name: e.target.value })} />
                 </FormField>
-                <p className="text-xs text-slate-500">
-                  This pin is the same OLT as{' '}
+                <p className="text-xs text-slate-500 inline-flex items-center gap-1">
+                  Shared with{' '}
                   <Link to="/network?tab=olt" className="text-brand-600 hover:underline">Network → OLT</Link>
-                  . Saving here updates that record, including ONU scans and NOC. Web login stays on the Network form.
+                  <InfoButton title="OLT map pin" helpTopic="topology" label="About OLT map pin">
+                    <p>This pin is the same OLT as Network → OLT. Saving here updates that record, including ONU scans and NOC. Web login stays on the Network form.</p>
+                  </InfoButton>
                 </p>
-                <FormField label="IP Address / Host" hint="Management IP shared with Network → OLT.">
+                <FormField
+                  label="IP Address / Host"
+                  infoTitle="OLT host"
+                  infoTopic="olts"
+                  info={<p>Management IP shared with Network → OLT.</p>}
+                >
                   <input className="input font-mono" value={editNap.host || ''} onChange={(e) => setEditNap({ ...editNap, host: e.target.value })} placeholder="192.168.1.10" />
                 </FormField>
                 <div className="grid grid-cols-2 gap-3">
@@ -2568,7 +2586,13 @@ export default function ClientsMap() {
                   <FormField label="PON Ports">
                     <input className="input" type="number" value={editNap.ports ?? 8} onChange={(e) => setEditNap({ ...editNap, ports: Number(e.target.value) })} />
                   </FormField>
-                  <FormField label="PON Tx Power (dBm)" hint="Origin power for downstream budget math. Typical GPON: +3 to +7.">
+                  <FormField
+                    label="PON Tx Power (dBm)"
+                    hint="Typical GPON: +3 to +7"
+                    infoTitle="PON Tx power"
+                    infoTopic="tech-tools"
+                    info={<p>Origin power for downstream budget math.</p>}
+                  >
                     <input className="input" type="number" step="0.1" value={editNap.txDbm ?? ''} onChange={(e) => setEditNap({ ...editNap, txDbm: e.target.value === '' ? null : Number(e.target.value) })} />
                   </FormField>
                 </div>
@@ -2902,10 +2926,14 @@ function SplitterModal({
           </FormField>
           <FormField
             label="Ratio"
-            hint={
-              form.type === 'PLC'
-                ? 'Number of equal outputs — every port loses the same.'
-                : 'Through:tap percentages — the through leg carries the trunk on, the tap drops a lossier share.'
+            infoTitle="Splitter ratio"
+            infoTopic="topology"
+            info={
+              <p>
+                {form.type === 'PLC'
+                  ? 'Number of equal outputs — every port loses the same.'
+                  : 'Through:tap percentages — the through leg carries the trunk on, the tap drops a lossier share.'}
+              </p>
             }
           >
             <select className="input" value={form.ratio || ''} onChange={(e) => set({ ratio: e.target.value })}>
@@ -3250,8 +3278,11 @@ function UpstreamPortPicker({
       hint={
         data
           ? `${data.freeCount} of ${data.totalCount} lines free on ${data.name} (${data.type || '—'} ${data.ratio || '—'}).`
-          : 'One line carries one unit.'
+          : undefined
       }
+      infoTitle="Upstream port"
+      infoTopic="topology"
+      info={<p>One line carries one unit.</p>}
     >
       {error && <p className="text-xs text-rose-700">{error}</p>}
       {!error && data && lines.length === 0 && (
