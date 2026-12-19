@@ -251,7 +251,7 @@ export function PageHeader({
               <Icon size={20} className="hidden md:block" />
             </span>
           )}
-          <h2 className="font-display text-lg md:text-xl font-bold text-slate-900 tracking-tight truncate md:whitespace-normal md:overflow-visible">
+          <h2 className="font-display text-lg md:text-xl font-bold text-slate-900 tracking-tight leading-tight">
             {title}
           </h2>
         </div>

@@ -282,10 +282,8 @@ export default function Invoices() {
             title="Invoices & receivables"
             subtitle={loaded ? `${num(invoices.length)} invoices loaded \u00b7 ${num(openCount)} open \u00b7 ${num(overdueCount)} overdue` : 'Loading receivables'}
           >
-            <div className="w-full md:w-auto">
-              <SearchBox inputRef={searchRef} value={search} onChange={setSearch} placeholder="Invoice, customer or account" />
-            </div>
             <div className="hidden md:contents">
+              <SearchBox inputRef={searchRef} value={search} onChange={setSearch} placeholder="Invoice, customer or account" />
               <button type="button" className="cc-btn" onClick={() => load()} title="Refresh">
                 <RefreshCw size={14} />
               </button>
@@ -302,19 +300,22 @@ export default function Invoices() {
                 <Plus size={14} /> New invoice
               </button>
             </div>
-            <div className="flex md:hidden items-center gap-2 ml-auto">
-              <button type="button" className="cc-btn is-on shrink-0" onClick={() => setCreateOpen(true)}>
-                <Plus size={14} /> New
-              </button>
-              <OverflowActions
-                sheetTitle="Invoice actions"
-                actions={[
-                  { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: () => load(), allowWrite: true },
-                  { key: 'csv', label: 'Export CSV', icon: Download, onClick: exportCsv, disabled: rows.length === 0, allowWrite: true },
-                  { key: 'portal', label: 'Subscriber Portal', icon: KeyRound, to: '/subscriber-portal', allowWrite: true },
-                  { key: 'batch', label: batchBusy ? 'Generating…' : 'Batch generate', icon: Sparkles, onClick: batch, disabled: batchBusy, loading: batchBusy },
-                ]}
-              />
+            <div className="flex md:hidden w-full flex-col gap-2">
+              <SearchBox value={search} onChange={setSearch} placeholder="Invoice, customer or account" />
+              <div className="flex items-center gap-2 justify-end">
+                <button type="button" className="cc-btn is-on shrink-0" onClick={() => setCreateOpen(true)}>
+                  <Plus size={14} /> New
+                </button>
+                <OverflowActions
+                  sheetTitle="Invoice actions"
+                  actions={[
+                    { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: () => load(), allowWrite: true },
+                    { key: 'csv', label: 'Export CSV', icon: Download, onClick: exportCsv, disabled: rows.length === 0, allowWrite: true },
+                    { key: 'portal', label: 'Subscriber Portal', icon: KeyRound, to: '/subscriber-portal', allowWrite: true },
+                    { key: 'batch', label: batchBusy ? 'Generating…' : 'Batch generate', icon: Sparkles, onClick: batch, disabled: batchBusy, loading: batchBusy },
+                  ]}
+                />
+              </div>
             </div>
           </PageBar>
 
