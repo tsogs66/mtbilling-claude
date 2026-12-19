@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Download, Eraser, Loader2, Printer, RefreshCw, Trash2, X } from 'lucide-react';
 import Layout from '../components/Layout';
-import { Flash } from '../components/ui';
+import { Flash, OverflowActions } from '../components/ui';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import {
   Col, compactMoney, downloadCsv, money, moneyExact, num, PageBar, PanelHead, Popover, Reading, Readings, SearchBox, Seg, Table, TONE_VAR,
@@ -286,24 +286,51 @@ export default function SalesReport() {
 
         <header className="space-y-3">
           <PageBar title="Sales report" subtitle={`${rangeLabel} \u00b7 collected payments and what they were for`}>
-            <Seg label="Grouping" options={GROUPS} value={range} onChange={(k) => { setRange(k); setUseCustom(false); }} />
-            <label className="flex items-center gap-1.5 text-xs opacity-80">
-              From
-              <input type="date" className="cc-input" value={from} onChange={(e) => { setFrom(e.target.value); setUseCustom(true); }} />
-            </label>
-            <label className="flex items-center gap-1.5 text-xs opacity-80">
-              To
-              <input type="date" className="cc-input" value={to} onChange={(e) => { setTo(e.target.value); setUseCustom(true); }} />
-            </label>
-            {useCustom && (
-              <button type="button" className="cc-btn" onClick={() => setUseCustom(false)}>
-                <X size={13} /> Clear range
+            <div className="hidden md:contents">
+              <Seg label="Grouping" options={GROUPS} value={range} onChange={(k) => { setRange(k); setUseCustom(false); }} />
+              <label className="flex items-center gap-1.5 text-xs opacity-80">
+                From
+                <input type="date" className="cc-input" value={from} onChange={(e) => { setFrom(e.target.value); setUseCustom(true); }} />
+              </label>
+              <label className="flex items-center gap-1.5 text-xs opacity-80">
+                To
+                <input type="date" className="cc-input" value={to} onChange={(e) => { setTo(e.target.value); setUseCustom(true); }} />
+              </label>
+              {useCustom && (
+                <button type="button" className="cc-btn" onClick={() => setUseCustom(false)}>
+                  <X size={13} /> Clear range
+                </button>
+              )}
+              <button type="button" className="cc-btn" onClick={refresh} title="Refresh"><RefreshCw size={14} /></button>
+              <button type="button" className="cc-btn is-on" onClick={printReport} disabled={!sales}>
+                <Printer size={14} /> Print report
               </button>
-            )}
-            <button type="button" className="cc-btn" onClick={refresh} title="Refresh"><RefreshCw size={14} /></button>
-            <button type="button" className="cc-btn is-on" onClick={printReport} disabled={!sales}>
-              <Printer size={14} /> Print report
-            </button>
+            </div>
+            <div className="flex md:hidden w-full flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <Seg label="Grouping" options={GROUPS} value={range} onChange={(k) => { setRange(k); setUseCustom(false); }} />
+                <button type="button" className="cc-btn is-on ml-auto" onClick={printReport} disabled={!sales}>
+                  <Printer size={14} /> Print
+                </button>
+                <OverflowActions
+                  sheetTitle="Sales actions"
+                  actions={[
+                    { key: 'refresh', label: 'Refresh', icon: RefreshCw, onClick: refresh, allowWrite: true },
+                    ...(useCustom ? [{ key: 'clear', label: 'Clear range', icon: X, onClick: () => setUseCustom(false), allowWrite: true }] : []),
+                  ]}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1 text-xs opacity-80">
+                  From
+                  <input type="date" className="cc-input w-full" value={from} onChange={(e) => { setFrom(e.target.value); setUseCustom(true); }} />
+                </label>
+                <label className="flex flex-col gap-1 text-xs opacity-80">
+                  To
+                  <input type="date" className="cc-input w-full" value={to} onChange={(e) => { setTo(e.target.value); setUseCustom(true); }} />
+                </label>
+              </div>
+            </div>
           </PageBar>
 
           <Readings count={4}>

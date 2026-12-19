@@ -229,18 +229,37 @@ export function SectionTitle({ children, icon: Icon }: { children: ReactNode; ic
   );
 }
 
-export function PageHeader({ title, description, icon: Icon }: { title: string; description?: string; icon?: LucideIcon }) {
+export function PageHeader({
+  title,
+  description,
+  icon: Icon,
+  actions,
+}: {
+  title: string;
+  description?: string;
+  icon?: LucideIcon;
+  /** Optional header actions. Desktop stays inline; keep mobile clusters compact (primary + ⋯). */
+  actions?: ReactNode;
+}) {
   return (
-    <div className="mb-6 animate-fade-in-up">
-      <div className="flex items-center gap-3 mb-1">
-        {Icon && (
-          <span className="flex items-center justify-center w-10 h-10 rounded-xl bg-brand-50 text-brand-500 ring-1 ring-brand-500/20 shadow-[0_0_20px_-8px_rgba(249,115,22,0.65)]">
-            <Icon size={20} />
-          </span>
+    <div className={`mb-3 md:mb-6 animate-fade-in-up ${actions ? 'flex items-start md:items-center justify-between gap-2 md:gap-3' : ''}`}>
+      <div className="min-w-0">
+        <div className="flex items-center gap-2 md:gap-3 mb-0 md:mb-1">
+          {Icon && (
+            <span className="flex items-center justify-center w-8 h-8 md:w-10 md:h-10 rounded-xl bg-brand-50 text-brand-500 ring-1 ring-brand-500/20 shadow-[0_0_20px_-8px_rgba(249,115,22,0.65)] shrink-0">
+              <Icon size={18} className="md:hidden" />
+              <Icon size={20} className="hidden md:block" />
+            </span>
+          )}
+          <h2 className="font-display text-lg md:text-xl font-bold text-slate-900 tracking-tight leading-tight">
+            {title}
+          </h2>
+        </div>
+        {description && (
+          <p className="hidden md:block text-sm text-slate-500 max-w-3xl ml-[52px]">{description}</p>
         )}
-        <h2 className="font-display text-xl font-bold text-slate-900 tracking-tight">{title}</h2>
       </div>
-      {description && <p className="text-sm text-slate-500 max-w-3xl ml-[52px]">{description}</p>}
+      {actions ? <div className="shrink-0 flex items-center gap-2 flex-nowrap">{actions}</div> : null}
     </div>
   );
 }

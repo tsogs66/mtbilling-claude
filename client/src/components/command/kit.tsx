@@ -78,7 +78,7 @@ export function PageBar({ title, subtitle, children }: { title: string; subtitle
     <div className="flex flex-wrap items-center gap-2">
       <div className="mr-auto min-w-0">
         <h2 className="font-display text-xl font-bold tracking-tight sm:text-2xl">{title}</h2>
-        {subtitle && <p className="text-xs opacity-60">{subtitle}</p>}
+        {subtitle && <p className="hidden md:block text-xs opacity-60">{subtitle}</p>}
       </div>
       {children}
     </div>

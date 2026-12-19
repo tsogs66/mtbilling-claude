@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Globe2, RefreshCw, Users } from 'lucide-react';
 import Layout from '../components/Layout';
 import LiveTrafficDetailSheet from '../components/LiveTrafficDetailSheet';
-import { Card, TabBar, Toolbar, DataTable } from '../components/ui';
+import { Card, TabBar, Toolbar, ActionBar, DataTable } from '../components/ui';
 import { api } from '../api';
 import { formatBps } from '../lib/traffic';
 import { useRouterDevice } from '../context/RouterContext';
@@ -184,32 +184,67 @@ export default function UsageStats({ embedded = false }: { embedded?: boolean })
       )}
       <Card noPadding interactive className="overflow-hidden">
         <TabBar tabs={TABS} active={tab} onChange={setTab} className="px-2" />
-        <Toolbar
-          left={
-            <div className="text-sm text-slate-500">
-              Live MikroTik byte counters (deltas)
-              {current ? ` · ${current.name}` : ''}
-              {' · last '}
+        <div className="hidden md:block">
+          <Toolbar
+            left={
+              <div className="text-sm text-slate-500">
+                Live MikroTik byte counters (deltas)
+                {current ? ` · ${current.name}` : ''}
+                {' · last '}
+                <select
+                  className="input py-1 text-xs inline-block w-auto ml-1"
+                  value={days}
+                  onChange={(e) => setDays(Number(e.target.value))}
+                >
+                  <option value={1}>1 day</option>
+                  <option value={7}>7 days</option>
+                  <option value={30}>30 days</option>
+                </select>
+                {sampleCount > 0 && (
+                  <span className="ml-2 text-xs text-slate-400">{sampleCount} samples (24h)</span>
+                )}
+              </div>
+            }
+            right={
+              <button type="button" className="btn-secondary" onClick={poll} disabled={busy}>
+                <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Sample now
+              </button>
+            }
+          />
+        </div>
+        <div className="md:hidden">
+          <ActionBar
+            meta={
+              <>
+                Live counters
+                {current ? ` · ${current.name}` : ''}
+                {sampleCount > 0 ? ` · ${sampleCount} samples` : ''}
+              </>
+            }
+            filters={
               <select
-                className="input py-1 text-xs inline-block w-auto ml-1"
+                className="input py-1 text-xs w-full"
                 value={days}
                 onChange={(e) => setDays(Number(e.target.value))}
               >
-                <option value={1}>1 day</option>
-                <option value={7}>7 days</option>
-                <option value={30}>30 days</option>
+                <option value={1}>Last 1 day</option>
+                <option value={7}>Last 7 days</option>
+                <option value={30}>Last 30 days</option>
               </select>
-              {sampleCount > 0 && (
-                <span className="ml-2 text-xs text-slate-400">{sampleCount} samples (24h)</span>
-              )}
-            </div>
-          }
-          right={
-            <button type="button" className="btn-secondary" onClick={poll} disabled={busy}>
-              <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> Sample now
-            </button>
-          }
-        />
+            }
+            primary={{
+              key: 'sample',
+              label: 'Sample now',
+              shortLabel: 'Sample',
+              icon: RefreshCw,
+              onClick: poll,
+              disabled: busy,
+              loading: busy,
+              allowWrite: true,
+            }}
+            sheetTitle="Usage actions"
+          />
+        </div>
 
         {tab === 'users' && (
           <div className="p-4 pt-0">

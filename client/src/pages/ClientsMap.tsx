@@ -1372,29 +1372,37 @@ export default function ClientsMap() {
               <span className="text-slate-400"> ({stats.withoutLocation ?? 0} not shown)</span>
             </span>
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-nowrap md:flex-wrap w-full md:w-auto min-w-0">
             <button
               type="button"
-              className={`inline-flex items-center gap-2 text-sm border rounded-lg px-3 py-1.5 ${topoOpen ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
+              className={`inline-flex items-center gap-2 text-sm border rounded-lg px-3 py-1.5 shrink-0 ${topoOpen ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
               onClick={() => setTopoOpen((v) => !v)}
             >
-              <SlidersHorizontal size={15} /> Topology Config
+              <SlidersHorizontal size={15} /> <span className="hidden sm:inline">Topology Config</span><span className="sm:hidden">Config</span>
             </button>
             <button
               type="button"
               title="Simulate the current weather (rain/snow/sun/clouds/fog) across the whole map"
-              className={`inline-flex items-center gap-2 text-sm border rounded-lg px-3 py-1.5 ${weatherFxOn ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
+              className={`hidden md:inline-flex items-center gap-2 text-sm border rounded-lg px-3 py-1.5 ${weatherFxOn ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
               onClick={() => setWeatherFxOn((v) => !v)}
             >
               <Sparkles size={15} /> Weather FX
             </button>
-            <div className="relative">
+            <button
+              type="button"
+              title="Simulate the current weather (rain/snow/sun/clouds/fog) across the whole map"
+              className={`md:hidden inline-flex items-center justify-center text-sm border rounded-lg px-2.5 py-1.5 shrink-0 ${weatherFxOn ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 hover:bg-slate-50 text-slate-600'}`}
+              onClick={() => setWeatherFxOn((v) => !v)}
+            >
+              <Sparkles size={15} />
+            </button>
+            <div className="relative min-w-0 flex-1 md:flex-none">
               <Search size={15} className="absolute left-2.5 top-2.5 text-slate-400" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search name, username, account#, address..."
-                className="text-sm border border-slate-200 rounded-lg pl-8 pr-3 py-2 w-40 sm:w-64 lg:w-80 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                className="text-sm border border-slate-200 rounded-lg pl-8 pr-3 py-2 w-full md:w-64 lg:w-80 focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
             </div>
             <span className="hidden lg:inline text-xs text-slate-400 max-w-md">

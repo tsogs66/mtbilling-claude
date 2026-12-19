@@ -11,7 +11,7 @@ import {
 import Layout from '../components/Layout';
 import { usePageTab } from '../lib/usePageTab';
 import {
-  Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, PageHeader, StatTile, LoadingPage, TabBar,
+  Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, PageHeader, StatTile, LoadingPage, TabBar, TabPills, MobileOverflowCluster,
 } from '../components/ui';
 import { api } from '../api';
 
@@ -109,6 +109,41 @@ export default function Noc() {
     const t = setInterval(() => load(false), 5 * 60 * 1000);
     return () => clearInterval(t);
   }, []);
+
+  const openAddDevice = () =>
+    setEdit({
+      name: '',
+      kind: 'switch',
+      host: '',
+      ports: '22,80,443',
+      snmpPort: 161,
+      snmpCommunity: 'public',
+      sshPort: 22,
+      sshUser: '',
+      sshPass: '',
+      notes: '',
+    });
+
+  const runScan = async () => {
+    setScanning(true);
+    setScanResult(null);
+    setScanPick(new Set());
+    try {
+      const r = await api.post('/noc/scan', { hops: 2 }, { timeout: 120000 });
+      setScanResult(r.data);
+      setScanPick(
+        new Set(
+          (r.data.devices || [])
+            .filter((d: any) => !d.alreadyMonitored)
+            .map((d: any) => d.host)
+        )
+      );
+    } catch (e: any) {
+      alert(e?.response?.data?.error || 'Network scan failed');
+    } finally {
+      setScanning(false);
+    }
+  };
 
   const selectDevice = async (d: any) => {
     setSelected(d);
@@ -254,66 +289,57 @@ export default function Noc() {
           </button>
         </div>
       )}
-      <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
-        <PageHeader
-          title="NOC Suite"
-          description="5‑minute uptime health and device inventory. SSH sessions open in Network Terminal with this device selected."
-          icon={Activity}
-        />
-        <div className="flex gap-2 flex-wrap">
-          <button type="button" className="btn-secondary text-sm" onClick={() => load(true)} disabled={busy}>
-            <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Live probe
-          </button>
-          <button
-            type="button"
-            className="btn-secondary text-sm"
-            disabled={scanning}
-            onClick={async () => {
-              setScanning(true);
-              setScanResult(null);
-              setScanPick(new Set());
-              try {
-                const r = await api.post('/noc/scan', { hops: 2 }, { timeout: 120000 });
-                setScanResult(r.data);
-                setScanPick(
-                  new Set(
-                    (r.data.devices || [])
-                      .filter((d: any) => !d.alreadyMonitored)
-                      .map((d: any) => d.host)
-                  )
-                );
-              } catch (e: any) {
-                alert(e?.response?.data?.error || 'Network scan failed');
-              } finally {
-                setScanning(false);
-              }
-            }}
-          >
-            <ScanSearch size={14} className={scanning ? 'animate-pulse' : ''} />
-            {scanning ? 'Scanning…' : 'Scan network (2 hops)'}
-          </button>
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() =>
-              setEdit({
-                name: '',
-                kind: 'switch',
-                host: '',
-                ports: '22,80,443',
-                snmpPort: 161,
-                snmpCommunity: 'public',
-                sshPort: 22,
-                sshUser: '',
-                sshPass: '',
-                notes: '',
-              })
+      <PageHeader
+        title="NOC Suite"
+        description="5‑minute uptime health and device inventory. SSH sessions open in Network Terminal with this device selected."
+        icon={Activity}
+        actions={
+          <MobileOverflowCluster
+            sheetTitle="NOC actions"
+            primary={
+              <button type="button" className="btn-primary px-3 text-xs sm:text-sm" onClick={openAddDevice}>
+                <Plus size={16} /> Add
+              </button>
             }
+            actions={[
+              {
+                key: 'probe',
+                label: 'Live probe',
+                icon: RefreshCw,
+                onClick: () => load(true),
+                disabled: busy,
+                loading: busy,
+                allowWrite: true,
+              },
+              {
+                key: 'scan',
+                label: scanning ? 'Scanning…' : 'Scan network (2 hops)',
+                icon: ScanSearch,
+                onClick: () => { void runScan(); },
+                disabled: scanning,
+                loading: scanning,
+                loadingLabel: 'Scanning…',
+              },
+            ]}
           >
-            <Plus size={16} /> Add device
-          </button>
-        </div>
-      </div>
+            <button type="button" className="btn-secondary text-sm" onClick={() => load(true)} disabled={busy}>
+              <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> Live probe
+            </button>
+            <button
+              type="button"
+              className="btn-secondary text-sm"
+              disabled={scanning}
+              onClick={() => { void runScan(); }}
+            >
+              <ScanSearch size={14} className={scanning ? 'animate-pulse' : ''} />
+              {scanning ? 'Scanning…' : 'Scan network (2 hops)'}
+            </button>
+            <button type="button" className="btn-primary" onClick={openAddDevice}>
+              <Plus size={16} /> Add device
+            </button>
+          </MobileOverflowCluster>
+        }
+      />
 
       {scanResult && (
         <Card
@@ -464,22 +490,36 @@ export default function Noc() {
 
       {view === 'devices' && (
       <>
-      <div className="flex gap-2 mb-4 flex-wrap">
-        {([
-          ['all', 'All'],
-          ['online', 'Online'],
-          ['offline', 'Offline'],
-          ['custom', 'Custom only'],
-        ] as const).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            className={filter === k ? 'btn-primary text-sm' : 'btn-secondary text-sm'}
-            onClick={() => setFilter(k)}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="mb-4">
+        <div className="hidden md:flex gap-2 flex-wrap">
+          {([
+            ['all', 'All'],
+            ['online', 'Online'],
+            ['offline', 'Offline'],
+            ['custom', 'Custom only'],
+          ] as const).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={filter === k ? 'btn-primary text-sm' : 'btn-secondary text-sm'}
+              onClick={() => setFilter(k)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="md:hidden">
+          <TabPills
+            tabs={[
+              { key: 'all', label: 'All' },
+              { key: 'online', label: 'Online' },
+              { key: 'offline', label: 'Offline' },
+              { key: 'custom', label: 'Custom only' },
+            ]}
+            active={filter}
+            onChange={(k) => setFilter(k as typeof filter)}
+          />
+        </div>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-5">
@@ -578,30 +618,72 @@ export default function Noc() {
                     </div>
                   )}
                 </dl>
-                <div className="flex flex-wrap gap-2 mt-4">
-                  {selected.source === 'custom' && (
-                    <>
+                <div className="mt-4">
+                  <div className="hidden md:flex flex-wrap gap-2">
+                    {selected.source === 'custom' && (
+                      <>
+                        <button type="button" className="btn-secondary text-sm" onClick={() => setEdit(selected)}>
+                          <Pencil size={14} /> Edit
+                        </button>
+                        <button type="button" className="btn-secondary text-sm text-rose-600" onClick={() => del(selected.id)}>
+                          <Trash2 size={14} /> Delete
+                        </button>
+                      </>
+                    )}
+                    {canSsh && (
+                      <Link
+                        to={networkTerminalHref(selected)}
+                        className="btn-primary text-sm inline-flex items-center gap-1"
+                      >
+                        <TerminalSquare size={14} /> Open in Network Terminal
+                      </Link>
+                    )}
+                    {selected.source === 'custom' && !canSsh && (
                       <button type="button" className="btn-secondary text-sm" onClick={() => setEdit(selected)}>
-                        <Pencil size={14} /> Edit
+                        Set SSH credentials
                       </button>
-                      <button type="button" className="btn-secondary text-sm text-rose-600" onClick={() => del(selected.id)}>
-                        <Trash2 size={14} /> Delete
-                      </button>
-                    </>
-                  )}
-                  {canSsh && (
-                    <Link
-                      to={networkTerminalHref(selected)}
-                      className="btn-primary text-sm inline-flex items-center gap-1"
+                    )}
+                  </div>
+                  <div className="md:hidden">
+                    <MobileOverflowCluster
+                      sheetTitle="Device actions"
+                      primary={
+                        canSsh ? (
+                          <Link
+                            to={networkTerminalHref(selected)}
+                            className="btn-primary text-sm inline-flex items-center gap-1"
+                          >
+                            <TerminalSquare size={14} /> Terminal
+                          </Link>
+                        ) : selected.source === 'custom' ? (
+                          <button type="button" className="btn-secondary text-sm" onClick={() => setEdit(selected)}>
+                            <Pencil size={14} /> Set SSH
+                          </button>
+                        ) : undefined
+                      }
+                      actions={[
+                        ...(selected.source === 'custom'
+                          ? [
+                              {
+                                key: 'edit',
+                                label: canSsh ? 'Edit' : 'Set SSH credentials',
+                                icon: Pencil,
+                                onClick: () => setEdit(selected),
+                              },
+                              {
+                                key: 'delete',
+                                label: 'Delete',
+                                icon: Trash2,
+                                onClick: () => del(selected.id),
+                                destructive: true,
+                              },
+                            ]
+                          : []),
+                      ]}
                     >
-                      <TerminalSquare size={14} /> Open in Network Terminal
-                    </Link>
-                  )}
-                  {selected.source === 'custom' && !canSsh && (
-                    <button type="button" className="btn-secondary text-sm" onClick={() => setEdit(selected)}>
-                      Set SSH credentials
-                    </button>
-                  )}
+                      {null}
+                    </MobileOverflowCluster>
+                  </div>
                 </div>
               </Card>
 
