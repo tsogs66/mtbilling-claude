@@ -44,6 +44,10 @@ const clock = () => now;
   const third = await cache.read('a', load);
   assert.equal(third.cached, false, 'expired, so the loader ran');
   assert.equal(calls, 2);
+
+  now += 61_000;
+  assert.equal(cache.peek('a'), undefined, 'peek still hides an expired value');
+  assert.equal(cache.peekLast('a')?.value, 42, 'peekLast keeps the last reading for cache-only badges');
 }
 
 // ── Keys are independent ────────────────────────────────────────────────────

@@ -44,6 +44,10 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/isp\/finance(\/|$)/, perms: ['sales', 'invoices', 'finance'] },
   // Pushing config to a customer's router is a network action, not a billing one.
   { re: /^\/isp\/subscribers\/\d+\/cpe(\/|$)/, perms: ['network', 'tech-tools'] },
+  // ONU reboot (TR-069 or OLT) is the same class of plant action as a CPE push.
+  { re: /^\/isp\/subscribers\/\d+\/onu-reboot(\/|$)/, perms: ['network', 'tech-tools'] },
+  // Combined subscriber drawer: billing staff and field techs both open it.
+  { re: /^\/isp\/subscribers\/\d+\/network(\/|$)/, perms: ['pppoe', 'network', 'tech-tools'] },
   // Public area notices are published from Outage Monitor (uptime) and used to
   // live on Operations Desk (pppoe). Either permission may post or clear them.
   { re: /^\/isp\/outages(\/|$)/, perms: ['pppoe', 'uptime'] },
@@ -53,6 +57,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/acs(\/|$)/, perms: ['network'] },
   // OLTs live on the Network page; the SNMP scan reaches plant equipment, so
   // it takes the same gate rather than being open to any authenticated role.
+  // ONU reboot from the OLT panel: field techs with tech-tools may do this too.
+  { re: /^\/olts\/\d+\/onus\/reboot(\/|$)/, perms: ['network', 'tech-tools'] },
   { re: /^\/olts(\/|$)/, perms: ['network'] },
   // A NAP's subscriber list is subscriber data, so it is gated like /pppoe —
   // but a field tech with network/tech-tools access is exactly who needs it.

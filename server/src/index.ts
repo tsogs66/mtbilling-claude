@@ -92,7 +92,12 @@ import {
   readOltPublic,
   updateLinkedOlt,
 } from './oltLink.js';
-import { pollOltOnus } from './oltOnu.js';
+import { pollAndCacheOltOnus } from './onuPollCache.js';
+import {
+  attachCachedOptical,
+  rebootOltOnuByIndex,
+  SubscriberNetworkError,
+} from './subscriberNetwork.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
 import {
@@ -205,7 +210,6 @@ import { initGenieacs, startAcsAutolinkScheduler, acsAfterSubscriberUpsert } fro
 import { acsRouter } from './acsRouter.js';
 import { requiredPermissionsForApiPath } from './apiPermissions.js';
 import { assertPortFree, unitPortMap } from './topologyPorts.js';
-import { TtlCache } from './ttlCache.js';
 import { initIspDesk, ispDeskRouter, publicIspRouter } from './ispDesk.js';
 import { initNoc, nocRouter, startNocMonitor } from './noc.js';
 import { cashierRouter, publicCashierRouter, cashierLoginExtras } from './cashier.js';
@@ -1852,20 +1856,22 @@ app.get('/api/pppoe/users', async (req, res) => {
   });
 
   res.json(
-    rows.map((u) => {
-      const usage = usage24h.get(pppNameKey(u.username));
-      return {
-        ...u,
-        live,
-        panelStatus: u.panelStatus ?? u.status,
-        nonpaymentSince: u.nonpaymentSince ?? null,
-        expirationProfile: u.expirationProfile ?? null,
-        downloadBps: u.downloadBps ?? 0,
-        uploadBps: u.uploadBps ?? 0,
-        usage24hRx: usage?.rxBytes ?? 0,
-        usage24hTx: usage?.txBytes ?? 0,
-      };
-    })
+    attachCachedOptical(
+      rows.map((u) => {
+        const usage = usage24h.get(pppNameKey(u.username));
+        return {
+          ...u,
+          live,
+          panelStatus: u.panelStatus ?? u.status,
+          nonpaymentSince: u.nonpaymentSince ?? null,
+          expirationProfile: u.expirationProfile ?? null,
+          downloadBps: u.downloadBps ?? 0,
+          uploadBps: u.uploadBps ?? 0,
+          usage24hRx: usage?.rxBytes ?? 0,
+          usage24hTx: usage?.txBytes ?? 0,
+        };
+      })
+    )
   );
 });
 
@@ -4175,6 +4181,7 @@ app.get('/api/ipoe/leases', async (req, res) => {
         email: meta?.email || '',
         contact: meta?.contact || '',
         subscriberId: subscriberIdForLease(mac, meta, subscribers),
+        pppoe_user_id: subscriberIdForLease(mac, meta, subscribers),
       };
     });
 
@@ -4199,7 +4206,14 @@ app.get('/api/ipoe/leases', async (req, res) => {
     const filtered =
       filter === 'online' ? mapped.filter((x) => x.online && !x.blocked) : filter === 'offline' ? mapped.filter((x) => !x.online || x.blocked) : mapped;
 
-    res.json({ leases: filtered, live: true, routerId: router.id, routerName: router.name, plans, profiles });
+    res.json({
+      leases: attachCachedOptical(filtered),
+      live: true,
+      routerId: router.id,
+      routerName: router.name,
+      plans,
+      profiles,
+    });
   } catch (e: any) {
     res.status(502).json({
       error: e?.message || 'Could not fetch DHCP leases from MikroTik',
@@ -4349,6 +4363,8 @@ app.post('/api/ipoe/leases/:mac/ensure-subscriber', (req, res) => {
     const user = ensureIpoeSubscriber(mac, Number(req.body?.routerId) || null);
     res.json({
       id: user.id,
+      pppoe_user_id: user.id,
+      subscriberId: user.id,
       username: user.username,
       customer: user.customer_name,
       account: user.account_number,
@@ -4907,23 +4923,12 @@ app.post('/api/olts/discover', async (req, res) => {
 /**
  * Live per-ONU status from the OLT's own web API: optical power, distance,
  * running state, matched to subscribers by MAC. Read-only.
- */
-/**
- * Cache of ONU reads, keyed by OLT.
  *
- * A full read is one list call plus one detail call per ONU — about ninety
- * requests against live production plant. The panel shows this table on page
- * load rather than behind a button, so without a cache every visit, tab
- * switch and poll would re-run all of it. Reads inside the window are served
- * from memory; `?refresh=1` forces a fresh one.
- *
- * A read already in flight is shared instead of started twice, so several
- * browsers opening the page at once still produce one conversation with the
- * OLT.
+ * Cache of ONU reads, keyed by OLT. A full read is one list call plus one
+ * detail call per ONU — about ninety requests against live production plant.
+ * Reads inside the window are served from memory; `?refresh=1` forces a
+ * fresh one. The same cache feeds subscriber optical badges.
  */
-const ONU_CACHE_TTL_MS = 60_000;
-const onuCache = new TtlCache<number, any>(ONU_CACHE_TTL_MS);
-
 app.get('/api/olts/:id/onus', async (req, res) => {
   const row = readOltAccess(db, Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'OLT not found' });
@@ -4932,50 +4937,41 @@ app.get('/api/olts/:id/onus', async (req, res) => {
   if (!baseUrl) {
     return res.status(400).json({ error: 'Set the OLT web address (or host) before reading ONUs.' });
   }
-  const cacheKey = Number(req.params.id);
   const wantFresh = req.query.refresh === '1';
-  // Only a plain read is cacheable; a narrowed or re-tuned read is its own query.
-  const cacheable = !wantFresh && req.query.limit == null && req.query.macTolerance == null;
-  if (wantFresh) onuCache.invalidate(cacheKey);
   try {
     const limit = req.query.limit != null ? Math.max(1, Number(req.query.limit)) : undefined;
-    // Everything the OLT costs us lives inside this, so a cached read pays
-    // none of it — including the router round trip for caller-ids.
-    const poll = async () => {
-      // Live PPPoE caller-ids let an ONU be matched to whoever is dialled in
-      // on it, which is how most subscribers get a name against their optical
-      // reading — few have a cpe_mac recorded.
-      let callerIds: Map<string, string> | undefined;
-      if (req.query.callerIds !== '0') {
-        try {
-          const { buildCallerIdMapFromMikrotik } = await import('./acsAutolink.js');
-          callerIds = await buildCallerIdMapFromMikrotik();
-        } catch {
-          /* a slow or unreachable router must not cost the whole ONU read */
-        }
-      }
-      return pollOltOnus(
-        {
-          baseUrl,
-          cookie: row.webCookie || null,
-          cfAccessClientId: row.webCfClientId || null,
-          cfAccessClientSecret: row.webCfClientSecret || null,
-          basicUser: row.webBasicUser || null,
-          basicPass: row.webBasicPass || null,
-        },
-        {
-          limit,
-          callerIds,
-          macTolerance: req.query.macTolerance != null ? Number(req.query.macTolerance) : undefined,
-        }
-      );
-    };
-    // A narrowed or re-tuned read is its own query, so it bypasses the cache.
-    if (!cacheable) return res.json({ ...(await poll()), cached: false, ageSec: 0 });
-    const read = await onuCache.read(cacheKey, poll);
+    const read = await pollAndCacheOltOnus(Number(req.params.id), {
+      refresh: wantFresh,
+      limit,
+      macTolerance: req.query.macTolerance != null ? Number(req.query.macTolerance) : undefined,
+      callerIds: req.query.callerIds !== '0',
+    });
     res.json({ ...read.value, cached: read.cached, ageSec: read.ageSec });
   } catch (e: any) {
     res.status(502).json({ error: e?.message || 'Could not read ONUs from the OLT' });
+  }
+});
+
+/**
+ * Reboot one ONU on this OLT. The MAC at (ponId, onuId) is re-read first so a
+ * shifted index cannot reboot the wrong subscriber.
+ */
+app.post('/api/olts/:id/onus/reboot', async (req: AuthedRequest, res) => {
+  try {
+    const out = await rebootOltOnuByIndex({
+      oltId: Number(req.params.id),
+      ponId: String(req.body?.ponId || ''),
+      onuId: Number(req.body?.onuId),
+      expectedMac: String(req.body?.expectedMac || req.body?.mac || ''),
+      role: req.user?.role || null,
+      username: req.user?.username || null,
+    });
+    res.json(out);
+  } catch (e: unknown) {
+    if (e instanceof SubscriberNetworkError) {
+      return res.status(e.status).json({ error: e.message, code: e.code });
+    }
+    res.status(502).json({ error: e instanceof Error ? e.message : 'onu-reboot-failed' });
   }
 });
 
@@ -5289,7 +5285,8 @@ app.get('/api/naps/:id/subscribers', (req, res) => {
     .prepare(
       `SELECT u.id, u.username, u.customer_name AS customer, u.status, u.online, u.service,
               u.profile AS plan, u.plc_port AS plcPort, u.address, u.contact, u.cpe_mac AS cpeMac,
-              u.onu_serial AS onuSerial, u.subscription_due AS due, u.lat, u.lng
+              u.onu_serial AS onuSerial, u.acs_device_id AS acsDeviceId,
+              u.subscription_due AS due, u.lat, u.lng
        FROM pppoe_users u
        WHERE u.nap_id = ?
        ORDER BY CAST(COALESCE(NULLIF(u.plc_port, ''), '999') AS INTEGER), u.customer_name, u.username`
@@ -5301,7 +5298,7 @@ app.get('/api/naps/:id/subscribers', (req, res) => {
     online: rows.filter((r) => r.online).length,
     usedPorts: rows.length,
     freePorts: Math.max(0, (nap.ports || 0) - rows.length),
-    subscribers: rows,
+    subscribers: attachCachedOptical(rows),
   });
 });
 
