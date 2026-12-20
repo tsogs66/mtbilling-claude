@@ -3504,7 +3504,7 @@ app.get('/api/pppoe/active', async (req, res) => {
     const { secrets, sessions } = liveData;
     const users = db
       .prepare(
-        `SELECT username, customer_name AS customer, profile FROM pppoe_users WHERE service = ? AND router_id = ?`
+        `SELECT id, username, customer_name AS customer, profile FROM pppoe_users WHERE service = ? AND router_id = ?`
       )
       .all(service, router.id) as any[];
     const byUser = new Map(users.map((u) => [pppNameKey(u.username), u]));
@@ -3542,6 +3542,7 @@ app.get('/api/pppoe/active', async (req, res) => {
       const secretProfile = String(sec?.profile || '').trim();
       return {
         username: s.name,
+        subscriberId: u?.id ?? null,
         customer: u?.customer || s.name,
         profile: secretProfile || '—',
         address: s.address,

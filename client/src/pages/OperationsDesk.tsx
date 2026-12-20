@@ -3,9 +3,11 @@ import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, InfoButton, SearchInput, TabPills } from '../components/ui';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
+import { SubscriberNetworkDetails, useSubscriberNetwork } from '../components/SubscriberInfoDrawer';
 import { api, peso } from '../api';
 import { openReceiptForPrint } from '../lib/receiptPrint';
 import { useAuth } from '../context/AuthContext';
+import { RefreshCw } from 'lucide-react';
 
 const TABS = [
   ['subscriber', 'Subscriber', 'pppoe'],
@@ -87,6 +89,8 @@ function SubscriberTab({ initialId }: { initialId: number }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [receiptPreview, setReceiptPreview] = useState<any | null>(null);
+  const networkId = Number(hub?.user?.id || initialId || 0) || null;
+  const network = useSubscriberNetwork(networkId);
 
   useEffect(() => {
     if (initialId > 0) {
@@ -244,19 +248,34 @@ function SubscriberTab({ initialId }: { initialId: number }) {
         </ul>
       </Card>
       <Card className="lg:col-span-3 p-4 space-y-3">
-        {!u && !err && <p className="text-sm text-slate-500">Search a subscriber. PPPoE rows also open this page.</p>}
+        {!u && !err && <p className="text-sm text-slate-500">Search a subscriber to open the full record.</p>}
         <Flash message={err} type="error" onDismiss={() => setErr('')} />
         {u && (
           <>
-            <div>
-              <h2 className="text-lg font-semibold">{u.customer_name || u.username}</h2>
-              <p className="text-xs text-slate-500">
-                {u.username} · {u.profile || 'no plan'} · due {u.subscription_due || '—'} · {hub.daysPastDue != null && hub.daysPastDue >= 0 ? `${hub.daysPastDue} days past due` : 'current'}
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                NAP {hub.nap?.name || '—'} · ONU {u.onu_serial || '—'} · CPE {u.acs_device_id || 'not linked'} · balance plan {peso(Number(u.price) || 0)}
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold">{u.customer_name || u.username}</h2>
+                <p className="text-xs text-slate-500">
+                  {u.username} · {u.profile || 'no plan'} · due {u.subscription_due || '—'} · {hub.daysPastDue != null && hub.daysPastDue >= 0 ? `${hub.daysPastDue} days past due` : 'current'}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  NAP {hub.nap?.name || '—'} · ONU {u.onu_serial || '—'} · CPE {u.acs_device_id || 'not linked'} · balance plan {peso(Number(u.price) || 0)}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary text-xs inline-flex items-center gap-1 shrink-0"
+                disabled={network.loading || network.refreshing}
+                onClick={() => void network.reload(true)}
+                title="Refresh live OLT / network data"
+              >
+                <RefreshCw size={13} className={network.refreshing ? 'animate-spin' : ''} />
+                Refresh
+              </button>
             </div>
+            {network.error && <p className="text-xs text-rose-700">{network.error}</p>}
+            {network.loading && !network.data && <p className="text-xs text-slate-400">Loading network details…</p>}
+            {network.data && <SubscriberNetworkDetails data={network.data} />}
             {msg && <p className="text-xs text-emerald-700">{msg}</p>}
             <div className="grid sm:grid-cols-2 gap-3">
               {canTakeMoney && (

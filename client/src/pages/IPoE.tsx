@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Trash2,
   RefreshCw, Lock, Unlock, Banknote, Loader2, ClipboardCheck, FileDown, FileUp,
-  Send, Link2, Mail, MessageSquare, ShieldAlert,
+  Send, Link2, Mail, MessageSquare, ShieldAlert, Eye,
 } from 'lucide-react';
+import OpticalRxBadge from '../components/OpticalRxBadge';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import Layout from '../components/Layout';
 import {
   StatusBadge, TabBar, ActionBar, DataTable, IconAction, Toast,
@@ -42,7 +44,6 @@ const TABS = [
 const IPOE_TAB_KEYS = TABS.map((t) => t.key);
 
 export default function IPoE() {
-  const navigate = useNavigate();
   const [, setSearchParams] = useSearchParams();
   const [tab, setTabState] = useState(() => {
     try {
@@ -91,6 +92,7 @@ export default function IPoE() {
   const [recheckJob, setRecheckJob] = useState<IpoeRecheckJob | null>(null);
   const [payLinkFor, setPayLinkFor] = useState<any | null>(null);
   const [payLinkBusy, setPayLinkBusy] = useState(false);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
   const { current } = useRouterDevice();
@@ -330,14 +332,17 @@ export default function IPoE() {
 
   const openSubscriber = async (lease: any) => {
     try {
-      if (lease.subscriberId) {
-        navigate(`/ops?subscriber=${lease.subscriberId}`);
+      const existing = Number(lease.subscriberId || lease.pppoe_user_id || 0);
+      if (existing > 0) {
+        setInfoSubscriberId(existing);
         return;
       }
       const r = await api.post(`/ipoe/leases/${encodeURIComponent(lease.mac)}/ensure-subscriber`, {
         routerId: current?.id,
       });
-      navigate(`/ops?subscriber=${r.data.id}`);
+      const id = Number(r.data.subscriberId || r.data.id || r.data.pppoe_user_id || 0);
+      if (id > 0) setInfoSubscriberId(id);
+      else showToast('Could not open subscriber record');
     } catch (e: any) {
       showToast(e?.response?.data?.error || 'Could not open subscriber record');
     }
@@ -431,6 +436,7 @@ export default function IPoE() {
 
   const leaseColumns = [
     { key: 'name', label: 'Name' },
+    { key: 'optical', label: 'Optical RX' },
     { key: 'address', label: 'IP Address' },
     { key: 'mac', label: 'MAC' },
     { key: 'host', label: 'Host' },
@@ -453,6 +459,7 @@ export default function IPoE() {
     key: l.id || l.mac,
     sortValues: {
       name: l.name,
+      optical: l.optical?.rxDbm ?? null,
       address: l.address,
       mac: l.mac,
       host: l.host,
@@ -474,6 +481,7 @@ export default function IPoE() {
       >
         {l.name}
       </button>,
+      <OpticalRxBadge optical={l.optical} />,
       <span className="font-mono text-xs">{l.address}</span>,
       <span className="font-mono text-xs">{l.mac}</span>,
       l.host,
@@ -499,6 +507,7 @@ export default function IPoE() {
       <span className="text-xs font-mono">{l.expires || '—'}</span>,
       <span className="text-xs font-mono">{l.lastSeen || '—'}</span>,
       <div className="flex justify-end gap-1">
+        <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => void openSubscriber(l)} />
         <IconAction icon={Send} title="Send pay link" tone="sky" onClick={() => setPayLinkFor(l)} />
         <IconAction icon={Pencil} title="Edit" tone="sky" onClick={() => setEditLease(l)} />
         <IconAction icon={Banknote} title="Payment" tone="emerald" onClick={() => setPayLease(l)} />
@@ -1076,6 +1085,7 @@ export default function IPoE() {
       )}
 
       <Toast message={toast} />
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
     </Layout>
   );
 }
