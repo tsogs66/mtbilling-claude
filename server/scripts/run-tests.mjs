@@ -44,6 +44,7 @@ const SUITES = {
     'src/ttlCache.test.ts',
     'src/olt.test.ts',
     'src/oltOnu.test.ts',
+    'src/subscriberNetwork.test.ts',
     'src/oltLink.test.ts',
     'src/dbSync.test.ts',
   ],

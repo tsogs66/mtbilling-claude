@@ -34,10 +34,18 @@ export class TtlCache<K, T> {
     const hit = this.entries.get(key);
     if (!hit) return undefined;
     const age = this.now() - hit.at;
-    if (age >= this.ttlMs) {
-      this.entries.delete(key);
-      return undefined;
-    }
+    if (age >= this.ttlMs) return undefined;
+    return { value: hit.value, cached: true, ageSec: Math.round(age / 1000) };
+  }
+
+  /**
+   * Last stored value even after the window expired. List badges and the
+   * subscriber drawer read this so they never start a live OLT poll.
+   */
+  peekLast(key: K): CacheRead<T> | undefined {
+    const hit = this.entries.get(key);
+    if (!hit) return undefined;
+    const age = this.now() - hit.at;
     return { value: hit.value, cached: true, ageSec: Math.round(age / 1000) };
   }
 

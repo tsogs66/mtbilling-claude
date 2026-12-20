@@ -12,6 +12,11 @@ import {
 } from './notify.js';
 import { rebootAcsDevice, refreshAcsDevice, setAcsWifiCredentials } from './genieacs.js';
 import {
+  rebootSubscriberOnu,
+  SubscriberNetworkError,
+  subscriberNetworkPayload,
+} from './subscriberNetwork.js';
+import {
   pushReversedSubscriber,
   recordPppoePayment,
   refreshInvoiceStatus,
@@ -787,6 +792,22 @@ ispDeskRouter.put('/isp/settings', (req, res) => {
   res.json(getIspSettings());
 });
 
+ispDeskRouter.get('/isp/subscribers/:id/network', async (req, res) => {
+  try {
+    const role = (req as express.Request & { user?: { role?: string } }).user?.role || null;
+    const payload = await subscriberNetworkPayload(Number(req.params.id), {
+      refresh: String(req.query.refresh || '') === '1',
+      role,
+    });
+    res.json(payload);
+  } catch (e: unknown) {
+    if (e instanceof SubscriberNetworkError) {
+      return res.status(e.status).json({ error: e.message, code: e.code });
+    }
+    res.status(502).json({ error: e instanceof Error ? e.message : 'subscriber-network-failed' });
+  }
+});
+
 ispDeskRouter.get('/isp/subscribers/:id', (req, res) => {
   const hub = subscriberHub(Number(req.params.id));
   if (!hub) return res.status(404).json({ error: 'subscriber-not-found' });
@@ -815,6 +836,24 @@ ispDeskRouter.post('/isp/subscribers/:id/cpe', async (req, res) => {
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : 'cpe-action-failed';
     res.status(msg === 'cpe-not-linked' ? 400 : 502).json({ error: msg });
+  }
+});
+
+ispDeskRouter.post('/isp/subscribers/:id/onu-reboot', async (req, res) => {
+  try {
+    const user = (req as express.Request & { user?: { username?: string; role?: string } }).user;
+    const out = await rebootSubscriberOnu({
+      subscriberId: Number(req.params.id),
+      via: req.body?.via,
+      role: user?.role || null,
+      username: user?.username || null,
+    });
+    res.json(out);
+  } catch (e: unknown) {
+    if (e instanceof SubscriberNetworkError) {
+      return res.status(e.status).json({ error: e.message, code: e.code });
+    }
+    res.status(502).json({ error: e instanceof Error ? e.message : 'onu-reboot-failed' });
   }
 });
 

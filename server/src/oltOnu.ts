@@ -559,3 +559,98 @@ export async function pollOltOnus(
     fetchedAt: new Date().toISOString(),
   };
 }
+
+/** True when two MACs are the same 48-bit address, ignoring punctuation. */
+export function macsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = macToInt(a);
+  const right = macToInt(b);
+  return left != null && right != null && left === right;
+}
+
+function ponIdsEqual(a: string, b: string): boolean {
+  return String(a || '').trim() === String(b || '').trim();
+}
+
+/**
+ * Find the ONU currently registered at (ponId, onuId). Used right before a
+ * reboot so a shifted index cannot target the wrong subscriber.
+ */
+export async function lookupOnuAt(
+  conn: OltWebConn,
+  ponId: string,
+  onuId: number
+): Promise<OltOnuSummary | null> {
+  const list = await fetchOnuList(conn);
+  return list.find((o) => ponIdsEqual(o.ponId, ponId) && o.onuId === Number(onuId)) || null;
+}
+
+function cgiLooksUnsupported(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /unknown module|invalid module|no such module|not support|unsupported|undefined module/i.test(msg);
+}
+
+/**
+ * Reboot one ONU through the whitebox EPON web CGI.
+ *
+ * Safety:
+ *   1. `expectedMac` is required.
+ *   2. The ONU currently at (ponId, onuId) is re-read and its MAC must match.
+ *   3. Only reboot-specific CGI modules are tried (`onu_reboot`, then
+ *      `onu_config` with Action=reboot). Factory-reset / deregister / unauth
+ *      modules are never guessed.
+ *   4. If the firmware rejects both, a clean error is thrown — the caller
+ *      never hangs and never falls through to a destructive command.
+ */
+export async function rebootOltOnu(
+  conn: OltWebConn,
+  target: { ponId: string; onuId: number; expectedMac: string }
+): Promise<{ ponId: string; onuId: number; mac: string; module: string }> {
+  const ponId = String(target.ponId || '').trim();
+  const onuId = Number(target.onuId);
+  const expectedMac = String(target.expectedMac || '').trim();
+  if (!ponId) throw new OltWebError('PON id is required to reboot an ONU.');
+  if (!Number.isFinite(onuId) || onuId <= 0) throw new OltWebError('ONU id is required to reboot an ONU.');
+  if (macToInt(expectedMac) == null) {
+    throw new OltWebError('A verified ONU MAC is required before reboot.');
+  }
+
+  const live = await lookupOnuAt(conn, ponId, onuId);
+  if (!live) {
+    throw new OltWebError(`No ONU is registered at PON ${ponId} ONU ${onuId}. Reboot refused.`);
+  }
+  if (!macsEqual(live.mac, expectedMac)) {
+    throw new OltWebError(
+      `ONU MAC at PON ${ponId} ONU ${onuId} is ${live.mac || 'unknown'}, not ${expectedMac.toUpperCase()}. Reboot refused so a shifted index cannot hit the wrong subscriber.`
+    );
+  }
+
+  const attempts: { module: string; params: Record<string, string | number> }[] = [
+    { module: 'onu_reboot', params: { PonId: ponId, OnuId: onuId } },
+    { module: 'onu_config', params: { PonId: ponId, OnuId: onuId, Action: 'reboot' } },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      await oltCgi(conn, attempt.module, attempt.params);
+      return { ponId, onuId, mac: live.mac, module: attempt.module };
+    } catch (e: unknown) {
+      lastError = e;
+      const msg = e instanceof Error ? e.message : String(e);
+      // Auth, timeout and unreachable are not "try another module".
+      if (e instanceof OltWebError && (e.status === 401 || e.status === 403)) throw e;
+      if (/did not respond|Could not reach the OLT/i.test(msg)) throw e;
+      if (!cgiLooksUnsupported(e) && attempt.module === 'onu_reboot') {
+        // The module exists but the OLT rejected this ONU (offline, bad id, …).
+        throw e instanceof OltWebError
+          ? e
+          : new OltWebError(e instanceof Error ? e.message : 'OLT ONU reboot failed');
+      }
+    }
+  }
+
+  const detail = lastError instanceof Error ? lastError.message : 'no response';
+  throw new OltWebError(
+    `OLT firmware rejected or does not support CGI ONU reboot (${detail}).`
+  );
+}

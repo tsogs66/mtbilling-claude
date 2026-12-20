@@ -346,6 +346,11 @@ function cachedAcsDeviceDoc(deviceId: string): unknown | null {
   return null;
 }
 
+/** Cache-only ACS document. Never talks to GenieACS — list endpoints use this. */
+export function peekCachedAcsDeviceDoc(deviceId: string): unknown | null {
+  return cachedAcsDeviceDoc(deviceId);
+}
+
 export async function listAcsDevices(opts?: { query?: string; limit?: number }) {
   const q: Record<string, string> = { limit: String(opts?.limit ?? 200) };
   if (opts?.query?.trim()) q.query = opts.query.trim();
