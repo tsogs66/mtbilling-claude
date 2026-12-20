@@ -424,8 +424,7 @@ export function OltsPanel() {
                       <th className="py-1 pr-3">Dist.</th>
                       <th className="py-1 pr-3">Temp</th>
                       <th className="py-1 pr-3">Uptime</th>
-                      <th className="py-1 pr-3">MAC</th>
-                      <th className="py-1"> </th>
+                      <th className="py-1">MAC</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -433,42 +432,58 @@ export function OltsPanel() {
                       <tr key={`${o.ponId}-${o.onuId}`} className="border-t border-slate-100">
                         <td className="py-1 pr-3 font-mono whitespace-nowrap">{o.ponId || '—'}</td>
                         <td className="py-1 pr-3 font-mono">{o.onuId}</td>
-                        <td className="py-1 pr-3 truncate max-w-[14rem]">
-                          {o.subscriber ? (
-                            <>
-                              {Number(o.subscriber.id) > 0 ? (
-                                <button
-                                  type="button"
-                                  className="text-brand-700 hover:underline"
-                                  title="Open subscriber details"
-                                  onClick={() => setInfoSubscriberId(Number(o.subscriber.id))}
-                                >
-                                  {o.subscriber.name}
-                                </button>
-                              ) : (
-                                o.subscriber.name
-                              )}
-                              {o.macOffset !== 0 && (
-                                <span
-                                  className="ml-1 text-[10px] text-amber-700"
-                                  title={
-                                    o.matchRule === 'same-block'
-                                      ? `Same MAC block, last digit only: recorded ${o.macOffset > 0 ? 'above' : 'below'} the ONU by ${Math.abs(o.macOffset)}, via ${o.matchedVia}.`
-                                      : `Matched ${Math.abs(o.macOffset)} off the recorded MAC, via ${o.matchedVia}.`
-                                  }
-                                >
-                                  {o.matchRule === 'same-block' ? '⊂' : '±'}
-                                  {Math.abs(o.macOffset)}
-                                </span>
-                              )}
-                            </>
-                          ) : o.macBlockCandidates > 1 ? (
-                            <span className="text-amber-700" title={`${o.macBlockCandidates} subscribers have a MAC in this ONU's block, so no link is guessed.`}>
-                              {o.macBlockCandidates} in MAC block
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">unmatched</span>
-                          )}
+                        <td className="py-1 pr-3 max-w-[16rem]">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {o.subscriber ? (
+                              <>
+                                {Number(o.subscriber.id) > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="text-brand-700 hover:underline"
+                                    title="Open subscriber details"
+                                    onClick={() => setInfoSubscriberId(Number(o.subscriber.id))}
+                                  >
+                                    {o.subscriber.name}
+                                  </button>
+                                ) : (
+                                  o.subscriber.name
+                                )}
+                                {o.macOffset !== 0 && (
+                                  <span
+                                    className="text-[10px] text-amber-700"
+                                    title={
+                                      o.matchRule === 'same-block'
+                                        ? `Same MAC block, last digit only: recorded ${o.macOffset > 0 ? 'above' : 'below'} the ONU by ${Math.abs(o.macOffset)}, via ${o.matchedVia}.`
+                                        : `Matched ${Math.abs(o.macOffset)} off the recorded MAC, via ${o.matchedVia}.`
+                                    }
+                                  >
+                                    {o.matchRule === 'same-block' ? '⊂' : '±'}
+                                    {Math.abs(o.macOffset)}
+                                  </span>
+                                )}
+                              </>
+                            ) : o.macBlockCandidates > 1 ? (
+                              <span className="text-amber-700" title={`${o.macBlockCandidates} subscribers have a MAC in this ONU's block, so no link is guessed.`}>
+                                {o.macBlockCandidates} in MAC block
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">unmatched</span>
+                            )}
+                            {canRebootOnu ? (
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-700 hover:bg-slate-500/10 disabled:opacity-40"
+                                title={o.mac ? 'Reboot ONU' : 'ONU MAC is required to reboot'}
+                                disabled={!o.mac || rebootBusy}
+                                onClick={() => {
+                                  setRebootError('');
+                                  setRebootOnu(o);
+                                }}
+                              >
+                                <Power size={12} /> Reboot
+                              </button>
+                            ) : null}
+                          </div>
                         </td>
                         <td className={`py-1 pr-3 ${o.online ? 'text-emerald-700' : 'text-rose-700'}`}>
                           {o.online ? 'online' : 'offline'}
@@ -497,28 +512,12 @@ export function OltsPanel() {
                         <td className="py-1 pr-3 whitespace-nowrap">{o.distanceM != null ? `${o.distanceM} m` : '—'}</td>
                         <td className="py-1 pr-3 whitespace-nowrap">{o.temperatureC != null ? `${o.temperatureC} °C` : '—'}</td>
                         <td className="py-1 pr-3 whitespace-nowrap">{fmtUptime(o.uptimeSec)}</td>
-                        <td className="py-1 pr-3 font-mono text-slate-500 whitespace-nowrap">{o.mac || '—'}</td>
-                        <td className="py-1 whitespace-nowrap">
-                          {canRebootOnu ? (
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                              title={o.mac ? 'Reboot ONU' : 'ONU MAC is required to reboot'}
-                              disabled={!o.mac || rebootBusy}
-                              onClick={() => {
-                                setRebootError('');
-                                setRebootOnu(o);
-                              }}
-                            >
-                              <Power size={12} /> Reboot
-                            </button>
-                          ) : null}
-                        </td>
+                        <td className="py-1 font-mono text-slate-500 whitespace-nowrap">{o.mac || '—'}</td>
                       </tr>
                     ))}
                     {visibleOnus.length === 0 && (
                       <tr>
-                        <td colSpan={13} className="py-3 text-center text-slate-400">
+                        <td colSpan={12} className="py-3 text-center text-slate-400">
                           Nothing matches that search or filter.
                         </td>
                       </tr>

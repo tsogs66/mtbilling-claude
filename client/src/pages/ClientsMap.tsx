@@ -3205,7 +3205,7 @@ function NapSubscribersModal({
                     {rows.map((u) => (
                       <tr
                         key={u.id}
-                        className="border-t border-slate-100 cursor-pointer hover:bg-slate-50"
+                        className="border-t border-slate-100 cursor-pointer hover:bg-slate-500/10"
                         onClick={() => onOpenSubscriber(u.id)}
                       >
                         <td className="px-2 py-1.5 font-mono text-slate-500">{u.plcPort || '—'}</td>
