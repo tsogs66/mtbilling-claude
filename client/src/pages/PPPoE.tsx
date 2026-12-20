@@ -1,5 +1,5 @@
 import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Users, WifiOff, Activity, Layers, Server, ReceiptText, Plus, Pencil, Trash2, KeyRound, Eye, EyeOff, MapPin, DownloadCloud, RefreshCw, Link2, ShieldOff, ShieldCheck, Loader2, ClipboardCheck, FileDown, FileUp, Send, Mail, MessageSquare, PieChart, ShieldAlert } from 'lucide-react';
 import Layout from '../components/Layout';
 import {
@@ -14,6 +14,8 @@ import { copyTextOrPrompt } from '../lib/clipboard';
 import { parseCsvObjects } from '../lib/csv';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import LiveTrafficDetailSheet from '../components/LiveTrafficDetailSheet';
+import OpticalRxBadge from '../components/OpticalRxBadge';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { openReceiptForPrint } from '../lib/receiptPrint';
 import UsageStats from './UsageStats';
 import FairUseAlerts from './FairUseAlerts';
@@ -54,6 +56,7 @@ interface PUser {
   /** Rolling last-24h byte usage (download / upload). */
   usage24hRx?: number;
   usage24hTx?: number;
+  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069' } | null;
 }
 
 const TABS = [
@@ -192,6 +195,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
     downloadBps: number;
     uploadBps: number;
   } | null>(null);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
   const { current } = useRouterDevice();
 
   const routerQ = current?.id ? `&routerId=${current.id}` : '';
@@ -234,6 +238,9 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                 !!old.sessionOnline === !!u.sessionOnline &&
                 Number(old.usage24hRx || 0) === Number(u.usage24hRx || 0) &&
                 Number(old.usage24hTx || 0) === Number(u.usage24hTx || 0) &&
+                (old.optical?.rxDbm ?? null) === (u.optical?.rxDbm ?? null) &&
+                String(old.optical?.rxHealth || '') === String(u.optical?.rxHealth || '') &&
+                String(old.optical?.source || '') === String(u.optical?.source || '') &&
                 (!includeTraffic ||
                   (Number(old.downloadBps || 0) === Number(u.downloadBps || 0) &&
                     Number(old.uploadBps || 0) === Number(u.uploadBps || 0)));
@@ -932,6 +939,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
         sortable: false,
       },
       { key: 'user', label: 'Username / Customer' },
+      { key: 'optical', label: 'Optical RX' },
       { key: 'account', label: 'Account #' },
       { key: 'plan', label: 'Plan' },
       { key: 'mtProfile', label: 'Profile' },
@@ -963,6 +971,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
           status: isDisabledForNonPayment(u)
             ? `${userStatusLabel(u)} non-payment`
             : userStatusLabel(u),
+          optical: u.optical?.rxDbm ?? null,
           usage: (Number(u.usage24hRx) || 0) + (Number(u.usage24hTx) || 0),
           due: u.subscriptionDue,
         },
@@ -976,9 +985,17 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
             aria-label={`Select ${u.username}`}
           />,
           <div key="u">
-            <Link to={`/ops?subscriber=${u.id}`} className="font-semibold text-brand-700 hover:underline">{u.username}</Link>
+            <button
+              type="button"
+              className="font-semibold text-brand-700 hover:underline text-left"
+              title="Open subscriber details"
+              onClick={() => setInfoSubscriberId(u.id)}
+            >
+              {u.username}
+            </button>
             <div className="text-xs text-slate-400">{u.customer}</div>
           </div>,
+          <OpticalRxBadge key="rx" optical={u.optical} />,
           <span key="acc" className="text-slate-500">{u.account}</span>,
           <span key="plan" className="text-slate-600 font-medium" title="Billing plan (from comment / panel)">
             {u.profile || '—'}
@@ -990,6 +1007,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
           <UsagePair key="us" rxBytes={u.usage24hRx} txBytes={u.usage24hTx} />,
           <span key="due" className="text-slate-500">{u.subscriptionDue}</span>,
           <div key="a" className="flex items-center justify-end gap-1">
+            <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => setInfoSubscriberId(u.id)} />
             <IconAction icon={Send} title="Resend pay link" tone="sky" onClick={() => openResendPayLink(u)} />
             <IconAction icon={CurrencyPayIcon} title="Process Payment" tone="emerald" onClick={() => setPayFor(u)} />
             <IconAction icon={Pencil} title="Edit user" tone="sky" onClick={() => setEditFor(u)} />
@@ -1007,9 +1025,16 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
     [listUsers, selected]
   );
 
+  const usersByName = useMemo(() => {
+    const map = new Map<string, PUser>();
+    for (const u of users) map.set(String(u.username || '').toLowerCase(), u);
+    return map;
+  }, [users]);
+
   const activeTableColumns = useMemo(
     () => [
       { key: 'user', label: 'Username' },
+      { key: 'optical', label: 'Optical RX' },
       { key: 'customer', label: 'Customer' },
       { key: 'profile', label: 'Profile' },
       { key: 'addr', label: 'Address' },
@@ -1023,6 +1048,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
       },
       { key: 'uptime', label: 'Uptime' },
       { key: 'caller', label: 'Caller ID (MAC)' },
+      { key: 'actions', label: 'Actions', align: 'right' as const, sortable: false },
     ],
     []
   );
@@ -1045,12 +1071,15 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
           const down = Number(a.downloadBps) || 0;
           const up = Number(a.uploadBps) || 0;
           const isTrafficOpen = activeTraffic?.username === a.username;
+          const matched = usersByName.get(String(a.username || '').toLowerCase());
+          const subscriberId = Number(a.subscriberId || a.id || matched?.id || 0) || null;
           return {
             key: String(a.username || a.address || i),
             sortValues: {
               user: a.username,
               customer: a.customer,
               profile: a.profile,
+              optical: matched?.optical?.rxDbm ?? a.optical?.rxDbm ?? null,
               addr: a.address,
               traffic: down + up,
               uptime: a.uptime,
@@ -1072,7 +1101,20 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               >
                 <span className="usage-user-name font-semibold text-slate-800">{a.username}</span>
               </button>,
-              a.customer,
+              <OpticalRxBadge key="rx" optical={matched?.optical || a.optical} />,
+              subscriberId ? (
+                <button
+                  type="button"
+                  key="cust"
+                  className="text-left text-brand-700 hover:underline"
+                  title="Open subscriber details"
+                  onClick={() => setInfoSubscriberId(subscriberId)}
+                >
+                  {a.customer}
+                </button>
+              ) : (
+                a.customer
+              ),
               <span key="p" className="font-mono text-xs text-slate-700" title="MikroTik /ppp/secret profile">
                 {a.profile || '—'}
               </span>,
@@ -1080,10 +1122,20 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               <TrafficPair key="tr" downloadBps={down} uploadBps={up} />,
               a.uptime,
               <span key="c" className="font-mono text-sm text-sky-700">{a.caller}</span>,
+              <div key="a" className="flex items-center justify-end">
+                <IconAction
+                  icon={Eye}
+                  title={subscriberId ? 'Subscriber details' : 'No billing record for this session'}
+                  tone="brand"
+                  onClick={() => {
+                    if (subscriberId) setInfoSubscriberId(subscriberId);
+                  }}
+                />
+              </div>,
             ],
           };
         }),
-    [active, activeSearch, activeTraffic?.username]
+    [active, activeSearch, activeTraffic?.username, usersByName]
   );
 
   const deleteProfile = async (p: any) => {
@@ -2002,6 +2054,8 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
       )}
 
       <Toast message={toast} />
+
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
 
       {activeTraffic && (
         <LiveTrafficDetailSheet

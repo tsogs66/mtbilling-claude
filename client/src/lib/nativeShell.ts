@@ -9,6 +9,7 @@ let moreMenuOpen = false;
 let closeMoreMenuFn: (() => void) | null = null;
 let nativeSheetOpen = false;
 let closeNativeSheetFn: (() => void) | null = null;
+const nativeSheetStack: Array<() => void> = [];
 
 /** Layout registers sidebar state so the hardware back button can close the drawer. */
 export function registerSidebarControl(open: boolean, setter: (v: boolean) => void) {
@@ -24,8 +25,13 @@ export function registerMoreMenuControl(open: boolean, close: () => void) {
 
 /** Live traffic / other full-screen sheets — back button closes before More menu. */
 export function registerNativeSheet(open: boolean, close: () => void) {
-  nativeSheetOpen = open;
-  closeNativeSheetFn = close;
+  if (open) {
+    nativeSheetStack.push(close);
+  } else if (nativeSheetStack.length) {
+    nativeSheetStack.pop();
+  }
+  closeNativeSheetFn = nativeSheetStack[nativeSheetStack.length - 1] || null;
+  nativeSheetOpen = nativeSheetStack.length > 0;
 }
 
 export function initNativeShell() {
