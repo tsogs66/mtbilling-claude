@@ -2788,7 +2788,9 @@ body {
 }
 
 .map-client-panel {
-  position: absolute;
+  /* Themes such as matrix force `.card { position: relative }`, which would
+     otherwise drop this overlay into normal flow and push the map down. */
+  position: absolute !important;
   left: 12px;
   bottom: 12px;
   z-index: 600;

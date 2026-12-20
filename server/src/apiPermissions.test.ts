@@ -34,7 +34,11 @@ assert.deepEqual(need('/isp/cashier-close', 'POST'), ['sales', 'invoices', 'fina
 assert.deepEqual(need('/isp/finance'), ['sales', 'invoices', 'finance'], 'collections');
 assert.deepEqual(need('/isp/subscribers/12/cpe', 'POST'), ['network', 'tech-tools'], 'cpe push');
 assert.deepEqual(need('/isp/subscribers/12/onu-reboot', 'POST'), ['network', 'tech-tools'], 'onu reboot');
-assert.deepEqual(need('/isp/subscribers/12/network'), ['pppoe', 'network', 'tech-tools'], 'subscriber network drawer');
+assert.deepEqual(
+  need('/isp/subscribers/12/network'),
+  ['pppoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'],
+  'subscriber network drawer'
+);
 assert.deepEqual(need('/olts/3/onus/reboot', 'POST'), ['network', 'tech-tools'], 'olt panel onu reboot');
 assert.deepEqual(need('/isp/settings', 'PUT'), ['settings'], 'isp policy write');
 assert.equal(need('/isp/settings', 'GET'), null, 'isp policy read is writeOnly-gated');

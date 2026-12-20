@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ClipboardList, Plus, Pencil, Trash2, Wrench } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Card, DataTable, IconAction, Modal, ModalFooter, FormField, StatTile, StatusBadge, TabPills } from '../components/ui';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { subscribePortalLive } from '../lib/portalLive';
@@ -32,6 +33,7 @@ export default function JobOrders() {
   const [myJobsOnly, setMyJobsOnly] = useState(isTech);
   const [edit, setEdit] = useState<any>(null);
   const [subs, setSubs] = useState<any[]>([]);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
 
   const load = () =>
     api.get(`/job-orders${status ? `?status=${status}` : ''}`).then((r) => {
@@ -129,7 +131,18 @@ export default function JobOrders() {
             cells: [
               <span className="font-mono text-sm font-medium text-slate-800">{j.number}</span>,
               <div>
-                <div className="font-medium text-slate-800">{j.customer_name || '—'}</div>
+                {Number(j.pppoe_user_id || j.subscriber_id) > 0 ? (
+                  <button
+                    type="button"
+                    className="font-medium text-brand-700 hover:underline text-left"
+                    title="Open subscriber details"
+                    onClick={() => setInfoSubscriberId(Number(j.pppoe_user_id || j.subscriber_id))}
+                  >
+                    {j.customer_name || '—'}
+                  </button>
+                ) : (
+                  <div className="font-medium text-slate-800">{j.customer_name || '—'}</div>
+                )}
                 <div className="text-xs text-slate-400">{j.contact || j.address || ''}</div>
               </div>,
               TYPES.find((t) => t.key === j.type)?.label || j.type,
@@ -146,6 +159,8 @@ export default function JobOrders() {
           emptyMessage={myJobsOnly ? 'No jobs assigned to you.' : 'No job orders yet.'}
         />
       </Card>
+
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
 
       {edit && (
         <JobModal

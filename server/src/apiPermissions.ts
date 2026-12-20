@@ -46,8 +46,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/isp\/subscribers\/\d+\/cpe(\/|$)/, perms: ['network', 'tech-tools'] },
   // ONU reboot (TR-069 or OLT) is the same class of plant action as a CPE push.
   { re: /^\/isp\/subscribers\/\d+\/onu-reboot(\/|$)/, perms: ['network', 'tech-tools'] },
-  // Combined subscriber drawer: billing staff and field techs both open it.
-  { re: /^\/isp\/subscribers\/\d+\/network(\/|$)/, perms: ['pppoe', 'network', 'tech-tools'] },
+  // Combined subscriber drawer: billing, portal, map, jobs, Command Center, and field techs.
+  { re: /^\/isp\/subscribers\/\d+\/network(\/|$)/, perms: ['pppoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'] },
   // Public area notices are published from Outage Monitor (uptime) and used to
   // live on Operations Desk (pppoe). Either permission may post or clear them.
   { re: /^\/isp\/outages(\/|$)/, perms: ['pppoe', 'uptime'] },

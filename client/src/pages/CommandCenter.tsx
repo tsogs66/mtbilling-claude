@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import { InfoButton, Modal } from '../components/ui';
+import OpticalRxBadge from '../components/OpticalRxBadge';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { ReminderComposer } from '../components/ReminderComposer';
 import CommandMap, { TONE_HEX } from '../components/command/CommandMap';
 import { Dot, money, num, PanelHead, pct, Popover, Reading, Readings, TONE_VAR } from '../components/command/kit';
@@ -99,6 +101,7 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [remindOpen, setRemindOpen] = useState(false);
   const [remindIds, setRemindIds] = useState<number[]>([]);
@@ -171,13 +174,13 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
       } else if (e.key === '/' && !typing) {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (e.key === 'Escape' && !typing && !paletteOpen) {
+      } else if (e.key === 'Escape' && !typing && !paletteOpen && infoSubscriberId == null) {
         setSelectedId(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paletteOpen]);
+  }, [paletteOpen, infoSubscriberId]);
 
   const subs = useMemo(() => feed?.subscribers ?? [], [feed]);
   const patchFilters = (p: Partial<Filters>) => setFilters((cur) => ({ ...cur, ...p }));
@@ -689,7 +692,16 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
         )}
       </div>
 
-      <Drawer sub={selected} today={feed?.today || ''} onClose={() => setSelectedId(null)} onCopy={(s) => copyReminders([s])} onRemind={(s) => openRemind([s.id])} onOpen={openInSubscribers} />
+      <Drawer
+        sub={selected}
+        today={feed?.today || ''}
+        onClose={() => setSelectedId(null)}
+        onCopy={(s) => copyReminders([s])}
+        onRemind={(s) => openRemind([s.id])}
+        onOpen={openInSubscribers}
+        onInfo={(s) => setInfoSubscriberId(s.id)}
+      />
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
       {remindOpen && (
         <Modal
           title="Send reminder"
@@ -784,6 +796,7 @@ function QueueList({
             <span className="flex items-baseline gap-2">
               <span className="text-[11px] tabular-nums opacity-45">{i + 1}</span>
               <span className="truncate text-sm font-medium">{s.name}</span>
+              {s.optical ? <OpticalRxBadge optical={s.optical} showSource={false} className="shrink-0" /> : null}
               <span className="ml-auto shrink-0 text-xs tabular-nums opacity-80">{money(s.price + s.balance)}</span>
             </span>
             <span className="mt-0.5 flex flex-wrap items-center gap-1">
@@ -926,7 +939,7 @@ function ScopeGroup({ label, rows, isOn, onToggle }: { label: string; rows: Segm
   );
 }
 
-function Drawer({ sub, today, onClose, onCopy, onRemind, onOpen }: { sub: CcSubscriber | null; today: string; onClose: () => void; onCopy: (s: CcSubscriber) => void; onRemind: (s: CcSubscriber) => void; onOpen: (s: CcSubscriber) => void }) {
+function Drawer({ sub, today, onClose, onCopy, onRemind, onOpen, onInfo }: { sub: CcSubscriber | null; today: string; onClose: () => void; onCopy: (s: CcSubscriber) => void; onRemind: (s: CcSubscriber) => void; onOpen: (s: CcSubscriber) => void; onInfo: (s: CcSubscriber) => void }) {
   if (!sub) return null;
   const facts: [string, string][] = [
     ['Account', sub.account],
@@ -964,7 +977,16 @@ function Drawer({ sub, today, onClose, onCopy, onRemind, onOpen }: { sub: CcSubs
           </div>
         ))}
       </dl>
+      {sub.optical ? (
+        <div className="mt-3 flex items-center gap-2 text-xs">
+          <span className="opacity-60">Optical RX</span>
+          <OpticalRxBadge optical={sub.optical} />
+        </div>
+      ) : null}
       <div className="mt-5 grid gap-2">
+        <button type="button" className="cc-btn is-on justify-center" onClick={() => onInfo(sub)}>
+          Full subscriber info & ONU
+        </button>
         <Link className="cc-btn is-on justify-center" to={`/pppoe?q=${encodeURIComponent(sub.user)}`} onClick={() => onOpen(sub)}>
           <ExternalLink size={14} /> Open in subscribers
         </Link>

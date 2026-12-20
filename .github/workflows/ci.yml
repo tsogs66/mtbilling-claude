@@ -31,7 +31,11 @@ jobs:
       # The sqlite3 CLI is what dbSync.test.ts actually exercises (its
       # json_object() 63-pair limit); without it that test skips itself.
       - name: Install sqlite3 CLI
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
+        run: |
+          # GitHub's Ubuntu images sometimes fail `apt-get update` on a third-party
+          # Microsoft repo (HTTP 403). sqlite3 itself comes from the Ubuntu archive.
+          sudo apt-get update || true
+          sudo apt-get install -y sqlite3
 
       - name: Type-check server
         run: npm run build:server

@@ -317,6 +317,7 @@ export function OnuRebootControls({
             if (!busy) setConfirmVia(null);
           }}
           maxWidth="sm"
+          zClass="z-[2300]"
           footer={
             <>
               <button type="button" className="btn-secondary w-full sm:w-auto" disabled={busy} onClick={() => setConfirmVia(null)}>
@@ -510,6 +511,9 @@ export default function SubscriberInfoDrawer({
   const [compact, setCompact] = useState(() =>
     typeof window !== 'undefined' && (isNativeApp() || !window.matchMedia('(min-width: 768px)').matches)
   );
+  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(() =>
+    typeof document !== 'undefined' ? ((document.fullscreenElement as HTMLElement | null) || document.body) : null
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -519,6 +523,15 @@ export default function SubscriberInfoDrawer({
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, [open]);
+
+  useEffect(() => {
+    const syncRoot = () => {
+      setPortalRoot((document.fullscreenElement as HTMLElement | null) || document.body);
+    };
+    syncRoot();
+    document.addEventListener('fullscreenchange', syncRoot);
+    return () => document.removeEventListener('fullscreenchange', syncRoot);
+  }, []);
 
   useEffect(() => {
     registerNativeSheet(open, onClose);
@@ -585,7 +598,7 @@ export default function SubscriberInfoDrawer({
     [title, data, open, refreshing, loading, reload, onClose]
   );
 
-  if (!open) return null;
+  if (!open || !portalRoot) return null;
 
   const body = (
     <div className="space-y-3">
@@ -601,7 +614,7 @@ export default function SubscriberInfoDrawer({
 
   if (compact) {
     return createPortal(
-      <div className="fixed inset-0 z-[1900] flex flex-col justify-end" role="presentation">
+      <div className="fixed inset-0 z-[2200] flex flex-col justify-end" role="presentation">
         <button type="button" className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm animate-fade-in" aria-label="Close" onClick={onClose} />
         <aside
           className="theme-modal relative z-[1] w-full max-h-[min(92dvh,100%)] overflow-y-auto rounded-t-2xl border border-slate-200 bg-white shadow-2xl p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] animate-fade-in-up"
@@ -613,12 +626,12 @@ export default function SubscriberInfoDrawer({
           <div className="mt-3">{body}</div>
         </aside>
       </div>,
-      document.body
+      portalRoot
     );
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[1900]" role="presentation">
+    <div className="fixed inset-0 z-[2200]" role="presentation">
         <button type="button" className="theme-modal-backdrop absolute inset-0 bg-slate-900/50" aria-label="Close" onClick={onClose} />
       <aside
         className="theme-modal absolute inset-y-0 right-0 w-[min(440px,100vw)] bg-white shadow-2xl border-l border-slate-200 flex flex-col animate-fade-in"
@@ -630,6 +643,6 @@ export default function SubscriberInfoDrawer({
         <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">{body}</div>
       </aside>
     </div>,
-    document.body
+    portalRoot
   );
 }
