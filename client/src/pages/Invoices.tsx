@@ -9,6 +9,7 @@ import {
 import type { Tone } from '../lib/commandModel';
 import { api, peso } from '../api';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { openReceiptForPrint } from '../lib/receiptPrint';
 import { openInvoicePrint } from '../lib/invoicePrint';
 
@@ -58,6 +59,7 @@ export default function Invoices() {
   const [subs, setSubs] = useState<any[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState<number | null>(null);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
   const [tab, setTab] = useState<TabKey>('open');
   const [bucket, setBucket] = useState<Bucket>('all');
   const [search, setSearch] = useState('');
@@ -215,12 +217,26 @@ export default function Invoices() {
     {
       key: 'customer',
       label: 'Customer',
-      render: (i) => (
-        <div className="min-w-0">
-          <div className="truncate font-medium">{i.customer_name || '\u2014'}</div>
-          <div className="text-[11px] opacity-55">{i.account_number || ''}</div>
-        </div>
-      ),
+      render: (i) => {
+        const subId = Number(i.pppoe_user_id || i.subscriber_id || 0);
+        return (
+          <div className="min-w-0">
+            {subId > 0 ? (
+              <button
+                type="button"
+                className="truncate font-medium text-left hover:underline"
+                title="Open subscriber details"
+                onClick={() => setInfoSubscriberId(subId)}
+              >
+                {i.customer_name || '\u2014'}
+              </button>
+            ) : (
+              <div className="truncate font-medium">{i.customer_name || '\u2014'}</div>
+            )}
+            <div className="text-[11px] opacity-55">{i.account_number || ''}</div>
+          </div>
+        );
+      },
     },
     {
       key: 'due',
@@ -464,6 +480,7 @@ export default function Invoices() {
         />
       )}
       {receiptPreview && <ReceiptPrintModal receipt={receiptPreview} onClose={() => setReceiptPreview(null)} />}
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
     </Layout>
   );
 }

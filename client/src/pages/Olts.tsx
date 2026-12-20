@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity } from 'lucide-react';
+import { Radio, Plus, Pencil, Trash2, Wifi, RefreshCw, ScanSearch, Activity, Power } from 'lucide-react';
 import { Card, StatusBadge, EmptyState, Modal, ModalFooter, FormField, TabBar, TabPills, MobileOverflowCluster, InfoButton } from '../components/ui';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { usePageTab } from '../lib/usePageTab';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 
 /** An OLT can only be read for ONUs if it has a web address or a management host. */
 const oltHasAddress = (o: any) => !!String(o?.webBaseUrl || o?.host || '').trim();
@@ -24,6 +26,8 @@ const OLT_TABS = [
 
 /** OLT inventory panel — Network tab: add by IP, probe online/offline + system details. */
 export function OltsPanel() {
+  const { canAccess, canWrite } = useAuth();
+  const canRebootOnu = canWrite && (canAccess('network') || canAccess('tech-tools'));
   const [view, setView] = usePageTab('networkOlt', OLT_TABS.map((t) => t.key), 'inventory');
   const [olts, setOlts] = useState<any[]>([]);
   const [edit, setEdit] = useState<any>(null);
@@ -37,6 +41,10 @@ export function OltsPanel() {
   const [onuFilter, setOnuFilter] = useState<'all' | 'offline' | 'weak' | 'unmatched' | 'ambiguous'>('all');
   /** OLT whose ONUs the inline table shows; defaults to the first readable one. */
   const [onuOltId, setOnuOltId] = useState<number | null>(null);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
+  const [rebootOnu, setRebootOnu] = useState<any | null>(null);
+  const [rebootBusy, setRebootBusy] = useState(false);
+  const [rebootError, setRebootError] = useState('');
 
   const load = (live = false) => {
     setBusy(true);
@@ -110,6 +118,25 @@ export function OltsPanel() {
 
   const readableOlts = olts.filter(oltHasAddress);
   const onuOlt = readableOlts.find((o) => o.id === onuOltId) || readableOlts[0] || null;
+
+  const confirmRebootOnu = async () => {
+    if (!onuOlt || !rebootOnu) return;
+    setRebootBusy(true);
+    setRebootError('');
+    try {
+      await api.post(
+        `/olts/${onuOlt.id}/onus/reboot`,
+        { ponId: rebootOnu.ponId, onuId: rebootOnu.onuId, expectedMac: rebootOnu.mac },
+        { timeout: 45000 }
+      );
+      setRebootOnu(null);
+      await loadOnus(onuOlt, true);
+    } catch (e: any) {
+      setRebootError(e?.response?.data?.error || e?.message || 'ONU reboot failed.');
+    } finally {
+      setRebootBusy(false);
+    }
+  };
 
   // Pick the first readable OLT once the list arrives, and drop a selection
   // whose OLT has gone away.
@@ -397,7 +424,8 @@ export function OltsPanel() {
                       <th className="py-1 pr-3">Dist.</th>
                       <th className="py-1 pr-3">Temp</th>
                       <th className="py-1 pr-3">Uptime</th>
-                      <th className="py-1">MAC</th>
+                      <th className="py-1 pr-3">MAC</th>
+                      <th className="py-1"> </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -408,7 +436,18 @@ export function OltsPanel() {
                         <td className="py-1 pr-3 truncate max-w-[14rem]">
                           {o.subscriber ? (
                             <>
-                              {o.subscriber.name}
+                              {Number(o.subscriber.id) > 0 ? (
+                                <button
+                                  type="button"
+                                  className="text-brand-700 hover:underline"
+                                  title="Open subscriber details"
+                                  onClick={() => setInfoSubscriberId(Number(o.subscriber.id))}
+                                >
+                                  {o.subscriber.name}
+                                </button>
+                              ) : (
+                                o.subscriber.name
+                              )}
                               {o.macOffset !== 0 && (
                                 <span
                                   className="ml-1 text-[10px] text-amber-700"
@@ -458,12 +497,28 @@ export function OltsPanel() {
                         <td className="py-1 pr-3 whitespace-nowrap">{o.distanceM != null ? `${o.distanceM} m` : '—'}</td>
                         <td className="py-1 pr-3 whitespace-nowrap">{o.temperatureC != null ? `${o.temperatureC} °C` : '—'}</td>
                         <td className="py-1 pr-3 whitespace-nowrap">{fmtUptime(o.uptimeSec)}</td>
-                        <td className="py-1 font-mono text-slate-500 whitespace-nowrap">{o.mac || '—'}</td>
+                        <td className="py-1 pr-3 font-mono text-slate-500 whitespace-nowrap">{o.mac || '—'}</td>
+                        <td className="py-1 whitespace-nowrap">
+                          {canRebootOnu ? (
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                              title={o.mac ? 'Reboot ONU' : 'ONU MAC is required to reboot'}
+                              disabled={!o.mac || rebootBusy}
+                              onClick={() => {
+                                setRebootError('');
+                                setRebootOnu(o);
+                              }}
+                            >
+                              <Power size={12} /> Reboot
+                            </button>
+                          ) : null}
+                        </td>
                       </tr>
                     ))}
                     {visibleOnus.length === 0 && (
                       <tr>
-                        <td colSpan={12} className="py-3 text-center text-slate-400">
+                        <td colSpan={13} className="py-3 text-center text-slate-400">
                           Nothing matches that search or filter.
                         </td>
                       </tr>
@@ -558,6 +613,45 @@ export function OltsPanel() {
           }}
         />
       )}
+
+      {rebootOnu && onuOlt && (
+        <Modal
+          title="Reboot ONU"
+          subtitle={onuOlt.name}
+          onClose={() => {
+            if (!rebootBusy) setRebootOnu(null);
+          }}
+          maxWidth="sm"
+          footer={
+            <>
+              <button type="button" className="btn-secondary w-full sm:w-auto" disabled={rebootBusy} onClick={() => setRebootOnu(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn-primary w-full sm:w-auto" disabled={rebootBusy} onClick={() => void confirmRebootOnu()}>
+                {rebootBusy ? 'Rebooting…' : 'Reboot ONU'}
+              </button>
+            </>
+          }
+        >
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
+            <dt className="text-slate-500">OLT</dt>
+            <dd className="font-medium text-slate-800">{onuOlt.name}</dd>
+            <dt className="text-slate-500">PON</dt>
+            <dd className="font-mono text-slate-800">{rebootOnu.ponId || '—'}</dd>
+            <dt className="text-slate-500">ONU ID</dt>
+            <dd className="font-mono text-slate-800">{rebootOnu.onuId}</dd>
+            <dt className="text-slate-500">MAC</dt>
+            <dd className="font-mono text-slate-800">{rebootOnu.mac || '—'}</dd>
+            <dt className="text-slate-500">Subscriber</dt>
+            <dd className="text-slate-800">{rebootOnu.subscriber?.name || rebootOnu.subscriber?.username || 'unmatched'}</dd>
+          </dl>
+          {rebootError ? (
+            <p className="mt-3 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">{rebootError}</p>
+          ) : null}
+        </Modal>
+      )}
+
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
     </div>
   );
 }

@@ -562,6 +562,7 @@ export function Modal({
   onClose,
   wide,
   maxWidth = 'md',
+  zClass = 'z-[2000]',
 }: {
   title: string;
   subtitle?: string;
@@ -570,6 +571,8 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl';
+  /** Tailwind z-index class. Nested confirms above SubscriberInfoDrawer use a higher stack. */
+  zClass?: string;
 }) {
   const widths = { sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-lg', xl: 'max-w-xl' };
 
@@ -583,7 +586,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className="theme-modal-backdrop fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center z-[2000] p-0 sm:p-4 animate-fade-in"
+      className={`theme-modal-backdrop fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center ${zClass} p-0 sm:p-4 animate-fade-in`}
       style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0 }}
       role="presentation"
     >

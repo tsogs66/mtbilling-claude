@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, Tooltip as LTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
-import { Search, SlidersHorizontal, Maximize2, Minimize2, Plus, Server, X, Route, MapPin, Undo2, Sparkles, Wrench, Trash2, ChevronDown } from 'lucide-react';
+import { Search, SlidersHorizontal, Maximize2, Minimize2, Plus, Server, X, Route, MapPin, Undo2, Sparkles, Wrench, Trash2, ChevronDown, Info } from 'lucide-react';
 import Layout from '../components/Layout';
 import { Modal, ModalFooter, FormField, InfoButton } from '../components/ui';
+import OpticalRxBadge from '../components/OpticalRxBadge';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { api } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 import { FALLBACK_MAP_LAT, FALLBACK_MAP_LNG, normalizeMapCenter } from '../lib/mapDefaults';
@@ -56,6 +58,7 @@ interface Client {
   account?: string; plan?: string; due?: string; napName?: string; oltName?: string;
   serverName?: string; upstreamPort?: number; plcPort?: number;
   rxBps?: number; txBps?: number; rxGB?: number; txGB?: number; topology?: string;
+  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069' } | null;
 }
 
 type ClientState = 'online' | 'offline' | 'expired' | 'non-payment' | 'disabled';
@@ -791,6 +794,7 @@ export default function ClientsMap() {
   const [busy, setBusy] = useState(false);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [selected, setSelected] = useState<Client | null>(null);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
   // Track real fullscreen state. The button used to call requestFullscreen()
   // unconditionally, so once you were already fullscreen there was no way back
   // out from inside the page — it looked like "exit fullscreen is broken".
@@ -1810,6 +1814,7 @@ export default function ClientsMap() {
               onClose={() => setSelected(null)}
               onEditLocation={() => setMapPickClient(selected)}
               onEditRoute={() => editClientRoute(selected)}
+              onOpenInfo={() => setInfoSubscriberId(selected.id)}
             />
           )}
 
@@ -2257,7 +2262,13 @@ export default function ClientsMap() {
         </Modal>
       )}
 
-      {napSubsFor && <NapSubscribersModal nap={napSubsFor} onClose={() => setNapSubsFor(null)} />}
+      {napSubsFor && (
+        <NapSubscribersModal
+          nap={napSubsFor}
+          onClose={() => setNapSubsFor(null)}
+          onOpenSubscriber={(id) => setInfoSubscriberId(id)}
+        />
+      )}
 
       {editSplitter && (
         <SplitterModal
@@ -2633,6 +2644,7 @@ export default function ClientsMap() {
           setPickFor(null);
         }}
       />
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
     </Layout>
   );
 }
@@ -2668,25 +2680,31 @@ function ClientPanel({
   onClose,
   onEditLocation,
   onEditRoute,
+  onOpenInfo,
 }: {
   client: Client;
   onClose: () => void;
   onEditLocation: () => void;
   onEditRoute: () => void;
+  onOpenInfo: () => void;
 }) {
   const state = clientState(client);
   const color = CLIENT_COLORS[state].fill;
   return (
     <div className="map-client-panel card shadow-xl border border-slate-200 p-4 animate-fade-in-up">
       <div className="flex items-start justify-between gap-2 mb-3">
-        <div>
-          <div className="font-bold text-slate-900">{client.customer}</div>
-          <div className="text-xs text-slate-500">{client.username} · {client.account}</div>
+        <div className="min-w-0">
+          <div className="font-bold text-slate-900 truncate">{client.customer}</div>
+          <div className="text-xs text-slate-500 truncate">{client.username} · {client.account}</div>
         </div>
         <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X size={16} /></button>
       </div>
       <div className="text-sm space-y-1.5">
         <div><span className="text-slate-500">Status:</span> <b style={{ color }}>{state}</b></div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-slate-500">Optical RX:</span>
+          <OpticalRxBadge optical={client.optical} />
+        </div>
         <div><span className="text-slate-500">Address:</span> {client.address || '—'}</div>
         <div><span className="text-slate-500">Location:</span> <span className="font-mono text-xs">{client.lat.toFixed(5)}, {client.lng.toFixed(5)}</span></div>
         <div><span className="text-slate-500">Plan:</span> {client.plan} · Due {client.due}</div>
@@ -2697,6 +2715,13 @@ function ClientPanel({
           <div className="mt-1 font-medium text-slate-700">{client.topology}</div>
         </div>
         <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-brand-600 text-white hover:bg-brand-700"
+            onClick={onOpenInfo}
+          >
+            <Info size={13} /> Full Subscriber Info & ONU
+          </button>
           <button
             type="button"
             className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700"
@@ -3092,7 +3117,15 @@ function SplitterModal({
  * accounts those are, which is what a tech at the pole actually needs. Sorted
  * by splitter port so the list reads in the order the drop cables are in.
  */
-function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }) {
+function NapSubscribersModal({
+  nap,
+  onClose,
+  onOpenSubscriber,
+}: {
+  nap: Nap;
+  onClose: () => void;
+  onOpenSubscriber: (id: number) => void;
+}) {
   const [data, setData] = useState<any | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
@@ -3127,6 +3160,7 @@ function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }
       String(u.customer || '').toLowerCase().includes(term) ||
       String(u.username || '').toLowerCase().includes(term) ||
       String(u.plan || '').toLowerCase().includes(term) ||
+      String(u.onuSerial || '').toLowerCase().includes(term) ||
       String(u.plcPort ?? '') === term ||
       (termPlain.length >= 2 && mac.includes(termPlain))
     );
@@ -3147,7 +3181,7 @@ function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }
             {data.total > 0 && (
               <input
                 className="input text-sm"
-                placeholder="Search name, username, plan, port or MAC…"
+                placeholder="Search name, username, plan, port, MAC or ONU…"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
               />
@@ -3161,6 +3195,7 @@ function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }
                     <tr>
                       <th className="text-left px-2 py-1.5 font-medium">Port</th>
                       <th className="text-left px-2 py-1.5 font-medium">Subscriber</th>
+                      <th className="text-left px-2 py-1.5 font-medium">Optical RX</th>
                       <th className="text-left px-2 py-1.5 font-medium">Plan</th>
                       <th className="text-left px-2 py-1.5 font-medium">State</th>
                       <th className="text-left px-2 py-1.5 font-medium">CPE MAC</th>
@@ -3168,11 +3203,19 @@ function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }
                   </thead>
                   <tbody>
                     {rows.map((u) => (
-                      <tr key={u.id} className="border-t border-slate-100">
+                      <tr
+                        key={u.id}
+                        className="border-t border-slate-100 cursor-pointer hover:bg-slate-50"
+                        onClick={() => onOpenSubscriber(u.id)}
+                      >
                         <td className="px-2 py-1.5 font-mono text-slate-500">{u.plcPort || '—'}</td>
                         <td className="px-2 py-1.5">
-                          <span className="text-slate-800">{u.customer || u.username}</span>
-                          <span className="text-slate-400"> · {u.username}</span>
+                          <div className="text-slate-800">{u.customer || u.username}</div>
+                          <div className="text-slate-400">{u.username}</div>
+                          {u.onuSerial ? <div className="font-mono text-[10px] text-slate-500">{u.onuSerial}</div> : null}
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <OpticalRxBadge optical={u.optical} />
                         </td>
                         <td className="px-2 py-1.5 text-slate-500">{u.plan || '—'}</td>
                         <td className={`px-2 py-1.5 ${u.online ? 'text-emerald-700' : 'text-rose-700'}`}>
@@ -3184,7 +3227,7 @@ function NapSubscribersModal({ nap, onClose }: { nap: Nap; onClose: () => void }
                     ))}
                     {rows.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-2 py-3 text-center text-slate-400">
+                        <td colSpan={6} className="px-2 py-3 text-center text-slate-400">
                           Nothing matches that search.
                         </td>
                       </tr>

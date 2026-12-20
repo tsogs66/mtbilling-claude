@@ -1480,7 +1480,8 @@ app.get('/api/dashboard/status', async (req, res) => {
 });
 
 app.get('/api/dashboard/command', (_req, res) => {
-  res.json(buildCommandCenterFeed());
+  const feed = buildCommandCenterFeed();
+  res.json({ ...feed, subscribers: attachCachedOptical(feed.subscribers) });
 });
 
 // ---- Sales ----
@@ -4807,7 +4808,7 @@ app.get('/api/map', async (req, res) => {
   );
   res.json({
     naps,
-    clients,
+    clients: attachCachedOptical(clients),
     servers,
     connectors,
     defaultCenter: mapDefault,

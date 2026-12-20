@@ -9,6 +9,7 @@ import { ActionBar, Card, FormField, InfoButton, Modal, ModalFooter, PageHeader,
 import { api, peso } from '../api';
 import { subscribePortalLive } from '../lib/portalLive';
 import { PortalPaymentsPanel } from '../components/portal/PortalPaymentsPanel';
+import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 
 type PortalThemeId = 'matrix' | 'orbital';
 
@@ -351,6 +352,7 @@ export default function PortalAdmin() {
   const [createOpen, setCreateOpen] = useState(false);
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'retry'>('connecting');
   const [autoBusy, setAutoBusy] = useState(false);
+  const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
 
   const show = (m: string) => {
     setToast(m);
@@ -675,7 +677,14 @@ export default function PortalAdmin() {
                 {filtered.map((a) => (
                   <tr key={a.id} className="border-b border-slate-50">
                     <td className="px-3 py-2.5">
-                      <div className="font-medium text-slate-800">{a.customer_name || a.username}</div>
+                      <button
+                        type="button"
+                        className="font-medium text-brand-700 hover:underline text-left"
+                        title="Open subscriber details"
+                        onClick={() => setInfoSubscriberId(a.id)}
+                      >
+                        {a.customer_name || a.username}
+                      </button>
                       <div className="text-xs text-slate-400 font-mono">{a.username}</div>
                     </td>
                     <td className="px-3 py-2.5 font-mono text-xs">{a.account_number || '—'}</td>
@@ -1113,6 +1122,7 @@ export default function PortalAdmin() {
           onSave={createAccount}
         />
       )}
+      <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
     </Layout>
   );
 }
