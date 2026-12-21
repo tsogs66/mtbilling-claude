@@ -45,6 +45,7 @@ const SUITES = {
     'src/olt.test.ts',
     'src/oltOnu.test.ts',
     'src/subscriberNetwork.test.ts',
+    'src/napsGrouped.test.ts',
     'src/oltLink.test.ts',
     'src/dbSync.test.ts',
   ],

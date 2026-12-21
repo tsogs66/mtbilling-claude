@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, Tooltip as LTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { Search, SlidersHorizontal, Maximize2, Minimize2, Plus, Server, X, Route, MapPin, Undo2, Sparkles, Wrench, Trash2, ChevronDown, Info } from 'lucide-react';
@@ -601,15 +601,31 @@ function MapWeatherOverlay({ category, lite = false }: { category: WeatherCatego
   return null;
 }
 
-function FitBounds({ points }: { points: [number, number][] }) {
+function FitBounds({ points, skip = false }: { points: [number, number][]; skip?: boolean }) {
   const map = useMap();
   const fitted = useRef(false);
   useEffect(() => {
+    if (skip) return;
     if (!fitted.current && points.length > 1) {
       map.fitBounds(L.latLngBounds(points), { padding: [40, 40], maxZoom: 18 });
       fitted.current = true;
     }
-  }, [map, points]);
+  }, [map, points, skip]);
+  return null;
+}
+
+function FocusQueryNap({ naps }: { naps: { id: number; lat: number; lng: number }[] }) {
+  const map = useMap();
+  const [params] = useSearchParams();
+  const napId = Number(params.get('nap') || 0);
+  const focused = useRef(0);
+  useEffect(() => {
+    if (!napId || focused.current === napId) return;
+    const nap = naps.find((n) => n.id === napId);
+    if (!nap || !Number.isFinite(nap.lat) || !Number.isFinite(nap.lng)) return;
+    map.setView([nap.lat, nap.lng], 18);
+    focused.current = napId;
+  }, [map, naps, napId]);
   return null;
 }
 
@@ -771,6 +787,8 @@ const emptyNap = (
 
 export default function ClientsMap() {
   const { current } = useRouterDevice();
+  const [searchParams] = useSearchParams();
+  const focusNapId = Number(searchParams.get('nap') || 0);
   const constrainedMap = useConstrainedMap();
   useEffect(() => {
     setFlowDashConstrained(constrainedMap);
@@ -1963,7 +1981,8 @@ export default function ClientsMap() {
               maxZoom={22}
               maxNativeZoom={19}
             />
-            <FitBounds points={allPoints} />
+            <FitBounds points={allPoints} skip={focusNapId > 0} />
+            <FocusQueryNap naps={naps} />
             <MapDrawClicks active={drawMode} onAdd={(lat, lng) => setDrawPoints((p) => [...p, [lat, lng]])} />
 
             {servers.map((srv) => {

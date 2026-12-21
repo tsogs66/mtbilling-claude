@@ -40,6 +40,12 @@ assert.deepEqual(
   'subscriber network drawer'
 );
 assert.deepEqual(need('/olts/3/onus/reboot', 'POST'), ['network', 'tech-tools'], 'olt panel onu reboot');
+assert.deepEqual(
+  need('/naps/grouped'),
+  ['pppoe', 'network', 'tech-tools', 'map'],
+  'grouped NAP boxes page'
+);
+assert.deepEqual(need('/naps/4/subscribers'), ['pppoe', 'network', 'tech-tools'], 'per-NAP subscriber list');
 assert.deepEqual(need('/isp/settings', 'PUT'), ['settings'], 'isp policy write');
 assert.equal(need('/isp/settings', 'GET'), null, 'isp policy read is writeOnly-gated');
 

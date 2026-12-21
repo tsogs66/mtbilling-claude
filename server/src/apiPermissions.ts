@@ -60,6 +60,9 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // ONU reboot from the OLT panel: field techs with tech-tools may do this too.
   { re: /^\/olts\/\d+\/onus\/reboot(\/|$)/, perms: ['network', 'tech-tools'] },
   { re: /^\/olts(\/|$)/, perms: ['network'] },
+  // Grouped NAP boxes page: plant view for Network / Map / Tech Tools, and
+  // subscriber staff who already open PPPoE. Listed before the per-id rule.
+  { re: /^\/naps\/grouped(\/|$)/, perms: ['pppoe', 'network', 'tech-tools', 'map'] },
   // A NAP's subscriber list is subscriber data, so it is gated like /pppoe —
   // but a field tech with network/tech-tools access is exactly who needs it.
   { re: /^\/naps\/\d+\/subscribers(\/|$)/, perms: ['pppoe', 'network', 'tech-tools'] },

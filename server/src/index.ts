@@ -98,6 +98,7 @@ import {
   rebootOltOnuByIndex,
   SubscriberNetworkError,
 } from './subscriberNetwork.js';
+import { napsGroupedHandler } from './napsGrouped.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
 import {
@@ -5059,6 +5060,8 @@ function spanNumbers(b: any, ex?: any) {
     mechanicalSplices: opt('mechanicalSplices', ex?.mech_splices ?? null, true),
   };
 }
+
+app.get('/api/naps/grouped', napsGroupedHandler);
 
 app.get('/api/naps', (req, res) => {
   const all = req.query.all === '1';

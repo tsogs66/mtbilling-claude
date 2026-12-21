@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
-import { permissionForPath } from './navConfig';
+import { canAccessPath } from './navConfig';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import PPPoE from './pages/PPPoE';
@@ -17,6 +17,7 @@ import Notifications from './pages/Notifications';
 import SystemSettings from './pages/SystemSettings';
 import CloudflareAccess from './pages/CloudflareAccess';
 import Network from './pages/Network';
+import NapBoxes from './pages/NapBoxes';
 import ZeroTier from './pages/ZeroTier';
 import MikrotikFiles from './pages/MikrotikFiles';
 import Updater from './pages/Updater';
@@ -84,13 +85,7 @@ function Protected({ children }: { children: React.ReactNode }) {
 function RequireAccess({ children }: { children: React.ReactNode }) {
   const { canAccess } = useAuth();
   const loc = useLocation();
-  const perm = permissionForPath(loc.pathname);
-  // Area-outage publishing moved here from Operations Desk (pppoe). Staff who
-  // could publish before can still open this page from the desk pointer.
-  const allowed =
-    loc.pathname === '/help' ||
-    canAccess(perm) ||
-    (loc.pathname === '/outage-monitor' && canAccess('pppoe'));
+  const allowed = canAccessPath(loc.pathname, canAccess);
   if (!allowed) {
     if (canAccess('dashboard') && loc.pathname !== '/') return <Navigate to="/" replace />;
     if (canAccess('license') && loc.pathname !== '/license') return <Navigate to="/license" replace />;
@@ -154,6 +149,7 @@ export default function App() {
                 <Route path="/ai-scripting" element={<AiScripting />} />
                 <Route path="/terminal" element={<TerminalPage />} />
                 <Route path="/network" element={<Network />} />
+                <Route path="/naps" element={<NapBoxes />} />
                 <Route path="/cpe-tr069" element={<CpeTr069 />} />
                 <Route path="/ops" element={<OperationsDesk />} />
                 <Route path="/files" element={<MikrotikFiles />} />
