@@ -6,6 +6,7 @@ import {
   BOTTOM_NAV_TABS,
   NAV_SECTIONS,
   buildNavSections,
+  canAccessNavItem,
   isBottomTabActive,
   isMoreMenuRoute,
   type BottomTab,
@@ -17,7 +18,7 @@ function tabDestination(tab: BottomTab, canAccess: (permission: string) => boole
     if (path === tab.to) return tab.permission;
     for (const section of NAV_SECTIONS) {
       for (const item of section.items) {
-        if (item.to === path) return item.permission;
+        if (item.to === path) return item.anyOf?.[0] || item.permission;
       }
     }
     return null;
@@ -26,6 +27,8 @@ function tabDestination(tab: BottomTab, canAccess: (permission: string) => boole
   for (const path of [tab.to, ...tab.matchPaths]) {
     if (!path || path === '/' || seen.has(path)) continue;
     seen.add(path);
+    const item = NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.to === path);
+    if (item && canAccessNavItem(item, canAccess)) return path;
     const perm = permFor(path);
     if (perm && canAccess(perm)) return path;
   }
@@ -37,7 +40,7 @@ function canAccessBottomTab(tab: BottomTab, canAccess: (permission: string) => b
   paths.add(tab.to);
   for (const section of NAV_SECTIONS) {
     for (const item of section.items) {
-      if (paths.has(item.to) && canAccess(item.permission)) return true;
+      if (paths.has(item.to) && canAccessNavItem(item, canAccess)) return true;
     }
   }
   return false;

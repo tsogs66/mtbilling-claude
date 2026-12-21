@@ -7,7 +7,36 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
-export type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean; permission: string };
+export type NavItem = {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  end?: boolean;
+  permission: string;
+  /** Extra permissions that also reveal this item (any one is enough). */
+  anyOf?: string[];
+};
+
+/** Staff who can open Network, Topology, Tech Tools, or PPPoE can open NAP Boxes. */
+export const NAPS_PAGE_PERMISSIONS = ['network', 'map', 'tech-tools', 'pppoe'] as const;
+
+export function canAccessNavItem(
+  item: Pick<NavItem, 'permission' | 'anyOf'>,
+  canAccess: (permission: string) => boolean
+): boolean {
+  if (item.anyOf?.length) return item.anyOf.some((p) => canAccess(p));
+  return canAccess(item.permission);
+}
+
+export function canAccessPath(pathname: string, canAccess: (permission: string) => boolean): boolean {
+  if (pathname === '/help' || pathname.startsWith('/help/')) return true;
+  if (pathname === '/naps' || pathname.startsWith('/naps/')) {
+    return NAPS_PAGE_PERMISSIONS.some((p) => canAccess(p));
+  }
+  if (pathname === '/outage-monitor' && canAccess('pppoe')) return true;
+  return canAccess(permissionForPath(pathname));
+}
+
 export type NavSection = { title: string; items: NavItem[] };
 
 /**
@@ -54,6 +83,7 @@ export const NAV_SECTIONS: NavSection[] = [
     title: 'Network & Infrastructure',
     items: [
       { to: '/network', label: 'Network', icon: Network, permission: 'network' },
+      { to: '/naps', label: 'NAP Boxes', icon: Boxes, permission: 'network', anyOf: [...NAPS_PAGE_PERMISSIONS] },
       { to: '/map', label: 'Topology', icon: Map, permission: 'map' },
       { to: '/terminal', label: 'Network Terminal', icon: TerminalSquare, permission: 'terminal' },
       { to: '/cpe-tr069', label: 'CPE / TR-069', icon: RadioTower, permission: 'network' },
@@ -129,7 +159,7 @@ export const BOTTOM_NAV_TABS: BottomTab[] = [
     icon: Network,
     permission: 'network',
     matchPaths: [
-      '/network', '/map', '/terminal', '/cpe-tr069', '/ai-scripting', '/files',
+      '/network', '/naps', '/map', '/terminal', '/cpe-tr069', '/ai-scripting', '/files',
       '/super-router', '/routers',
       '/twingate', '/zerotier', '/cloudflare',
     ],
@@ -153,7 +183,7 @@ export function buildNavSections(
   return NAV_SECTIONS.map((section) => ({
     ...section,
     items: section.items
-      .filter((item) => canAccess(item.permission))
+      .filter((item) => canAccessNavItem(item, canAccess))
       .map((item) =>
         item.to === '/'
           ? { ...item, label: user?.licenseActivated ? 'Dashboard' : 'System Overview' }
@@ -171,6 +201,7 @@ export function permissionForPath(pathname: string): string {
     '/ai-scripting': 'ai',
     '/routers': 'network',
     '/network': 'network',
+    '/naps': 'network',
     '/cpe-tr069': 'network',
     '/pppoe': 'pppoe',
     '/ipoe': 'ipoe',

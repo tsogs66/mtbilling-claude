@@ -8,6 +8,8 @@ export type HelpTopic = {
   permission?: string;
   /** Extra permission that also unlocks this topic (e.g. outage monitor for PPPoE staff). */
   altPermission?: string;
+  /** Additional permissions that also unlock this topic. */
+  altPermissions?: string[];
   modulePath?: string;
   keywords?: string[];
   what: string;
@@ -383,6 +385,22 @@ export const HELP_SECTIONS: HelpSection[] = [
         ],
       },
       {
+        id: 'naps',
+        title: 'NAP Boxes',
+        permission: 'network',
+        altPermission: 'map',
+        altPermissions: ['tech-tools', 'pppoe'],
+        modulePath: '/naps',
+        keywords: ['nap', 'plc', 'splitter', 'onu', 'optical', 'rx'],
+        what: 'NAP boxes grouped with the subscribers on each PLC port, cached optical RX, and unassigned accounts.',
+        how: [
+          'Open NAP Boxes from Network. The page loads every box in one request, using cached ONU RX only.',
+          'Search by NAP name or code, OLT, PON port, or subscriber name, username, phone, MAC, or ONU serial.',
+          'Filter to offline subscribers or weak/critical RX, then tap a row to open the subscriber drawer.',
+          'Use the map link on a box that has coordinates to jump to that NAP on Topology.',
+        ],
+      },
+      {
         id: 'topology',
         title: 'Topology',
         permission: 'map',
@@ -701,6 +719,7 @@ export function topicVisible(
   if (!topic.permission) return true;
   if (canAccess(topic.permission)) return true;
   if (topic.altPermission && canAccess(topic.altPermission)) return true;
+  if (topic.altPermissions?.some((p) => canAccess(p))) return true;
   return false;
 }
 
