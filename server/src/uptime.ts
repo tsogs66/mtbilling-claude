@@ -1,4 +1,5 @@
 import dns from 'dns';
+import { fetchFeedJson } from './feedCache.js';
 import { performance } from 'perf_hooks';
 import type { RouterConn } from './mikrotik.js';
 import { probeHttpUrlsFromRouter } from './mikrotik.js';
@@ -338,25 +339,9 @@ function isAsiaName(name: string): boolean {
   return ASIA_HINTS.some((h) => n.includes(h));
 }
 
+/** Shared with Status Hub and Outage Monitor, which poll the same feeds. */
 async function fetchJson(url: string, timeoutMs = TIMEOUT_MS): Promise<any | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'MT-Billing-UptimeMonitor/3.0',
-      },
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchFeedJson(url, { timeoutMs, userAgent: 'MT-Billing-UptimeMonitor/3.0' });
 }
 
 async function fetchGlobalStatus(slug: string) {
