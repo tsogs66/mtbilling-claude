@@ -4,6 +4,7 @@
  * Heartbeats stored in SQLite; optional Prometheus text export.
  */
 import { db } from './db.js';
+import { fetchFeedJson } from './feedCache.js';
 import type { RouterConn } from './mikrotik.js';
 import { probeHttpUrlsFromRouter } from './mikrotik.js';
 import { getApplianceProfile } from './appliance.js';
@@ -417,22 +418,9 @@ function mapStatuspageIndicator(ind: string | undefined): HeartbeatStatus {
   return 'up';
 }
 
+/** Shared with the other monitoring subsystems, which poll the same feeds. */
 async function fetchJson(url: string): Promise<any | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FEED_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: { Accept: 'application/json', 'User-Agent': UA },
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchFeedJson(url, { timeoutMs: FEED_TIMEOUT_MS, userAgent: UA });
 }
 
 async function fetchCrowdsourcedStatus(feedSlug: string): Promise<{

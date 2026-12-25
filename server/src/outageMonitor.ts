@@ -5,6 +5,7 @@
  * Separate from Status Hub (router WAN probes).
  */
 import { db } from './db.js';
+import { fetchFeedJson } from './feedCache.js';
 
 export type OutageLevel = 'no_problems' | 'possible_problems' | 'problems' | 'unknown';
 
@@ -250,21 +251,9 @@ function toLevel(status: 'up' | 'degraded' | 'down', reports1h: number): OutageL
   return 'unknown';
 }
 
-async function fetchJson(url: string): Promise<any> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), FEED_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: { Accept: 'application/json', 'User-Agent': UA },
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(t);
-  }
+/** Shared with the other monitoring subsystems, which poll the same feeds. */
+async function fetchJson(url: string): Promise<any | null> {
+  return fetchFeedJson(url, { timeoutMs: FEED_TIMEOUT_MS, userAgent: UA });
 }
 
 async function probeService(seed: ServiceSeed): Promise<Omit<CacheRow, 'history'>> {
