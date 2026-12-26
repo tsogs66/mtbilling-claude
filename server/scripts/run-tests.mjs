@@ -27,6 +27,7 @@ const SUITES = {
     'src/merchantPayMonths.test.ts',
     'src/planChangePayment.test.ts',
     'src/paymentPosting.test.ts',
+    'src/officialReceipt.test.ts',
     'src/genieacs.test.ts',
     'src/acsTelemetryRefresh.test.ts',
     'src/extensionLimit.test.ts',

@@ -1732,6 +1732,8 @@ export async function recordInvoicePayment(
       months,
       amount,
       channel: 'invoice',
+      // Money actually received, so it takes a number from the BIR series.
+      issueOfficialReceipt: true,
       method: opts.method || 'cash',
       note: opts.note || `Invoice ${inv.number}`,
       invoiceId,
@@ -2268,6 +2270,8 @@ export async function markPaymentLinkPaid(
     months: link.months || 1,
     amount: Number.isFinite(collected) && collected > 0 ? collected : undefined,
     channel,
+    // Money actually received, so it takes a number from the BIR series.
+    issueOfficialReceipt: true,
     source: channel,
     method: link.pay_channel || channel,
     external_ref: externalRef || link.external_ref || undefined,
@@ -2610,6 +2614,8 @@ export async function cashierCollectPayment(opts: {
     months: link.months || 1,
     amount,
     channel: 'merchant',
+    // Money actually received, so it takes a number from the BIR series.
+    issueOfficialReceipt: true,
     method: channel,
     source: `cashier:${opts.cashier.username}`,
     external_ref: reference,

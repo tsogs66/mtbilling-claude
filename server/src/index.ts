@@ -2494,6 +2494,8 @@ app.post('/api/pppoe/users/:id/payment', async (req: AuthedRequest, res) => {
       discount_days: b.discount_days,
       amount,
       channel: 'counter',
+      // Money actually received, so it takes a number from the BIR series.
+      issueOfficialReceipt: true,
       method: b.method || 'cash',
       note: b.note || null,
       source: 'counter',
