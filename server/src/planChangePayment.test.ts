@@ -8,7 +8,6 @@
  */
 import assert from 'node:assert/strict';
 import { db, initSchema, migrate, seed } from './db.js';
-
 initSchema();
 migrate();
 seed();
@@ -38,7 +37,14 @@ db.exec(`
     note TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS job_orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
 `);
+
+// The pay-link path now takes a number from the BIR series, which lives in
+// isp_settings — created by initIspDesk, as the booting server does before it
+// serves anything.
+const { initIspDesk } = await import('./ispDesk.js');
+initIspDesk();
 
 import {
   createPaymentLink,
