@@ -3243,12 +3243,37 @@ html.portal-route .subscriber-portal {
   font-family: Manrope, 'Space Grotesk', system-ui, sans-serif;
   padding-left: env(safe-area-inset-left, 0);
   padding-right: env(safe-area-inset-right, 0);
-  overflow-x: hidden;
+  padding-top: env(safe-area-inset-top, 0);
+  overflow-x: clip;
 }
 html.portal-route .subscriber-portal button:not([role='switch']),
 html.portal-route .subscriber-portal [role='tab'],
 html.portal-route .portal-modal-root button:not([role='switch']) {
   min-height: 44px;
+}
+html.portal-route .subscriber-portal a[href^='#portal-'] {
+  min-height: 44px;
+}
+html.portal-route .portal-toast {
+  position: fixed !important;
+  z-index: 120;
+}
+html.portal-route .portal-toast-ok {
+  color: #d1fae5 !important;
+  border-color: rgba(52, 211, 153, 0.45) !important;
+  background: rgba(6, 40, 28, 0.94) !important;
+  backdrop-filter: blur(16px);
+}
+html.portal-route .portal-toast-error {
+  color: #ffe4e6 !important;
+  border-color: rgba(251, 113, 133, 0.5) !important;
+  background: rgba(60, 12, 20, 0.94) !important;
+  backdrop-filter: blur(16px);
+}
+html.portal-route .subscriber-portal .info-button,
+html.portal-route .portal-modal-root .info-button {
+  min-height: 44px;
+  min-width: 44px;
 }
 html.portal-route .subscriber-portal--login {
   min-height: 100%;
@@ -3297,9 +3322,20 @@ html.portal-route .portal-matrix-veil::after {
   from { transform: translateY(0); }
   to { transform: translateY(4px); }
 }
-html.portal-route .subscriber-portal > *:not(.portal-matrix-canvas):not(.matrix-rain-canvas):not(.portal-matrix-veil):not(.orbital-network-canvas):not(.portal-orbital-veil):not(.portal-modal-root) {
+html.portal-route .subscriber-portal > *:not(.portal-matrix-canvas):not(.matrix-rain-canvas):not(.portal-matrix-veil):not(.orbital-network-canvas):not(.portal-orbital-veil):not(.portal-modal-root):not(.portal-section-nav) {
   position: relative;
   z-index: 1;
+}
+html.portal-route .subscriber-portal > .portal-section-nav {
+  position: sticky;
+  z-index: 20;
+}
+html.portal-route #portal-home,
+html.portal-route #portal-balance,
+html.portal-route #portal-change-plan,
+html.portal-route #portal-billing,
+html.portal-route #portal-support {
+  scroll-margin-top: 4.75rem;
 }
 
 /* Glass surfaces */

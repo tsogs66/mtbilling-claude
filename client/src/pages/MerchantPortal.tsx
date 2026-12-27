@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   LogOut, Search, Upload, CheckCircle2, Loader2, Palette, KeyRound, Wallet, ArrowLeft, Send,
-  Download, Share, X, CloudOff, ArrowRightLeft, Ban, Printer,
+  Download, Share, X, CloudOff, ArrowRightLeft, Ban, Printer, RefreshCw, Trash2,
 } from 'lucide-react';
 import { api, publicApi, peso } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -11,16 +11,23 @@ import { useCompany } from '../context/CompanyContext';
 import Logo from '../components/Logo';
 import QrphLogo from '../components/QrphLogo';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
+import { InfoButton } from '../components/InfoButton';
 import type { PaymentReceipt } from '../lib/receiptPrint';
 import { MatrixRain } from '../components/portal/MatrixRain';
 import { OrbitalNetwork } from '../components/themes/OrbitalNetwork';
 import { usePortalInstall, type PortalThemeId } from '../lib/portalInstall';
+import { compressImageFile } from '../lib/compressImage';
+import { formatLocalDateTime } from '../lib/formatTime';
+import { downloadCsv } from '../components/command/kit';
 import {
   enqueue as enqueueOffline,
   listPending,
   flush as flushOfflineQueue,
+  retryItem as retryOfflineItem,
+  remove as removeOfflineItem,
   isNetworkFailure,
   newMerchantIdempotencyKey,
+  type MerchantOfflineItem,
 } from '../lib/merchantOfflineQueue';
 
 function PortalBackdrop({ theme }: { theme: PortalThemeId }) {
@@ -45,13 +52,18 @@ function isMerchantPartnerRole(role?: string | null) {
   return r === 'cashier' || r === 'merchant';
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Could not read file'));
-    reader.readAsDataURL(file);
-  });
+function todayIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function toastLooksLikeError(message: string) {
+  return /fail|error|could not|cannot|invalid|denied|rejected|incorrect|required|not found|canceled|cancelled/i.test(
+    message
+  );
 }
 
 const MAX_PAY_MONTHS = 24;
@@ -89,6 +101,7 @@ export default function MerchantPortal() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
+  const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
   const [mustChange, setMustChange] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotMobile, setForgotMobile] = useState('');
@@ -97,6 +110,9 @@ export default function MerchantPortal() {
 
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<any[]>([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [searchEmpty, setSearchEmpty] = useState(false);
   const [selected, setSelected] = useState<any | null>(null);
   const [months, setMonths] = useState(1);
   const [collectionType, setCollectionType] = useState<'cash' | 'online' | 'paymongo'>('cash');
@@ -117,6 +133,16 @@ export default function MerchantPortal() {
   const [depositBusy, setDepositBusy] = useState(false);
   const [myDeposits, setMyDeposits] = useState<any[]>([]);
   const [offlinePending, setOfflinePending] = useState(0);
+  const [offlineItems, setOfflineItems] = useState<MerchantOfflineItem[]>([]);
+  const [offlineBusyId, setOfflineBusyId] = useState<string | null>(null);
+  const [summaryFrom, setSummaryFrom] = useState(todayIso);
+  const [summaryTo, setSummaryTo] = useState(todayIso);
+  const [shiftSummary, setShiftSummary] = useState<any>(null);
+  const [summaryError, setSummaryError] = useState('');
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  const [depositsError, setDepositsError] = useState('');
+  const [recentError, setRecentError] = useState('');
+  const [remitBusyId, setRemitBusyId] = useState<number | null>(null);
   const [reassignId, setReassignId] = useState<number | null>(null);
   const [reassignQ, setReassignQ] = useState('');
   const [reassignHits, setReassignHits] = useState<any[]>([]);
@@ -131,25 +157,46 @@ export default function MerchantPortal() {
     run: () => Promise<void>;
   }>(null);
   const [collectConfirm, setCollectConfirm] = useState(false);
+  const [collectError, setCollectError] = useState('');
   const [collectIdempotencyKey, setCollectIdempotencyKey] = useState('');
   const [receiptPreview, setReceiptPreview] = useState<PaymentReceipt | null>(null);
   const [receiptBusyId, setReceiptBusyId] = useState<number | null>(null);
 
   const { showInstallButton, installed, iosHint, dismissIosHint, install } = usePortalInstall(theme, 'merchant');
 
-  const show = (m: string) => {
+  const show = (m: string, tone?: 'ok' | 'error') => {
     setToast(m);
+    setToastTone(tone || (toastLooksLikeError(m) ? 'error' : 'ok'));
     setTimeout(() => setToast(''), 5000);
   };
+  const showError = (m: string) => show(m, 'error');
 
   const signedIn = !!user && isMerchantPartnerRole(user.role);
 
+  const merchantIdNum = Number(user?.id) || 0;
+
   const refreshOfflineCount = async () => {
     try {
-      const pending = await listPending();
+      const pending = await listPending(merchantIdNum || null);
+      setOfflineItems(pending);
       setOfflinePending(pending.length);
     } catch {
+      setOfflineItems([]);
       setOfflinePending(0);
+    }
+  };
+
+  const loadShiftSummary = async (from = summaryFrom, to = summaryTo) => {
+    setSummaryBusy(true);
+    setSummaryError('');
+    try {
+      const r = await api.get('/merchant/summary', { params: { from, to } });
+      setShiftSummary(r.data);
+    } catch (err: any) {
+      setShiftSummary(null);
+      setSummaryError(err?.response?.data?.error || 'Could not load the shift summary');
+    } finally {
+      setSummaryBusy(false);
     }
   };
 
@@ -163,23 +210,29 @@ export default function MerchantPortal() {
       setOpenCollectibles([]);
     }
     try {
-      const d = await api.get('/merchant/deposits');
+      const d = await api.get('/merchant/deposits', { params: { status: 'all' } });
       setMyDeposits(d.data.deposits || []);
-    } catch {
+      setDepositsError('');
+    } catch (err: any) {
       setMyDeposits([]);
+      setDepositsError(err?.response?.data?.error || 'Could not load remittance history');
     }
   };
 
   const tryFlushOffline = async () => {
     if (!signedIn || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
     try {
-      const result = await flushOfflineQueue(api);
+      const result = await flushOfflineQueue(api, merchantIdNum || null);
       await refreshOfflineCount();
       if (result.synced > 0) {
         show(`Synced ${result.synced} offline payment(s)`);
         await loadCollectibles();
+        await loadShiftSummary();
         const recentR = await api.get('/merchant/recent').catch(() => null);
-        if (recentR?.data?.payments) setRecent(recentR.data.payments);
+        if (recentR?.data?.payments) {
+          setRecent(recentR.data.payments);
+          setRecentError('');
+        }
       }
     } catch {
       /* keep queue */
@@ -196,7 +249,17 @@ export default function MerchantPortal() {
       })
       .catch(() => undefined);
     api.get('/merchant/payment-merchants').then((r) => setMerchants(r.data.merchants || [])).catch(() => setMerchants([]));
-    api.get('/merchant/recent').then((r) => setRecent(r.data.payments || [])).catch(() => setRecent([]));
+    api
+      .get('/merchant/recent')
+      .then((r) => {
+        setRecent(r.data.payments || []);
+        setRecentError('');
+      })
+      .catch((err) => {
+        setRecent([]);
+        setRecentError(err?.response?.data?.error || 'Could not load recent collections');
+      });
+    void loadShiftSummary();
     api
       .get('/merchant/paymongo/status')
       .then((r) => setPaymongoEnabled(!!r.data?.paymongo))
@@ -266,13 +329,27 @@ export default function MerchantPortal() {
   useEffect(() => {
     if (!signedIn || q.trim().length < 2) {
       setHits([]);
+      setSearchError('');
+      setSearchEmpty(false);
+      setSearchBusy(false);
       return;
     }
     const t = setTimeout(() => {
+      setSearchBusy(true);
+      setSearchError('');
       api
         .get('/merchant/subscribers', { params: { q: q.trim() } })
-        .then((r) => setHits(r.data.subscribers || []))
-        .catch(() => setHits([]));
+        .then((r) => {
+          const rows = r.data.subscribers || [];
+          setHits(rows);
+          setSearchEmpty(rows.length === 0);
+        })
+        .catch((err) => {
+          setHits([]);
+          setSearchEmpty(false);
+          setSearchError(err?.response?.data?.error || 'Could not search subscribers');
+        })
+        .finally(() => setSearchBusy(false));
     }, 250);
     return () => clearTimeout(t);
   }, [q, signedIn]);
@@ -322,7 +399,7 @@ export default function MerchantPortal() {
         setMustChange(!!me.data.mustChangePassword);
       }
     } catch (err: any) {
-      show(err?.response?.data?.error || 'Sign-in failed');
+      showError(err?.response?.data?.error || 'Sign-in failed');
     } finally {
       setBusy(false);
     }
@@ -339,7 +416,7 @@ export default function MerchantPortal() {
       show(r.data.message || 'Check your email/SMS for a temporary password');
       setForgotOpen(false);
     } catch (err: any) {
-      show(err?.response?.data?.error || 'Reset failed');
+      showError(err?.response?.data?.error || 'Reset failed');
     } finally {
       setBusy(false);
     }
@@ -367,7 +444,7 @@ export default function MerchantPortal() {
       setChangeNext('');
       show('Password updated');
     } catch (err: any) {
-      show(err?.response?.data?.error || 'Could not change password');
+      showError(err?.response?.data?.error || 'Could not change password');
     } finally {
       setBusy(false);
     }
@@ -411,7 +488,7 @@ export default function MerchantPortal() {
     }
     const lookupId = Number(payment.id || payment.transactionId);
     if (!lookupId) {
-      show('Receipt is not available for this collection yet');
+      showError('Receipt is not available for this collection yet');
       return;
     }
     setReceiptBusyId(lookupId);
@@ -420,7 +497,7 @@ export default function MerchantPortal() {
       if (!r.data?.receipt) throw new Error('Receipt not found');
       setReceiptPreview(r.data.receipt);
     } catch (err: any) {
-      show(err?.response?.data?.error || err?.message || 'Could not load receipt');
+      showError(err?.response?.data?.error || err?.message || 'Could not load receipt');
     } finally {
       setReceiptBusyId(null);
     }
@@ -429,10 +506,13 @@ export default function MerchantPortal() {
   const collect = async () => {
     if (!selected) return;
     setCollectBusy(true);
+    setCollectError('');
     const idempotencyKey = collectIdempotencyKey || newMerchantIdempotencyKey();
     const payload = {
       userId: selected.id,
       months,
+      amount: amountPreview,
+      collectedAmount: amountPreview,
       collectionType: collectionType === 'online' ? 'online' : 'cash',
       channel: collectionType === 'cash' ? 'cash' : channel,
       reference,
@@ -448,10 +528,11 @@ export default function MerchantPortal() {
       posted = r.data;
     } catch (err: any) {
       if (isNetworkFailure(err)) {
-        await enqueueOffline({ type: 'collect', payload });
+        await enqueueOffline({ type: 'collect', payload, merchantId: merchantIdNum || null });
         await refreshOfflineCount();
-        show('Saved offline — will sync when online');
+        show('Saved offline — will sync when online', 'ok');
         setCollectConfirm(false);
+        setCollectError('');
         setSelected(null);
         setQ('');
         setHits([]);
@@ -459,7 +540,8 @@ export default function MerchantPortal() {
         setProof(null);
         setMonths(1);
       } else {
-        show(err?.response?.data?.error || 'Payment failed');
+        setCollectError(err?.response?.data?.error || 'Payment failed');
+        showError(err?.response?.data?.error || 'Payment failed');
       }
       setCollectBusy(false);
       return;
@@ -486,6 +568,7 @@ export default function MerchantPortal() {
       void openMerchantReceipt({ id: posted.linkId, transactionId: posted.transactionId });
     }
     await refreshAfterCollect();
+    await loadShiftSummary();
   };
 
   const startPaymongo = async () => {
@@ -501,7 +584,7 @@ export default function MerchantPortal() {
       show(`Opening PayMongo for ${selected.username} · ${peso(r.data.amount)}…`);
       window.location.href = url;
     } catch (err: any) {
-      show(err?.response?.data?.error || err?.message || 'Could not start PayMongo');
+      showError(err?.response?.data?.error || err?.message || 'Could not start PayMongo');
       setPaymongoBusy(false);
     }
   };
@@ -509,7 +592,7 @@ export default function MerchantPortal() {
   const confirmReassign = (payment: any, target: any) => {
     if (!payment?.id || !target?.id) return;
     if (Number(payment.pppoeUserId) === Number(target.id)) {
-      show('Select a different subscriber');
+      showError('Select a different subscriber');
       return;
     }
     setActionConfirm({
@@ -533,7 +616,7 @@ export default function MerchantPortal() {
           const recentR = await api.get('/merchant/recent');
           setRecent(recentR.data.payments || []);
         } catch (err: any) {
-          show(err?.response?.data?.error || 'Reassign failed');
+          showError(err?.response?.data?.error || 'Reassign failed');
         } finally {
           setReassignBusy(false);
         }
@@ -549,7 +632,7 @@ export default function MerchantPortal() {
       String(payment.payChannel || '').toLowerCase() === 'cash' ||
       /^cash\b/i.test(String(payment.externalRef || ''));
     if (!looksCash) {
-      show(payment.cancelBlockedReason || 'Only cash payments can be cancelled');
+      showError(payment.cancelBlockedReason || 'Only cash payments can be cancelled');
       return;
     }
     const remittedNote =
@@ -587,7 +670,7 @@ export default function MerchantPortal() {
           setRecent(recentR.data.payments || []);
           await loadCollectibles();
         } catch (err: any) {
-          show(err?.response?.data?.error || 'Cancel failed');
+          showError(err?.response?.data?.error || 'Cancel failed');
         } finally {
           setCancelBusyId(null);
         }
@@ -610,7 +693,7 @@ export default function MerchantPortal() {
   return (
     <div className="subscriber-portal min-h-screen relative text-slate-100">
       <PortalBackdrop theme={theme} />
-      <div className="relative z-10 max-w-3xl mx-auto px-4 py-8 space-y-5">
+      <div className="relative z-10 max-w-3xl lg:max-w-5xl mx-auto px-3 sm:px-4 py-6 sm:py-8 space-y-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <header className="portal-glass-strong rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Logo size="sm" variant="dark" showText={false} />
@@ -623,7 +706,7 @@ export default function MerchantPortal() {
             {showInstallButton && (
               <button
                 type="button"
-                className="portal-cta inline-flex items-center gap-1.5 text-xs font-semibold"
+                className="portal-cta hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold min-h-11 px-3"
                 onClick={() => void install()}
                 title="Install Merchant to Home Screen"
               >
@@ -689,11 +772,18 @@ export default function MerchantPortal() {
           </button>
         )}
 
-        {toast && (
-          <div className="portal-glass rounded-xl px-4 py-3 text-sm text-emerald-100 border border-emerald-400/30">
-            {toast}
-          </div>
-        )}
+        {toast &&
+          createPortal(
+            <div
+              className={`portal-toast fixed left-3 right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[120] mx-auto max-w-lg rounded-xl px-4 py-3 text-sm border ${
+                toastTone === 'error' ? 'portal-toast-error' : 'portal-toast-ok'
+              }`}
+              role="status"
+            >
+              {toast}
+            </div>,
+            document.body
+          )}
 
         {staffBlockingMerchant && (
           <div className="portal-glass-strong rounded-2xl p-5 space-y-4">
@@ -826,14 +916,195 @@ export default function MerchantPortal() {
 
         {signedIn && !mustChange && (
           <>
+            <div className="portal-glass-strong rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-sm inline-flex items-center gap-1.5">
+                    Shift collection summary
+                    <InfoButton title="Shift summary" label="About shift summary">
+                      <p>Cash and online totals for the selected date range, with a CSV export of every collection in that window.</p>
+                    </InfoButton>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="portal-cta text-xs px-3 min-h-11 inline-flex items-center gap-1.5"
+                  disabled={!shiftSummary?.payments?.length}
+                  onClick={() => {
+                    const rows = (shiftSummary?.payments || []).map((p: any) => [
+                      p.paidAt,
+                      p.username,
+                      p.customer,
+                      Number(p.amount || 0).toFixed(2),
+                      p.months,
+                      p.collectionType,
+                      p.payChannel,
+                      p.externalRef,
+                      p.orNumber,
+                    ]);
+                    downloadCsv(
+                      `merchant-summary-${summaryFrom}-to-${summaryTo}.csv`,
+                      ['paid_at', 'username', 'customer', 'amount', 'months', 'collection_type', 'channel', 'reference', 'or_number'],
+                      rows
+                    );
+                  }}
+                >
+                  <Download size={14} /> CSV
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="block text-sm">
+                  <span className="text-xs text-slate-400">From</span>
+                  <input
+                    type="date"
+                    className="input mt-1 bg-black/30 border-white/10 text-white min-h-11"
+                    value={summaryFrom}
+                    onChange={(e) => setSummaryFrom(e.target.value)}
+                  />
+                </label>
+                <label className="block text-sm">
+                  <span className="text-xs text-slate-400">To</span>
+                  <input
+                    type="date"
+                    className="input mt-1 bg-black/30 border-white/10 text-white min-h-11"
+                    value={summaryTo}
+                    onChange={(e) => setSummaryTo(e.target.value)}
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                className="portal-cta text-xs px-3 min-h-11"
+                disabled={summaryBusy}
+                onClick={() => void loadShiftSummary(summaryFrom, summaryTo)}
+              >
+                {summaryBusy ? 'Loading…' : 'Apply range'}
+              </button>
+              {summaryError ? (
+                <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100 flex flex-col sm:flex-row gap-2">
+                  <span className="flex-1">{summaryError}</span>
+                  <button type="button" className="portal-cta text-xs min-h-11 px-3" onClick={() => void loadShiftSummary()}>
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                  <div className="rounded-xl bg-black/25 px-3 py-2">
+                    <div className="text-[11px] text-slate-400">Cash</div>
+                    <div className="font-bold tabular-nums">{peso(shiftSummary?.cashTotal || 0)}</div>
+                    <div className="text-[11px] text-slate-400">{shiftSummary?.cashCount || 0} txn</div>
+                  </div>
+                  <div className="rounded-xl bg-black/25 px-3 py-2">
+                    <div className="text-[11px] text-slate-400">Online</div>
+                    <div className="font-bold tabular-nums">{peso(shiftSummary?.onlineTotal || 0)}</div>
+                    <div className="text-[11px] text-slate-400">{shiftSummary?.onlineCount || 0} txn</div>
+                  </div>
+                  <div className="rounded-xl bg-black/25 px-3 py-2">
+                    <div className="text-[11px] text-slate-400">Total</div>
+                    <div className="font-bold tabular-nums">{peso(shiftSummary?.total || 0)}</div>
+                  </div>
+                  <div className="rounded-xl bg-black/25 px-3 py-2">
+                    <div className="text-[11px] text-slate-400">Transactions</div>
+                    <div className="font-bold tabular-nums">{shiftSummary?.transactionCount || 0}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="portal-glass-strong rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="font-semibold text-sm inline-flex items-center gap-1.5">
+                  <CloudOff size={16} /> Offline queue
+                  <InfoButton title="Offline queue" label="About the offline queue">
+                    <p>Collections saved while offline stay on this merchant account only. Retry posts one item; Discard drops it without sending.</p>
+                  </InfoButton>
+                </div>
+                {offlinePending > 0 && (
+                  <button
+                    type="button"
+                    className="portal-cta text-xs px-3 min-h-11 inline-flex items-center gap-1.5"
+                    onClick={() => void tryFlushOffline()}
+                  >
+                    <RefreshCw size={14} /> Sync all
+                  </button>
+                )}
+              </div>
+              {offlineItems.length === 0 ? (
+                <div className="text-xs text-slate-400 py-1">No queued offline collections.</div>
+              ) : (
+                <ul className="space-y-2">
+                  {offlineItems.map((item) => (
+                    <li key={item.id} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold capitalize">{item.type}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {formatLocalDateTime(item.createdAt)}
+                            {item.payload?.amount != null ? ` · ${peso(Number(item.payload.amount) || 0)}` : ''}
+                            {item.payload?.userId != null ? ` · subscriber #${item.payload.userId}` : ''}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:flex gap-1.5">
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 rounded-lg border border-sky-400/25 bg-sky-500/10 text-xs font-semibold text-sky-100"
+                            disabled={offlineBusyId === item.id}
+                            onClick={async () => {
+                              setOfflineBusyId(item.id);
+                              try {
+                                const result = await retryOfflineItem(api, item.id, merchantIdNum || null);
+                                await refreshOfflineCount();
+                                if (result.synced) {
+                                  show('Offline item synced');
+                                  await loadCollectibles();
+                                  await loadShiftSummary();
+                                } else if (result.failed) {
+                                  show('Could not sync this offline item yet', 'error');
+                                }
+                              } finally {
+                                setOfflineBusyId(null);
+                              }
+                            }}
+                          >
+                            Retry
+                          </button>
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 rounded-lg border border-rose-400/25 bg-rose-500/10 text-xs font-semibold text-rose-100 inline-flex items-center justify-center gap-1"
+                            disabled={offlineBusyId === item.id}
+                            onClick={() => {
+                              setActionConfirm({
+                                title: 'Discard offline item',
+                                body: 'Remove this queued collection without posting it? This cannot be undone.',
+                                confirmLabel: 'Discard',
+                                danger: true,
+                                run: async () => {
+                                  await removeOfflineItem(item.id);
+                                  await refreshOfflineCount();
+                                  show('Offline item discarded');
+                                },
+                              });
+                            }}
+                          >
+                            <Trash2 size={14} /> Discard
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
             <div className="portal-glass-strong rounded-2xl p-5 space-y-4">
               <div>
-                <h2 className="font-bold text-lg">Collect payment</h2>
-                <p className="text-sm text-slate-300/80 mt-0.5">
-                  Search a subscriber, then choose <b>cash</b>, <b>online</b> (GCash/Maya proof), or <b>PayMongo</b> (unique QR Ph checkout).
-                  Online and PayMongo settle to the ISP immediately (no remittance). Only <b>cash</b> is queued below for remittance — remit with deposit proof or PayMongo.
-                  Logged as <b>{user?.username}</b>.
-                </p>
+                <h2 className="font-bold text-lg inline-flex items-center gap-2">
+                  Collect payment
+                  <InfoButton title="Collect payment" label="About merchant collections">
+                    <p>Search a subscriber, then choose cash, online (GCash/Maya proof), or PayMongo. Online and PayMongo settle to the ISP immediately. Only cash is queued for remittance.</p>
+                    <p>Logged as {user?.username}.</p>
+                  </InfoButton>
+                </h2>
               </div>
 
               <label className="block">
@@ -841,7 +1112,7 @@ export default function MerchantPortal() {
                 <div className="relative mt-1">
                   <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
-                    className="input pl-9 bg-black/30 border-white/10 text-white"
+                    className="input pl-9 bg-black/30 border-white/10 text-white min-h-11"
                     value={q}
                     onChange={(e) => {
                       setQ(e.target.value);
@@ -852,22 +1123,51 @@ export default function MerchantPortal() {
                 </div>
               </label>
 
+              {!selected && searchBusy && (
+                <div className="text-xs text-slate-400 inline-flex items-center gap-1.5">
+                  <Loader2 className="animate-spin" size={12} /> Searching…
+                </div>
+              )}
+              {!selected && searchError && (
+                <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <span className="flex-1">{searchError}</span>
+                  <button
+                    type="button"
+                    className="portal-cta text-xs min-h-11 px-3"
+                    onClick={() => {
+                      const next = q.trim();
+                      setQ('');
+                      setTimeout(() => setQ(next), 0);
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {!selected && !searchBusy && !searchError && searchEmpty && q.trim().length >= 2 && (
+                <div className="text-xs text-slate-400 py-2">No subscribers match “{q.trim()}”.</div>
+              )}
               {!selected && hits.length > 0 && (
                 <ul className="rounded-xl border border-white/10 divide-y divide-white/5 max-h-56 overflow-auto bg-black/20">
                   {hits.map((s) => (
                     <li key={s.id}>
                       <button
                         type="button"
-                        className="w-full text-left px-3 py-2.5 hover:bg-white/5"
+                        className="w-full text-left px-3 py-3 min-h-11 hover:bg-white/5"
                         onClick={() => {
                           setSelected(s);
                           setQ(s.username);
                           setHits([]);
+                          setSearchEmpty(false);
                         }}
                       >
                         <div className="font-semibold">{s.username}</div>
                         <div className="text-xs text-slate-400">
                           {s.customer} · {s.account} · {s.status} · due {String(s.subscriptionDue || '—').slice(0, 10)}
+                        </div>
+                        <div className="text-xs text-amber-200/90 mt-0.5">
+                          Open balance {peso(Number(s.openBalance) || 0)}
+                          {Number(s.openInvoiceCount) > 0 ? ` · ${s.openInvoiceCount} invoice(s)` : ''}
                         </div>
                       </button>
                     </li>
@@ -881,6 +1181,10 @@ export default function MerchantPortal() {
                     <div className="font-semibold">{selected.username}</div>
                     <div className="text-xs text-slate-400">
                       {selected.customer} · {selected.account} · {selected.profile} · {peso(selected.price)}/mo
+                    </div>
+                    <div className="text-xs text-amber-200/90 mt-1">
+                      Open balance {peso(Number(selected.openBalance) || 0)}
+                      {Number(selected.openInvoiceCount) > 0 ? ` · ${selected.openInvoiceCount} invoice(s)` : ''}
                     </div>
                   </div>
                   <div className="space-y-2">
@@ -947,7 +1251,7 @@ export default function MerchantPortal() {
                         <button
                           key={c}
                           type="button"
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold uppercase inline-flex items-center gap-1.5 ${
+                          className={`px-3 py-2 min-h-11 rounded-lg text-xs font-semibold uppercase inline-flex items-center gap-1.5 ${
                             collectionType === c ? 'bg-emerald-500/30 ring-1 ring-emerald-300/50' : 'bg-white/5'
                           }`}
                           onClick={() => {
@@ -995,7 +1299,7 @@ export default function MerchantPortal() {
                         <button
                           key={c}
                           type="button"
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold uppercase ${
+                          className={`px-3 py-2 min-h-11 rounded-lg text-xs font-semibold uppercase ${
                             channel === c ? 'bg-sky-500/30 ring-1 ring-sky-300/50' : 'bg-white/5'
                           }`}
                           onClick={() => setChannel(c)}
@@ -1050,9 +1354,9 @@ export default function MerchantPortal() {
                               return;
                             }
                             try {
-                              setProof(await fileToDataUrl(f));
+                              setProof(await compressImageFile(f));
                             } catch {
-                              show('Could not read image');
+                              showError('Could not read image');
                             }
                           }}
                         />
@@ -1075,11 +1379,12 @@ export default function MerchantPortal() {
             <div className="portal-glass-strong rounded-2xl p-4 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="font-semibold text-sm">Open cash remittances</div>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Only cash collections appear here. Online / PayMongo subscriber payments settle to the ISP and are not queued.
-                    Select one or more, then remit with deposit proof or PayMongo.
-                  </p>
+                  <div className="font-semibold text-sm inline-flex items-center gap-1.5">
+                    Open cash remittances
+                    <InfoButton title="Cash remittance" label="About cash remittance">
+                      <p>Only cash collections appear here. Online / PayMongo subscriber payments settle to the ISP and are not queued. Select one or more, then remit with deposit proof or PayMongo.</p>
+                    </InfoButton>
+                  </div>
                   {depositSummary?.open && (
                     <p className="text-xs text-amber-200/90 mt-1">
                       Open: {depositSummary.open.count} · {peso(depositSummary.open.total)}
@@ -1091,7 +1396,7 @@ export default function MerchantPortal() {
                 </div>
                 <button
                   type="button"
-                  className="portal-cta text-xs px-3 py-2 min-h-[40px] inline-flex items-center justify-center"
+                  className="portal-cta text-xs px-3 py-2 min-h-11 inline-flex items-center justify-center"
                   onClick={() => void loadCollectibles()}
                 >
                   Refresh
@@ -1147,7 +1452,7 @@ export default function MerchantPortal() {
                           <div className="text-right shrink-0">
                             <div className="font-semibold">{peso(c.amount)}</div>
                             <div className="text-[11px] text-slate-400">
-                              {String(c.createdAt || '').slice(0, 16).replace('T', ' ')}
+                              {formatLocalDateTime(c.createdAt)}
                             </div>
                           </div>
                         </label>
@@ -1189,9 +1494,9 @@ export default function MerchantPortal() {
                             return;
                           }
                           try {
-                            setDepositProof(await fileToDataUrl(f));
+                            setDepositProof(await compressImageFile(f));
                           } catch {
-                            show('Could not read deposit proof');
+                            showError('Could not read deposit proof');
                           }
                         }}
                       />
@@ -1222,14 +1527,14 @@ export default function MerchantPortal() {
                           await loadCollectibles();
                         } catch (err: any) {
                           if (isNetworkFailure(err)) {
-                            await enqueueOffline({ type: 'deposit', payload });
+                            await enqueueOffline({ type: 'deposit', payload, merchantId: merchantIdNum || null });
                             await refreshOfflineCount();
-                            show('Saved offline — will sync when online');
+                            show('Saved offline — will sync when online', 'ok');
                             setDepositNote('');
                             setDepositProof(null);
                             setSelectedCollectibleIds(new Set());
                           } else {
-                            show(err?.response?.data?.error || 'Submit failed');
+                            showError(err?.response?.data?.error || 'Submit failed');
                           }
                         } finally {
                           setDepositBusy(false);
@@ -1258,7 +1563,7 @@ export default function MerchantPortal() {
                             show('Opening PayMongo to remit cash collections…');
                             window.location.href = url;
                           } catch (err: any) {
-                            show(err?.response?.data?.error || err?.message || 'PayMongo remittance failed');
+                            showError(err?.response?.data?.error || err?.message || 'PayMongo remittance failed');
                             setDepositBusy(false);
                           }
                         }}
@@ -1277,35 +1582,133 @@ export default function MerchantPortal() {
                 </>
               )}
 
-              {myDeposits.filter((d) => d.status === 'pending' || d.status === 'awaiting_payment').length > 0 && (
-                <div className="border-t border-white/10 pt-3">
-                  <div className="text-xs font-semibold text-slate-300 mb-1">Pending remittances</div>
-                  <ul className="text-xs space-y-1">
-                    {myDeposits
-                      .filter((d) => d.status === 'pending' || d.status === 'awaiting_payment')
-                      .slice(0, 8)
-                      .map((d) => (
-                        <li key={d.id} className="flex justify-between gap-2 text-slate-400">
-                          <span>
-                            #{d.id} · {d.mode} · {d.itemCount} item(s)
-                            {d.payChannel === 'paymongo' || d.status === 'awaiting_payment'
-                              ? ' · PayMongo'
-                              : ' · admin'}
-                          </span>
-                          <span className="text-amber-200">{peso(d.amountTotal)}</span>
-                        </li>
-                      ))}
-                  </ul>
+              <div className="border-t border-white/10 pt-3 space-y-2">
+                <div className="text-xs font-semibold text-slate-300 inline-flex items-center gap-1.5">
+                  Remittance history
+                  <InfoButton title="Remittance history" label="About remittance history">
+                    <p>Every remittance is listed here, including rejected deposits and the staff reason. Abandoned PayMongo checkouts can be resumed or cancelled so cash returns to the open queue.</p>
+                  </InfoButton>
                 </div>
-              )}
+                {depositsError ? (
+                  <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100 flex flex-col sm:flex-row gap-2">
+                    <span className="flex-1">{depositsError}</span>
+                    <button type="button" className="portal-cta text-xs min-h-11 px-3" onClick={() => void loadCollectibles()}>
+                      Retry
+                    </button>
+                  </div>
+                ) : myDeposits.length === 0 ? (
+                  <div className="text-xs text-slate-400 py-2">No remittances yet.</div>
+                ) : (
+                  <ul className="space-y-2">
+                    {myDeposits.map((d) => {
+                      const awaiting = d.status === 'awaiting_payment';
+                      const rejected = d.status === 'rejected';
+                      return (
+                        <li key={d.id} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2.5 space-y-2">
+                          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1">
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold">
+                                #{d.id} · {d.mode} · {d.itemCount} item(s)
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {formatLocalDateTime(d.createdAt)}
+                                {d.payChannel === 'paymongo' || awaiting ? ' · PayMongo' : ' · admin'}
+                                {' · '}
+                                <span className="capitalize">{String(d.status || '').replace('_', ' ')}</span>
+                              </div>
+                              {rejected && (
+                                <div className="text-xs text-rose-200 mt-1">
+                                  Rejected{d.reviewNote ? `: ${d.reviewNote}` : ' — no reason recorded'}
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-amber-200 font-semibold tabular-nums">{peso(d.amountTotal)}</div>
+                          </div>
+                          {awaiting && (
+                            <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                className="min-h-11 px-3 rounded-lg border border-sky-400/25 bg-sky-500/10 text-xs font-semibold text-sky-100"
+                                disabled={remitBusyId === d.id}
+                                onClick={async () => {
+                                  setRemitBusyId(d.id);
+                                  try {
+                                    const r = await api.post(`/merchant/deposits/${d.id}/resume-paymongo`);
+                                    const url = r.data?.checkoutUrl;
+                                    if (!url) throw new Error('No checkout URL');
+                                    window.location.href = url;
+                                  } catch (err: any) {
+                                    showError(err?.response?.data?.error || err?.message || 'Could not resume PayMongo');
+                                    setRemitBusyId(null);
+                                  }
+                                }}
+                              >
+                                {remitBusyId === d.id ? 'Opening…' : 'Resume PayMongo'}
+                              </button>
+                              <button
+                                type="button"
+                                className="min-h-11 px-3 rounded-lg border border-rose-400/25 bg-rose-500/10 text-xs font-semibold text-rose-100"
+                                disabled={remitBusyId === d.id}
+                                onClick={() => {
+                                  setActionConfirm({
+                                    title: 'Cancel PayMongo remittance',
+                                    body: `Cancel remittance #${d.id} (${peso(d.amountTotal)})? Cash items return to the open queue.`,
+                                    confirmLabel: 'Cancel remittance',
+                                    danger: true,
+                                    run: async () => {
+                                      setRemitBusyId(d.id);
+                                      try {
+                                        await api.post(`/merchant/deposits/${d.id}/cancel-paymongo`);
+                                        show('PayMongo remittance canceled — cash items returned to open queue.');
+                                        await loadCollectibles();
+                                      } catch (err: any) {
+                                        showError(err?.response?.data?.error || 'Could not cancel remittance');
+                                      } finally {
+                                        setRemitBusyId(null);
+                                      }
+                                    },
+                                  });
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             </div>
 
             <div className="portal-glass rounded-2xl p-4">
-              <div className="font-semibold text-sm mb-1">Your recent activations</div>
-              <p className="text-xs text-slate-400 mb-2">
-                Wrong subscriber? Use <b>Change subscriber</b>. Cash payments (including already remitted ones) can be <b>cancelled</b> — due reversed + SMS. QRPH / PayMongo cannot.
-              </p>
-              {recent.length === 0 ? (
+              <div className="font-semibold text-sm mb-1 inline-flex items-center gap-1.5">
+                Your recent activations
+                <InfoButton title="Recent activations" label="About recent activations">
+                  <p>Wrong subscriber? Use Change subscriber. Cash payments (including already remitted ones) can be cancelled — due reversed + SMS. QRPH / PayMongo cannot.</p>
+                </InfoButton>
+              </div>
+              {recentError ? (
+                <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100 flex flex-col sm:flex-row gap-2">
+                  <span className="flex-1">{recentError}</span>
+                  <button
+                    type="button"
+                    className="portal-cta text-xs min-h-11 px-3"
+                    onClick={() => {
+                      api
+                        .get('/merchant/recent')
+                        .then((r) => {
+                          setRecent(r.data.payments || []);
+                          setRecentError('');
+                        })
+                        .catch((err) => setRecentError(err?.response?.data?.error || 'Could not load recent collections'));
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : recent.length === 0 ? (
                 <div className="text-xs text-slate-400 py-3 text-center">No payments posted yet.</div>
               ) : (
                 <ul className="divide-y divide-white/5 text-sm">
@@ -1342,14 +1745,14 @@ export default function MerchantPortal() {
                         <div className="sm:text-right shrink-0">
                           <div className="font-semibold">{peso(p.amount)}</div>
                           <div className="text-[11px] text-slate-400">
-                            {String(p.paidAt || '').slice(0, 16).replace('T', ' ')}
+                            {formatLocalDateTime(p.paidAt)}
                           </div>
                         </div>
                       </div>
                       <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:justify-end gap-1.5">
                         <button
                           type="button"
-                          className="min-h-[40px] w-full sm:w-auto px-3 rounded-lg border border-emerald-400/25 bg-emerald-500/10 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 inline-flex items-center justify-center gap-1.5"
+                          className="min-h-11 w-full sm:w-auto px-3 rounded-lg border border-emerald-400/25 bg-emerald-500/10 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 inline-flex items-center justify-center gap-1.5"
                           disabled={busy || receiptBusyId === p.id}
                           onClick={() => void openMerchantReceipt(p)}
                         >
@@ -1362,7 +1765,7 @@ export default function MerchantPortal() {
                         </button>
                         <button
                           type="button"
-                          className="min-h-[40px] w-full sm:w-auto px-3 rounded-lg border border-white/10 bg-white/5 text-xs font-semibold text-sky-200 hover:bg-white/10 inline-flex items-center justify-center gap-1.5"
+                          className="min-h-11 w-full sm:w-auto px-3 rounded-lg border border-white/10 bg-white/5 text-xs font-semibold text-sky-200 hover:bg-white/10 inline-flex items-center justify-center gap-1.5"
                           disabled={busy}
                           onClick={() => {
                             if (reassignId === p.id) {
@@ -1382,7 +1785,7 @@ export default function MerchantPortal() {
                         {canCancel && (
                           <button
                             type="button"
-                            className="min-h-[40px] w-full sm:w-auto px-3 rounded-lg border border-rose-400/20 bg-rose-500/10 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1.5"
+                            className="min-h-11 w-full sm:w-auto px-3 rounded-lg border border-rose-400/20 bg-rose-500/10 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1.5"
                             disabled={busy}
                             onClick={() => void confirmCancelCash(p)}
                           >
@@ -1456,10 +1859,12 @@ export default function MerchantPortal() {
           months={months}
           method={collectMethodLabel()}
           amount={amountPreview}
+          error={collectError}
           busy={collectBusy}
           onClose={() => {
             if (collectBusy) return;
             setCollectConfirm(false);
+            setCollectError('');
           }}
           onConfirm={() => void collect()}
         />
@@ -1548,7 +1953,7 @@ function MerchantActionConfirm({
         <div className="mt-5 flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
           <button
             type="button"
-            className="px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 hover:bg-white/15 text-white disabled:opacity-50"
+            className="px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 hover:bg-white/15 text-white disabled:opacity-50 min-h-11"
             onClick={onClose}
             disabled={locked}
           >
@@ -1556,7 +1961,7 @@ function MerchantActionConfirm({
           </button>
           <button
             type="button"
-            className={`px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 ${
+            className={`px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50 min-h-11 ${
               danger
                 ? 'bg-rose-600 hover:bg-rose-500 text-white'
                 : 'bg-sky-600 hover:bg-sky-500 text-white'
@@ -1587,7 +1992,7 @@ function MerchantIosInstallHint({ onClose }: { onClose: () => void }) {
   return createPortal(
     <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4">
       <button type="button" className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} aria-label="Close" />
-      <div className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 portal-glass-strong border border-white/10">
+      <div className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 portal-glass-strong border border-white/10 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div>
             <h3 className="text-lg font-bold text-white">Install Merchant</h3>
@@ -1623,7 +2028,7 @@ function MerchantIosInstallHint({ onClose }: { onClose: () => void }) {
             </span>
           </li>
         </ol>
-        <button type="button" onClick={onClose} className="portal-cta mt-5 w-full rounded-xl font-semibold py-2.5 text-sm">
+        <button type="button" onClick={onClose} className="portal-cta mt-5 w-full rounded-xl font-semibold py-2.5 text-sm min-h-11">
           Got it
         </button>
       </div>
@@ -1638,6 +2043,7 @@ function MerchantCollectConfirm({
   months,
   method,
   amount,
+  error,
   busy,
   onClose,
   onConfirm,
@@ -1647,6 +2053,7 @@ function MerchantCollectConfirm({
   months: number;
   method: string;
   amount: number;
+  error?: string;
   busy?: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -1690,6 +2097,9 @@ function MerchantCollectConfirm({
         <p className="text-sm text-slate-300/90 leading-relaxed mb-3">
           Check the subscriber and amount before posting. This writes an official receipt.
         </p>
+        {error ? (
+          <div className="portal-toast-error mb-3 rounded-xl border px-3 py-2.5 text-sm">{error}</div>
+        ) : null}
         <dl className="rounded-xl border border-white/10 bg-black/25 divide-y divide-white/10 text-sm">
           <div className="flex items-start justify-between gap-3 px-3 py-2.5">
             <dt className="text-slate-400 shrink-0">Subscriber</dt>

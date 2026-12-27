@@ -30,6 +30,7 @@ import { HUAWEI_ONT_GUIDES } from '../../lib/huaweiOntGuides';
 import ReceiptPrintModal from '../ReceiptPrintModal';
 import { InfoButton } from '../InfoButton';
 import type { PaymentReceipt } from '../../lib/receiptPrint';
+import { formatLocalDateTime } from '../../lib/formatTime';
 
 const TOKEN_KEY = 'mt_portal_token';
 
@@ -105,8 +106,10 @@ export function PortalActivityBody({
   const [items, setItems] = useState<any[]>([]);
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const load = () => {
+    setLoadError('');
     void portalFetch('/public/portal/activity')
       .then((d) => {
         setItems(d.items || []);
@@ -115,7 +118,10 @@ export function PortalActivityBody({
         onUnread?.(n);
         setLoaded(true);
       })
-      .catch(() => setLoaded(true));
+      .catch((e) => {
+        setLoaded(true);
+        setLoadError(e?.message || 'Could not load activity');
+      });
   };
 
   useEffect(() => {
@@ -161,13 +167,21 @@ export function PortalActivityBody({
               <div className="text-sm font-semibold text-white">{it.title}</div>
               {it.body && <p className="text-xs text-portal-muted mt-0.5 leading-relaxed">{it.body}</p>}
               <div className="text-[11px] text-portal-dim mt-1">
-                {String(it.createdAt || '').replace('T', ' ').slice(0, 16)}
+                {formatLocalDateTime(it.createdAt)}
               </div>
             </button>
           </li>
         ))}
         {!loaded && <li className="text-sm text-portal-dim py-2">Loading activity…</li>}
-        {loaded && !items.length && <li className="text-sm text-portal-dim py-2">No activity yet.</li>}
+        {loaded && loadError && (
+          <li className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100 flex flex-col sm:flex-row gap-2">
+            <span className="flex-1">{loadError}</span>
+            <button type="button" className="portal-btn-ghost min-h-[44px] px-3 rounded-lg text-xs font-semibold" onClick={load}>
+              Retry
+            </button>
+          </li>
+        )}
+        {loaded && !loadError && !items.length && <li className="text-sm text-portal-dim py-2">No activity yet.</li>}
       </ul>
     </>
   );
@@ -205,8 +219,8 @@ export function PortalOutageNoticesPanel({ refreshKey }: { refreshKey?: number }
               <div className="text-sm font-semibold text-amber-50">{n.title}</div>
               <p className="text-xs text-amber-100/90 mt-0.5 whitespace-pre-wrap">{n.body}</p>
               <div className="text-[11px] text-amber-200/70 mt-1">
-                {String(n.sentAt || n.createdAt || '').replace('T', ' ').slice(0, 16)}
-                {n.expiresAt ? ` · until ${String(n.expiresAt).replace('T', ' ').slice(0, 16)}` : ''}
+                {formatLocalDateTime(n.sentAt || n.createdAt)}
+                {n.expiresAt ? ` · until ${formatLocalDateTime(n.expiresAt)}` : ''}
               </div>
             </li>
           ))}
@@ -869,10 +883,23 @@ export function PortalPaymentHistoryBody() {
   const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
   const [receiptBusy, setReceiptBusy] = useState<number | null>(null);
   const [receiptErr, setReceiptErr] = useState('');
-  useEffect(() => {
+  const [loadError, setLoadError] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const load = () => {
+    setLoadError('');
     void portalFetch('/public/portal/payments')
-      .then((d) => setRows(mergePaymentHistory(d)))
-      .catch(() => {});
+      .then((d) => {
+        setRows(mergePaymentHistory(d));
+        setLoaded(true);
+      })
+      .catch((e) => {
+        setRows([]);
+        setLoaded(true);
+        setLoadError(e?.message || 'Could not load payments');
+      });
+  };
+  useEffect(() => {
+    load();
   }, []);
 
   const openReceipt = async (txId: number) => {
@@ -910,7 +937,7 @@ export function PortalPaymentHistoryBody() {
                 )}
               </div>
               <div className="text-[11px] text-portal-dim leading-snug">
-                {String(r.paidAt || '').replace('T', ' ').slice(0, 16)}
+                {formatLocalDateTime(r.paidAt)}
                 {r.invoiceNumber ? ` · ${r.invoiceNumber}` : ''}
                 {r.method ? ` · ${r.method}` : ''}
                 {r.orNumber ? ` · ${r.orNumber}` : ''}
@@ -924,7 +951,7 @@ export function PortalPaymentHistoryBody() {
                 type="button"
                 onClick={() => void openReceipt(Number(r.transactionId))}
                 disabled={receiptBusy === Number(r.transactionId)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/10 hover:bg-white/15 text-white px-3 py-2 min-h-[40px] text-xs font-semibold shrink-0 w-full sm:w-auto"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/10 hover:bg-white/15 text-white px-3 py-2 min-h-[44px] text-xs font-semibold shrink-0 w-full sm:w-auto"
               >
                 {receiptBusy === Number(r.transactionId) ? (
                   <Loader2 size={14} className="animate-spin" />
@@ -937,7 +964,16 @@ export function PortalPaymentHistoryBody() {
             ) : null}
           </li>
         ))}
-        {!rows.length && <li className="text-sm text-portal-dim">No payments yet.</li>}
+        {!loaded && <li className="text-sm text-portal-dim">Loading payments…</li>}
+        {loaded && loadError && (
+          <li className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100 flex flex-col sm:flex-row gap-2">
+            <span className="flex-1">{loadError}</span>
+            <button type="button" className="portal-btn-ghost min-h-[44px] px-3 rounded-lg text-xs font-semibold" onClick={load}>
+              Retry
+            </button>
+          </li>
+        )}
+        {loaded && !loadError && !rows.length && <li className="text-sm text-portal-dim">No payments yet.</li>}
       </ul>
       {receiptErr && <p className="text-xs text-rose-300 mt-2">{receiptErr}</p>}
       {rows.length > PAYMENT_HISTORY_PREVIEW && (
@@ -1399,7 +1435,7 @@ export function PortalVisitsPanel({ openJobs }: { openJobs?: any[] }) {
               {(v.assignedTo || v.assigned_to) && ` · ${v.assignedTo || v.assigned_to}`}
             </div>
             <div className="text-xs text-orange-300 mt-1 font-medium">
-              {(v.scheduledAt || v.scheduled_at || '').replace('T', ' ').slice(0, 16)}
+              {formatLocalDateTime(v.scheduledAt || v.scheduled_at)}
             </div>
           </li>
         ))}
@@ -1578,7 +1614,7 @@ export function PortalTicketThread({
               }`}
             >
               <div className="text-[11px] text-portal-dim mb-0.5">
-                {m.authorName || m.authorRole} · {String(m.createdAt || '').replace('T', ' ').slice(0, 16)}
+                {m.authorName || m.authorRole} · {formatLocalDateTime(m.createdAt)}
               </div>
               <div className="text-portal-muted whitespace-pre-wrap">{m.body}</div>
             </div>

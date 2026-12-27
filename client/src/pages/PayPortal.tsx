@@ -7,6 +7,7 @@ import { ActionBar, Card, StatusBadge, IconAction, TabPills, TabBar, FormField, 
 import { usePageTab } from '../lib/usePageTab';
 import { api, peso } from '../api';
 import { copyTextOrPrompt } from '../lib/clipboard';
+import { formatLocalDateTime } from '../lib/formatTime';
 
 const PAYMONGO_METHODS = ['gcash', 'paymaya', 'qrph'] as const;
 
@@ -130,7 +131,7 @@ export default function PayPortal() {
       .catch(() => setResendClients([]));
     loadConfig().catch(() => undefined);
     api
-      .get('/merchant-deposits', { params: { status: 'pending,accepted' } })
+      .get('/merchant-deposits', { params: { status: 'all' } })
       .then((r) => setCashierDeposits(r.data.deposits || []))
       .catch(() => setCashierDeposits([]));
     api
@@ -1247,16 +1248,32 @@ export default function PayPortal() {
                   <td className="py-2.5">
                     <div className="font-semibold">#{d.id}</div>
                     <div className="text-[11px] text-slate-400">
-                      {String(d.createdAt || '').slice(0, 16).replace('T', ' ')}
+                      {formatLocalDateTime(d.createdAt)}
                     </div>
                     {d.note && <div className="text-xs text-slate-500 mt-0.5">{d.note}</div>}
+                    {d.status === 'rejected' && (
+                      <div className="text-xs text-rose-600 mt-0.5">
+                        Rejected{d.reviewNote ? `: ${d.reviewNote}` : ''}
+                      </div>
+                    )}
+                    {d.status === 'awaiting_payment' && (
+                      <div className="text-xs text-amber-700 mt-0.5">Awaiting PayMongo payment</div>
+                    )}
                   </td>
                   <td className="py-2.5 text-xs font-mono">{d.cashierUsername}</td>
                   <td className="py-2.5 capitalize text-xs">{d.mode}</td>
                   <td className="py-2.5">{d.itemCount}</td>
                   <td className="py-2.5 font-semibold">{peso(d.amountTotal)}</td>
                   <td className="py-2.5">
-                    <StatusBadge status={d.status === 'pending' ? 'For approval' : d.status} />
+                    <StatusBadge
+                      status={
+                        d.status === 'pending'
+                          ? 'For approval'
+                          : d.status === 'awaiting_payment'
+                            ? 'Awaiting payment'
+                            : d.status
+                      }
+                    />
                   </td>
                   <td className="py-2.5">
                     <div className="flex justify-end gap-1 flex-wrap">
@@ -1328,7 +1345,7 @@ export default function PayPortal() {
               {cashierDeposits.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-400">
-                    No merchant deposits yet.
+                    No merchant deposits in this list. Rejected and awaiting-payment remittances appear here too.
                   </td>
                 </tr>
               )}

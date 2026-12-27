@@ -7,6 +7,7 @@ import {
 import Layout from '../components/Layout';
 import { ActionBar, Card, FormField, InfoButton, Modal, ModalFooter, PageHeader, StatusBadge, TabBar } from '../components/ui';
 import { api, peso } from '../api';
+import { formatLocalDateTime } from '../lib/formatTime';
 import { subscribePortalLive } from '../lib/portalLive';
 import { PortalPaymentsPanel } from '../components/portal/PortalPaymentsPanel';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
@@ -61,8 +62,13 @@ type PortalAccount = {
 
 function formatPortalLoginAt(raw?: string | null) {
   if (!raw) return 'Never';
-  const s = String(raw).replace('T', ' ').slice(0, 16);
-  return s || 'Never';
+  return formatLocalDateTime(raw);
+}
+
+const PAGE_SIZE = 15;
+
+function toastLooksLikeError(message: string) {
+  return /fail|error|could not|cannot|invalid|denied|rejected/i.test(message);
 }
 
 const DEFAULT_SETTINGS: PortalSettings = {
@@ -163,7 +169,15 @@ function PortalRequestsPanel() {
   return (
     <div className="space-y-4">
       {msg && (
-        <div className="text-sm rounded-lg px-3 py-2 bg-brand-50 text-brand-800 border border-brand-100">{msg}</div>
+        <div
+          className={`text-sm rounded-lg px-3 py-2 border ${
+            /fail|error|could not|cannot/i.test(msg)
+              ? 'bg-rose-50 text-rose-800 border-rose-100'
+              : 'bg-brand-50 text-brand-800 border-brand-100'
+          }`}
+        >
+          {msg}
+        </div>
       )}
       <Card title="Add-on requests" icon={Zap}>
         <ul className="divide-y divide-slate-100">
@@ -393,7 +407,7 @@ function PortalOutageAdminPanel() {
                 <div className="text-xs text-slate-500 mt-0.5">
                   {n.recipientCount || 0} recipient{(n.recipientCount || 0) === 1 ? '' : 's'}
                   {(n.clientIds || []).length ? ` · ${n.clientIds.length} selected subscriber${n.clientIds.length === 1 ? '' : 's'}` : ' · whole NAP'}
-                  {n.expiresAt ? ` · expires ${String(n.expiresAt).replace('T', ' ').slice(0, 16)}` : ''}
+                  {n.expiresAt ? ` · expires ${formatLocalDateTime(n.expiresAt)}` : ''}
                   {resolved ? ' · resolved' : ''}
                 </div>
               </div>
@@ -447,28 +461,46 @@ export default function PortalAdmin() {
   const [settings, setSettings] = useState<PortalSettings>(DEFAULT_SETTINGS);
   const [busySettings, setBusySettings] = useState(false);
   const [toast, setToast] = useState('');
+  const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
+  const [accountPage, setAccountPage] = useState(1);
+  const [planPage, setPlanPage] = useState(1);
+  const [accountsError, setAccountsError] = useState('');
+  const [plansError, setPlansError] = useState('');
   const [edit, setEdit] = useState<Partial<PortalAccount> & { password?: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'retry'>('connecting');
   const [autoBusy, setAutoBusy] = useState(false);
   const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
 
-  const show = (m: string) => {
+  const show = (m: string, tone?: 'ok' | 'error') => {
     setToast(m);
+    setToastTone(tone || (toastLooksLikeError(m) ? 'error' : 'ok'));
     setTimeout(() => setToast(''), 4000);
   };
 
   const loadAccounts = () =>
     api
       .get('/client-portal/accounts')
-      .then((r) => setAccounts(r.data || []))
-      .catch(() => setAccounts([]));
+      .then((r) => {
+        setAccounts(r.data || []);
+        setAccountsError('');
+      })
+      .catch((e) => {
+        setAccounts([]);
+        setAccountsError(e?.response?.data?.error || 'Could not load portal accounts');
+      });
 
   const loadPlanRequests = () =>
     api
       .get('/client-portal/plan-changes', { params: { status: 'all' } })
-      .then((r) => setPlanRequests(r.data.requests || []))
-      .catch(() => setPlanRequests([]));
+      .then((r) => {
+        setPlanRequests(r.data.requests || []);
+        setPlansError('');
+      })
+      .catch((e) => {
+        setPlanRequests([]);
+        setPlansError(e?.response?.data?.error || 'Could not load plan-change requests');
+      });
 
   const loadSettings = () =>
     api
@@ -524,6 +556,14 @@ export default function PortalAdmin() {
   }, [accounts, q, filter]);
 
   const enabledCount = accounts.filter((a) => a.portal_enabled).length;
+  const accountPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pagedAccounts = filtered.slice((accountPage - 1) * PAGE_SIZE, accountPage * PAGE_SIZE);
+  const planPages = Math.max(1, Math.ceil(planRequests.length / PAGE_SIZE));
+  const pagedPlans = planRequests.slice((planPage - 1) * PAGE_SIZE, planPage * PAGE_SIZE);
+
+  useEffect(() => {
+    setAccountPage(1);
+  }, [q, filter]);
 
   const saveSettings = async () => {
     setBusySettings(true);
@@ -670,7 +710,13 @@ export default function PortalAdmin() {
       />
 
       {toast && (
-        <div className="mb-4 text-sm rounded-lg px-3 py-2 bg-brand-50 text-brand-800 border border-brand-100">
+        <div
+          className={`mb-4 text-sm rounded-lg px-3 py-2 border ${
+            toastTone === 'error'
+              ? 'bg-rose-50 text-rose-800 border-rose-100'
+              : 'bg-brand-50 text-brand-800 border-brand-100'
+          }`}
+        >
           {toast}
         </div>
       )}
@@ -758,7 +804,61 @@ export default function PortalAdmin() {
             sheetTitle="Portal account actions"
           />
 
-          <div className="overflow-x-auto p-5 pt-3">
+          {accountsError && (
+            <div className="mx-5 mt-3 text-sm rounded-lg px-3 py-2 bg-rose-50 text-rose-800 border border-rose-100 flex flex-col sm:flex-row gap-2">
+              <span className="flex-1">{accountsError}</span>
+              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => loadAccounts()}>
+                Retry
+              </button>
+            </div>
+          )}
+
+          <div className="lg:hidden p-4 space-y-3">
+            {pagedAccounts.map((a) => (
+              <div key={a.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                <button
+                  type="button"
+                  className="font-medium text-brand-700 text-left min-h-[44px]"
+                  onClick={() => setInfoSubscriberId(a.id)}
+                >
+                  {a.customer_name || a.username}
+                </button>
+                <div className="text-xs text-slate-400 font-mono">{a.username}</div>
+                <div className="text-xs text-slate-600">
+                  {a.account_number || '—'} · {a.contact || '—'}
+                </div>
+                <div className="flex flex-wrap gap-2 items-center">
+                  <StatusBadge status={a.status || '—'} />
+                  <span className="text-xs text-slate-500">
+                    {a.portal_enabled ? `Portal on${a.has_pin ? '' : ' (no password)'}` : 'Portal off'}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500">{formatPortalLoginAt(a.portal_last_login_at)}</div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[44px] min-w-[44px]"
+                    title="Edit"
+                    onClick={() => setEdit({ ...a, password: '' })}
+                  >
+                    <Pencil size={16} />
+                  </button>
+                  {!!a.portal_enabled && (
+                    <button type="button" className="btn-ghost text-rose-600 min-h-[44px]" onClick={() => disable(a.id)}>
+                      Disable
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {!pagedAccounts.length && !accountsError && (
+              <p className="py-8 text-center text-slate-400 text-sm">
+                No subscribers match. Enable access for a PPPoE user to create a portal login.
+              </p>
+            )}
+          </div>
+
+          <div className="hidden lg:block overflow-x-auto p-5 pt-3">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-slate-400 bg-slate-50 border-b border-slate-100">
@@ -773,7 +873,7 @@ export default function PortalAdmin() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((a) => (
+                {pagedAccounts.map((a) => (
                   <tr key={a.id} className="border-b border-slate-50">
                     <td className="px-3 py-2.5">
                       <button
@@ -843,16 +943,41 @@ export default function PortalAdmin() {
                     </td>
                   </tr>
                 ))}
-                {!filtered.length && (
+                {!pagedAccounts.length && (
                   <tr>
                     <td colSpan={8} className="px-3 py-10 text-center text-slate-400">
-                      No subscribers match. Enable access for a PPPoE user to create a portal login.
+                      {accountsError
+                        ? 'Could not load portal accounts.'
+                        : 'No subscribers match. Enable access for a PPPoE user to create a portal login.'}
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          {filtered.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 px-4 pb-4">
+              <button
+                type="button"
+                className="btn-secondary !min-h-[44px]"
+                disabled={accountPage <= 1}
+                onClick={() => setAccountPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </button>
+              <span className="text-xs text-slate-500">
+                Page {accountPage} of {accountPages}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary !min-h-[44px]"
+                disabled={accountPage >= accountPages}
+                onClick={() => setAccountPage((p) => Math.min(accountPages, p + 1))}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </Card>
       )}
 
@@ -866,7 +991,43 @@ export default function PortalAdmin() {
             <p>Subscribers request plan changes from /portal. Accepting applies the new plan and replaces open invoices with a 30-day proration (consumed days × old rate + remaining days × new rate).</p>
           }
         >
-          <div className="overflow-x-auto">
+          {plansError && (
+            <div className="mb-3 text-sm rounded-lg px-3 py-2 bg-rose-50 text-rose-800 border border-rose-100 flex flex-col sm:flex-row gap-2">
+              <span className="flex-1">{plansError}</span>
+              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => loadPlanRequests()}>
+                Retry
+              </button>
+            </div>
+          )}
+          <div className="lg:hidden space-y-3">
+            {pagedPlans.map((r) => (
+              <div key={r.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                <div className="font-medium text-slate-800">{r.customer_name || r.username || '—'}</div>
+                <div className="text-xs text-slate-400 font-mono">{r.account_number || r.username}</div>
+                <div className="text-sm">
+                  {r.from_plan || '—'} → {r.to_plan}
+                </div>
+                <div className="text-xs text-slate-500">
+                  {peso(r.prorated_balance)} · {formatLocalDateTime(r.created_at)}
+                </div>
+                <StatusBadge status={r.status} />
+                {r.status === 'pending' && (
+                  <div className="flex gap-2">
+                    <button type="button" className="btn-primary min-h-[44px] text-xs" onClick={() => acceptPlan(r.id)}>
+                      <Check size={14} /> Accept
+                    </button>
+                    <button type="button" className="btn-ghost text-rose-600 min-h-[44px]" onClick={() => rejectPlan(r.id)}>
+                      <X size={14} /> Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {!pagedPlans.length && !plansError && (
+              <p className="py-8 text-center text-slate-400 text-sm">No plan-change requests yet.</p>
+            )}
+          </div>
+          <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-slate-400 bg-slate-50 border-b border-slate-100">
@@ -878,7 +1039,7 @@ export default function PortalAdmin() {
                 </tr>
               </thead>
               <tbody>
-                {planRequests.map((r) => (
+                {pagedPlans.map((r) => (
                   <tr key={r.id} className="border-b border-slate-50">
                     <td className="px-3 py-2.5">
                       <div className="font-medium text-slate-800">{r.customer_name || r.username || '—'}</div>
@@ -901,7 +1062,7 @@ export default function PortalAdmin() {
                     <td className="px-3 py-2.5 capitalize">
                       <StatusBadge status={r.status} />
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        {String(r.created_at || '').replace('T', ' ').slice(0, 16)}
+                        {formatLocalDateTime(r.created_at)}
                       </div>
                     </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
@@ -918,16 +1079,39 @@ export default function PortalAdmin() {
                     </td>
                   </tr>
                 ))}
-                {!planRequests.length && (
+                {!pagedPlans.length && (
                   <tr>
                     <td colSpan={5} className="px-3 py-10 text-center text-slate-400">
-                      No plan-change requests yet.
+                      {plansError ? 'Could not load plan-change requests.' : 'No plan-change requests yet.'}
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          {planRequests.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 pt-3">
+              <button
+                type="button"
+                className="btn-secondary !min-h-[44px]"
+                disabled={planPage <= 1}
+                onClick={() => setPlanPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </button>
+              <span className="text-xs text-slate-500">
+                Page {planPage} of {planPages}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary !min-h-[44px]"
+                disabled={planPage >= planPages}
+                onClick={() => setPlanPage((p) => Math.min(planPages, p + 1))}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </Card>
       )}
 

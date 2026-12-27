@@ -187,6 +187,7 @@ export function listCashierDeposits(opts: {
   status?: string | string[];
   limit?: number;
 }) {
+  ensureCashierRemittanceColumns();
   const where: string[] = [];
   const params: any[] = [];
   if (opts.cashierUserId != null) {
@@ -199,7 +200,7 @@ export function listCashierDeposits(opts: {
     params.push(...statuses);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const limit = Math.min(200, Math.max(1, Number(opts.limit) || 100));
+  const limit = Math.min(500, Math.max(1, Number(opts.limit) || 200));
   const rows = db
     .prepare(`SELECT * FROM cashier_deposits ${whereSql} ORDER BY id DESC LIMIT ?`)
     .all(...params, limit) as any[];
@@ -207,6 +208,7 @@ export function listCashierDeposits(opts: {
 }
 
 export function getCashierDeposit(id: number) {
+  ensureCashierRemittanceColumns();
   const row = db.prepare('SELECT * FROM cashier_deposits WHERE id = ?').get(id) as any;
   if (!row) return null;
   const items = db
@@ -444,6 +446,75 @@ export function fulfillCashierRemittancePaymongo(opts: {
   return { ok: true, alreadyPaid: false, deposit: getCashierDeposit(deposit.id) };
 }
 
+function merchantPublicBase(reqOrigin?: string) {
+  const origin = String(reqOrigin || '')
+    .replace(/\/merchant\/?.*$/i, '')
+    .replace(/\/$/, '');
+  return (
+    origin ||
+    String(
+      (db.prepare('SELECT public_base_url FROM app_settings WHERE id = 1').get() as any)?.public_base_url || ''
+    ).replace(/\/$/, '')
+  );
+}
+
+/** Re-open PayMongo checkout for an abandoned awaiting_payment remittance. */
+export async function resumeCashierRemittancePaymongo(opts: {
+  depositId: number;
+  cashierUserId: number;
+  origin?: string;
+}) {
+  ensureCashierRemittanceColumns();
+  const { getPublicPayOptions, createPaymongoCheckoutSession } = await import('./paymongo.js');
+  if (!getPublicPayOptions().paymongo) throw new Error('PayMongo is not enabled on this panel');
+
+  const deposit = db.prepare('SELECT * FROM cashier_deposits WHERE id = ?').get(opts.depositId) as any;
+  if (!deposit) throw new Error('Deposit not found');
+  if (Number(deposit.cashier_user_id) !== Number(opts.cashierUserId)) throw new Error('Deposit not found');
+  if (deposit.status !== 'awaiting_payment') {
+    throw new Error(`Deposit is ${deposit.status}`);
+  }
+
+  const base = merchantPublicBase(opts.origin);
+  if (!base) {
+    throw new Error(
+      'Public base URL is not configured. Set it under Payment Links so PayMongo can return to the merchant portal.'
+    );
+  }
+
+  const remitToken = String(deposit.remit_token || `crmt${deposit.id}x${crypto.randomBytes(4).toString('hex')}`);
+  if (!deposit.remit_token) {
+    db.prepare('UPDATE cashier_deposits SET remit_token = ? WHERE id = ?').run(remitToken, deposit.id);
+  }
+
+  const successUrl = `${base}/merchant?remit=1&paid=1`;
+  const cancelUrl = `${base}/merchant?remit=1&canceled=1&deposit=${deposit.id}`;
+  const checkout = await createPaymongoCheckoutSession({
+    amount: Number(deposit.amount_total) || 0,
+    description: `Merchant cash remittance — ${deposit.cashier_username}`,
+    lineItemName: `Cash remittance (${deposit.item_count} payment${Number(deposit.item_count) === 1 ? '' : 's'})`,
+    referenceNumber: remitToken,
+    successUrl,
+    cancelUrl,
+    metadata: {
+      kind: 'cashier_remittance',
+      deposit_id: String(deposit.id),
+      cashier_user_id: String(opts.cashierUserId),
+      remit_token: remitToken,
+    },
+  });
+  db.prepare('UPDATE cashier_deposits SET paymongo_checkout_id = ? WHERE id = ?').run(
+    checkout.checkoutId || null,
+    deposit.id
+  );
+  return {
+    deposit: getCashierDeposit(deposit.id),
+    checkoutUrl: checkout.checkoutUrl,
+    checkoutId: checkout.checkoutId,
+    remitToken,
+  };
+}
+
 /** Cancel an unpaid PayMongo remittance and reopen cash collectibles. */
 export function cancelCashierRemittancePaymongo(opts: { depositId: number; cashierUserId?: number }) {
   ensureCashierRemittanceColumns();
@@ -574,4 +645,154 @@ export function cashierCollectibleSummary(cashierUserId?: number) {
     collected: byStatus.collected || { count: 0, total: 0 },
     awaitingPayment: byStatus.awaiting_payment || { count: 0, total: 0 },
   };
+}
+
+/** Open + submitted cash still sitting with the merchant (not yet accepted). */
+export function merchantUnremittedCash(cashierUserId: number) {
+  ensureCashierRemittanceColumns();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total
+       FROM cashier_collectibles
+       WHERE cashier_user_id = ?
+         AND lower(collection_type) = 'cash'
+         AND status IN ('open', 'submitted')`
+    )
+    .get(cashierUserId) as { count: number; total: number };
+  return { count: Number(row?.count) || 0, total: Number(row?.total) || 0 };
+}
+
+function isoDay(raw?: string | null) {
+  const s = String(raw || '').trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+}
+
+function collectionKind(row: { collectionType?: string | null; payChannel?: string | null }) {
+  const ct = String(row.collectionType || '').toLowerCase();
+  const ch = String(row.payChannel || '').toLowerCase();
+  if (ct === 'cash' || ch === 'cash') return 'cash';
+  return 'online';
+}
+
+export type MerchantCollectionRow = {
+  id: number;
+  paidAt: string;
+  username: string;
+  customer: string | null;
+  amount: number;
+  months: number;
+  collectionType: 'cash' | 'online';
+  payChannel: string | null;
+  externalRef: string | null;
+  orNumber: string | null;
+};
+
+/** Daily / shift collection totals for one merchant partner. */
+export function merchantCollectionSummary(opts: {
+  cashierUserId: number;
+  from?: string | null;
+  to?: string | null;
+}) {
+  const today = new Date().toISOString().slice(0, 10);
+  const from = isoDay(opts.from) || today;
+  const to = isoDay(opts.to) || from;
+  const start = from <= to ? from : to;
+  const end = from <= to ? to : from;
+
+  const rows = db
+    .prepare(
+      `SELECT pl.id, pl.amount, pl.months, pl.pay_channel AS payChannel,
+              pl.external_ref AS externalRef, pl.paid_at AS paidAt, pl.created_at AS createdAt,
+              u.username, u.customer_name AS customer,
+              cc.collection_type AS collectionType,
+              t.or_number AS orNumber
+       FROM payment_links pl
+       JOIN pppoe_users u ON u.id = pl.pppoe_user_id
+       LEFT JOIN cashier_collectibles cc ON cc.id = (
+         SELECT c2.id FROM cashier_collectibles c2
+         WHERE c2.payment_link_id = pl.id
+         ORDER BY c2.id DESC LIMIT 1
+       )
+       LEFT JOIN transactions t ON t.id = (
+         SELECT t2.id FROM transactions t2
+         WHERE t2.payment_link_id = pl.id AND t2.reversed_at IS NULL
+         ORDER BY t2.id DESC LIMIT 1
+       )
+       WHERE pl.cashier_user_id = ?
+         AND pl.status = 'paid'
+         AND date(COALESCE(pl.paid_at, pl.created_at)) >= date(?)
+         AND date(COALESCE(pl.paid_at, pl.created_at)) <= date(?)
+       ORDER BY COALESCE(pl.paid_at, pl.created_at) DESC, pl.id DESC`
+    )
+    .all(opts.cashierUserId, start, end) as any[];
+
+  const payments: MerchantCollectionRow[] = rows.map((row) => ({
+    id: Number(row.id),
+    paidAt: String(row.paidAt || row.createdAt || ''),
+    username: String(row.username || ''),
+    customer: row.customer != null ? String(row.customer) : null,
+    amount: Number(row.amount) || 0,
+    months: Number(row.months) || 1,
+    collectionType: collectionKind(row),
+    payChannel: row.payChannel != null ? String(row.payChannel) : null,
+    externalRef: row.externalRef != null ? String(row.externalRef) : null,
+    orNumber: row.orNumber != null ? String(row.orNumber) : null,
+  }));
+
+  const cash = payments.filter((p) => p.collectionType === 'cash');
+  const online = payments.filter((p) => p.collectionType === 'online');
+  const sum = (list: MerchantCollectionRow[]) =>
+    Math.round(list.reduce((s, p) => s + (Number(p.amount) || 0), 0) * 100) / 100;
+
+  return {
+    from: start,
+    to: end,
+    cashTotal: sum(cash),
+    onlineTotal: sum(online),
+    cashCount: cash.length,
+    onlineCount: online.length,
+    transactionCount: payments.length,
+    total: sum(payments),
+    payments,
+  };
+}
+
+export function merchantCollectionSummaryCsv(summary: ReturnType<typeof merchantCollectionSummary>) {
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const header = [
+    'paid_at',
+    'username',
+    'customer',
+    'amount',
+    'months',
+    'collection_type',
+    'channel',
+    'reference',
+    'or_number',
+  ];
+  const lines = [
+    header.map(esc).join(','),
+    ...summary.payments.map((p) =>
+      [
+        p.paidAt,
+        p.username,
+        p.customer,
+        p.amount.toFixed(2),
+        p.months,
+        p.collectionType,
+        p.payChannel,
+        p.externalRef,
+        p.orNumber,
+      ]
+        .map(esc)
+        .join(',')
+    ),
+    '',
+    ['from', summary.from].map(esc).join(','),
+    ['to', summary.to].map(esc).join(','),
+    ['cash_total', summary.cashTotal.toFixed(2)].map(esc).join(','),
+    ['online_total', summary.onlineTotal.toFixed(2)].map(esc).join(','),
+    ['transaction_count', summary.transactionCount].map(esc).join(','),
+  ];
+  return lines.join('\n');
 }

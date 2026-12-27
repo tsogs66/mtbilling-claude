@@ -26,6 +26,7 @@ import {
   removeVlan,
 } from './mikrotik.js';
 import { getUpdaterStatus, applyUpdate, UPDATE_REPO, readUpdateJob } from './updater.js';
+import { merchantUnremittedCash } from './cashierCollectibles.js';
 
 export const extraRouter = express.Router();
 
@@ -1101,6 +1102,19 @@ extraRouter.delete('/panel-users/:id', (req: any, res) => {
   if (req.user?.id === id) return res.status(400).json({ error: 'Cannot delete your own account.' });
   const count = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as any).c;
   if (count <= 1) return res.status(400).json({ error: 'Cannot delete the last panel user.' });
+  const ex = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as any;
+  if (!ex) return res.status(404).json({ error: 'not found' });
+  const role = String(ex.role || '').trim().toLowerCase();
+  if (role === 'merchant' || role === 'cashier') {
+    const open = merchantUnremittedCash(id);
+    if (open.count > 0 || open.total > 0) {
+      return res.status(400).json({
+        error: `Cannot delete this merchant while ₱${open.total.toFixed(2)} cash is still unremitted (${open.count} collection${open.count === 1 ? '' : 's'}). Remit or cancel those collections first.`,
+        unremittedCount: open.count,
+        unremittedTotal: open.total,
+      });
+    }
+  }
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   persistUsersDurable();
   res.json({ ok: true });
