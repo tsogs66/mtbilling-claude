@@ -4,13 +4,14 @@ type LiveHandler = (event: string, data: any) => void;
 
 /**
  * Subscribe to portal SSE. Uses fetch (supports Authorization / X-Portal-Token).
- * Reconnects automatically while the page is open.
+ * Reconnects automatically while the page is open, except after 401/403.
  */
 export function subscribePortalLive(opts: {
   path: string;
   headers?: Record<string, string>;
   onEvent: LiveHandler;
   onStatus?: (status: 'connecting' | 'live' | 'retry') => void;
+  onAuthLost?: () => void;
 }): () => void {
   const ctrl = new AbortController();
   let stopped = false;
@@ -27,6 +28,11 @@ export function subscribePortalLive(opts: {
           signal: ctrl.signal,
           cache: 'no-store',
         });
+        if (res.status === 401 || res.status === 403) {
+          stopped = true;
+          opts.onAuthLost?.();
+          return;
+        }
         if (!res.ok || !res.body) {
           opts.onStatus?.('retry');
           await sleep(2000);
@@ -53,6 +59,11 @@ export function subscribePortalLive(opts: {
             if (!dataLines.length) continue;
             try {
               const data = JSON.parse(dataLines.join('\n'));
+              if (event === 'session_expired') {
+                stopped = true;
+                opts.onAuthLost?.();
+                return;
+              }
               opts.onEvent(event, data);
             } catch {
               /* ignore malformed */

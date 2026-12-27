@@ -92,16 +92,77 @@ export function verifyToken(token: string): AuthedRequest['user'] {
   return payload;
 }
 
+function usersHaveDisabledColumn(): boolean {
+  try {
+    const rows = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+    return rows.some((r) => r.name === 'disabled');
+  } catch {
+    return false;
+  }
+}
+
+/** Live staff/merchant row for a JWT. Deleted or disabled accounts cannot keep using a 7-day token. */
+export function loadActivePanelUser(userId: number): { id: number; username: string; role: string; must_change_password: number } | null {
+  if (!userId) return null;
+  const disabledSelect = usersHaveDisabledColumn() ? ', disabled' : '';
+  const row = db
+    .prepare(`SELECT id, username, role, COALESCE(must_change_password, 0) AS must_change_password${disabledSelect} FROM users WHERE id = ?`)
+    .get(userId) as
+    | { id: number; username: string; role: string; must_change_password: number; disabled?: number }
+    | undefined;
+  if (!row) return null;
+  if (usersHaveDisabledColumn() && Number(row.disabled) === 1) return null;
+  return {
+    id: Number(row.id),
+    username: row.username,
+    role: row.role,
+    must_change_password: Number(row.must_change_password) === 1 ? 1 : 0,
+  };
+}
+
+export function isMerchantPartnerRole(role: string | null | undefined): boolean {
+  const r = String(role || '').trim().toLowerCase();
+  return r === 'merchant' || r === 'cashier';
+}
+
+/** Paths a Merchant / Cashier JWT may call on the staff API surface. */
+export function merchantApiPathAllowed(path: string): boolean {
+  const p = String(path || '').split('?')[0].replace(/^\/api/, '') || '/';
+  if (/^\/(merchant|cashier)(\/|$)/.test(p)) return true;
+  if (p === '/me' || p === '/me/') return true;
+  if (/^\/merchant-deposits\/\d+\/proof$/.test(p)) return true;
+  if (/^\/cashier-deposits\/\d+\/proof$/.test(p)) return true;
+  return false;
+}
+
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'missing token' });
   try {
-    req.user = verifyToken(token);
+    const payload = verifyToken(token);
+    const live = loadActivePanelUser(Number(payload?.id));
+    if (!live) return res.status(401).json({ error: 'invalid token' });
+    req.user = { id: live.id, username: live.username, role: live.role };
     next();
   } catch {
     return res.status(401).json({ error: 'invalid token' });
   }
+}
+
+/**
+ * Merchant / Cashier accounts may only use merchant portal APIs plus /me.
+ * Staff billing routes (proof approval, payment-link delete, settlement, …) stay closed.
+ */
+export function requireMerchantApiBoundary(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.user || !isMerchantPartnerRole(req.user.role)) return next();
+  const p = (req.path || '').replace(/^\/api/, '') || String(req.url || '').split('?')[0];
+  if (merchantApiPathAllowed(p)) return next();
+  return res.status(403).json({
+    error: 'Forbidden',
+    code: 'MERCHANT_BOUNDARY',
+    message: 'Merchant accounts can only use the merchant portal.',
+  });
 }
 
 /** Built-in viewer role — browse everything, never mutate. */

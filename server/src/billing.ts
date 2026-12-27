@@ -491,6 +491,22 @@ export function normalizePayMonths(raw: unknown): number {
  * Rate posted to the subscriber account. The billing plan price wins so the
  * merchant preview, the payment link, and the account transaction match.
  */
+/** Safe subscriber fields for merchant collect / reassign responses. Never include PPPoE or portal secrets. */
+export function publicSubscriberSummary(user: any) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    username: user.username,
+    customer_name: user.customer_name ?? null,
+    account_number: user.account_number ?? null,
+    profile: user.profile ?? null,
+    status: user.status ?? null,
+    subscription_due: user.subscription_due ?? null,
+    price: user.price ?? null,
+    online: user.online ?? null,
+  };
+}
+
 export function subscriptionMonthlyRate(user: { profile?: string | null; price?: number | null }): number {
   const plan = user.profile ? getBillingPlan(String(user.profile)) : null;
   const planPrice = Number(plan?.price) || 0;
@@ -2698,7 +2714,9 @@ export async function cashierCollectPayment(opts: {
     merchantName,
     cashier: opts.cashier.username,
     collectibleId,
-    payment,
+    payment: payment
+      ? { ...(payment as any), user: publicSubscriberSummary((payment as any).user || subscriber) }
+      : payment,
   };
 }
 
@@ -3071,7 +3089,9 @@ export async function reassignCashierPayment(opts: {
       previousDue: (payment as any)?.previousDue,
       subscriptionDue: (payment as any)?.subscriptionDue,
     },
-    payment,
+    payment: payment
+      ? { ...(payment as any), user: publicSubscriberSummary((payment as any).user || newUser) }
+      : payment,
   };
 }
 

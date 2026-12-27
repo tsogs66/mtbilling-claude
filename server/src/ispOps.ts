@@ -22,7 +22,7 @@ import {
   refreshInvoiceStatus,
   syncPendingPaymentLinkAmount,
 } from './billing.js';
-import { pipePortalSse, publishPortalEvent } from './portalEvents.js';
+import { closePortalSse, pipePortalSse, publishPortalEvent } from './portalEvents.js';
 import {
   initStaffNotifications,
   listStaffNotifications,
@@ -150,6 +150,9 @@ export function ensureDefaultPortalCredentials(
 ): { ok: boolean; error?: string; provisioned?: boolean; skipped?: boolean } {
   const user = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(userId) as any;
   if (!user) return { ok: false, error: 'subscriber not found' };
+  if (!opts?.force && Number(user.portal_disabled_by_staff) === 1) {
+    return { ok: true, skipped: true };
+  }
   const account = String(user.account_number || '').trim();
   if (!account) return { ok: false, error: 'Account number required' };
   const phone = defaultPortalPasswordFromContact(user.contact);
@@ -158,9 +161,11 @@ export function ensureDefaultPortalCredentials(
   const hash = bcrypt.hashSync(phone, 10);
   if (opts?.force) {
     db.prepare(
-      `UPDATE pppoe_users SET portal_enabled = 1, portal_pin_hash = ?, portal_must_change_password = 1 WHERE id = ?`
+      `UPDATE pppoe_users SET portal_enabled = 1, portal_pin_hash = ?, portal_must_change_password = 1,
+              portal_disabled_by_staff = 0 WHERE id = ?`
     ).run(hash, userId);
     db.prepare('DELETE FROM client_portal_sessions WHERE pppoe_user_id = ?').run(userId);
+    closePortalSse({ pppoeUserId: userId });
     return { ok: true, provisioned: true };
   }
 
@@ -171,6 +176,7 @@ export function ensureDefaultPortalCredentials(
       `UPDATE pppoe_users
        SET portal_enabled = 1, portal_pin_hash = ?, portal_must_change_password = 1
        WHERE id = ?
+         AND COALESCE(portal_disabled_by_staff, 0) = 0
          AND (COALESCE(portal_enabled, 0) = 0 OR portal_pin_hash IS NULL OR portal_pin_hash = '')`
     )
     .run(hash, userId);
@@ -197,6 +203,18 @@ export function commitSubscriberPortalPassword(
 
   const { password, confirm, keepCurrent } = readPortalPasswordChange(body);
   const prevHash = user.portal_pin_hash || null;
+  const forced = Number(user.portal_must_change_password) === 1;
+  if (!forced) {
+    const currentPassword = String(
+      (body as any)?.currentPassword || (body as any)?.current_password || (body as any)?.oldPassword || ''
+    );
+    if (!currentPassword) {
+      return { ok: false, status: 400, error: 'Current password is required' };
+    }
+    if (!prevHash || !portalPasswordMatches(currentPassword, prevHash, user.contact)) {
+      return { ok: false, status: 400, error: 'Current password is incorrect' };
+    }
+  }
 
   const apply = (hashToStore: string | null, keptExisting: boolean) => {
     const tx = db.transaction(() => {
@@ -257,6 +275,7 @@ export function commitSubscriberPortalPassword(
         userId,
         keepSessionToken
       );
+      closePortalSse({ pppoeUserId: userId, exceptToken: keepSessionToken || undefined });
     } catch {
       /* session table is created with the portal; a missing table must not undo a verified save */
     }
@@ -354,7 +373,9 @@ function backfillDefaultPortalCredentials() {
       `SELECT id FROM pppoe_users
        WHERE account_number IS NOT NULL AND TRIM(account_number) != ''
          AND contact IS NOT NULL AND TRIM(contact) != ''
-         AND (portal_enabled = 0 OR portal_pin_hash IS NULL OR portal_pin_hash = '')`
+         AND COALESCE(portal_disabled_by_staff, 0) = 0
+         AND (portal_pin_hash IS NULL OR portal_pin_hash = '')
+         AND COALESCE(portal_enabled, 0) = 0`
     )
     .all() as { id: number }[];
   for (const r of rows) {
@@ -483,6 +504,7 @@ export function initIspOps() {
     ['portal_enabled', 'INTEGER DEFAULT 0'],
     ['portal_must_change_password', 'INTEGER DEFAULT 0'],
     ['portal_last_login_at', 'TEXT'],
+    ['portal_disabled_by_staff', 'INTEGER DEFAULT 0'],
   ] as [string, string][]) {
     if (!columnExists('pppoe_users', col)) {
       db.exec(`ALTER TABLE pppoe_users ADD COLUMN ${col} ${type}`);
@@ -1184,17 +1206,22 @@ ispOpsRouter.post('/client-portal/enable', (req, res) => {
   if (err) return res.status(400).json({ error: err });
   const hash = bcrypt.hashSync(password, 10);
   db.prepare(
-    `UPDATE pppoe_users SET portal_enabled = 1, portal_pin_hash = ?, portal_must_change_password = 0 WHERE id = ?`
+    `UPDATE pppoe_users SET portal_enabled = 1, portal_pin_hash = ?, portal_must_change_password = 0,
+            portal_disabled_by_staff = 0 WHERE id = ?`
   ).run(hash, userId);
+  db.prepare('DELETE FROM client_portal_sessions WHERE pppoe_user_id = ?').run(userId);
+  closePortalSse({ pppoeUserId: userId });
   res.json({ ok: true, pppoe_user_id: userId, portal_enabled: true, mustChangePassword: false });
 });
 
 ispOpsRouter.post('/client-portal/disable', (req, res) => {
   const userId = Number(req.body?.pppoe_user_id);
   db.prepare(
-    `UPDATE pppoe_users SET portal_enabled = 0, portal_pin_hash = NULL, portal_must_change_password = 0 WHERE id = ?`
+    `UPDATE pppoe_users SET portal_enabled = 0, portal_pin_hash = NULL, portal_must_change_password = 0,
+            portal_disabled_by_staff = 1 WHERE id = ?`
   ).run(userId);
   db.prepare('DELETE FROM client_portal_sessions WHERE pppoe_user_id = ?').run(userId);
+  closePortalSse({ pppoeUserId: userId });
   res.json({ ok: true });
 });
 
@@ -1295,6 +1322,7 @@ ispOpsRouter.put('/client-portal/accounts/:id', (req, res) => {
     pinHash = bcrypt.hashSync(phone, 10);
     mustChange = 1;
     portal_enabled = 1;
+    db.prepare('UPDATE pppoe_users SET portal_disabled_by_staff = 0 WHERE id = ?').run(id);
   } else if (password) {
     // Accept legacy 4–8 digit PIN or a chosen password (6–64).
     if (!/^\d{4,8}$/.test(password)) {
@@ -1304,6 +1332,7 @@ ispOpsRouter.put('/client-portal/accounts/:id', (req, res) => {
     pinHash = bcrypt.hashSync(password, 10);
     mustChange = b.mustChangePassword === true || b.must_change_password === true ? 1 : 0;
     portal_enabled = 1;
+    db.prepare('UPDATE pppoe_users SET portal_disabled_by_staff = 0 WHERE id = ?').run(id);
   } else if (portal_enabled && !pinHash) {
     // Enabling without a password → default to phone.
     const phone = defaultPortalPasswordFromContact(contact);
@@ -1319,6 +1348,11 @@ ispOpsRouter.put('/client-portal/accounts/:id', (req, res) => {
     pinHash = null;
     mustChange = 0;
     db.prepare('DELETE FROM client_portal_sessions WHERE pppoe_user_id = ?').run(id);
+    db.prepare('UPDATE pppoe_users SET portal_disabled_by_staff = 1 WHERE id = ?').run(id);
+    closePortalSse({ pppoeUserId: id });
+  } else if (password || useDefault) {
+    db.prepare('DELETE FROM client_portal_sessions WHERE pppoe_user_id = ?').run(id);
+    closePortalSse({ pppoeUserId: id });
   }
 
   const hadCreds = !!(user.portal_enabled && user.portal_pin_hash);
@@ -1327,9 +1361,27 @@ ispOpsRouter.put('/client-portal/accounts/:id', (req, res) => {
       db.prepare(
         `UPDATE pppoe_users SET
            customer_name = ?, account_number = ?, contact = ?, email = ?,
-           portal_enabled = ?, portal_pin_hash = ?, portal_must_change_password = ?
+           portal_enabled = ?, portal_pin_hash = ?, portal_must_change_password = ?,
+           portal_disabled_by_staff = ?
          WHERE id = ?`
-      ).run(customer_name, account_number, contact, email, portal_enabled, pinHash, mustChange, id);
+      ).run(
+        customer_name,
+        account_number,
+        contact,
+        email,
+        portal_enabled,
+        pinHash,
+        mustChange,
+        portal_enabled
+          ? 0
+          : b.portal_enabled === false ||
+              b.portal_enabled === 0 ||
+              user.portal_enabled ||
+              Number(user.portal_disabled_by_staff) === 1
+            ? 1
+            : 0,
+        id
+      );
       if (password) {
         const check = db.prepare('SELECT portal_pin_hash FROM pppoe_users WHERE id = ?').get(id) as any;
         if (!portalPasswordExactMatch(password, check?.portal_pin_hash)) {
@@ -1809,6 +1861,7 @@ publicPortalRouter.post('/public/portal/forgot-password', async (req, res) => {
     });
   }
   db.prepare('DELETE FROM client_portal_sessions WHERE pppoe_user_id = ?').run(user.id);
+  closePortalSse({ pppoeUserId: user.id });
   return res.json({
     ok: true,
     sent: true,
@@ -2087,8 +2140,26 @@ publicPortalRouter.get('/public/portal/events', (req, res) => {
   const token = String(req.headers['x-portal-token'] || req.query.token || '');
   const sess = portalUserFromToken(token);
   if (!sess) return res.status(401).json({ error: 'Session expired' });
-  pipePortalSse(res, { pppoeUserId: sess.uid });
+  pipePortalSse(res, {
+    pppoeUserId: sess.uid,
+    token,
+    isActive: () => !!portalUserFromToken(token),
+  });
 });
+
+const TICKET_DESCRIPTION_MAX = 2000;
+const ticketSubmitRate = new Map<number, number[]>();
+function ticketSubmitAllowed(uid: number, max = 3, windowMs = 10 * 60 * 1000): boolean {
+  const now = Date.now();
+  const prev = (ticketSubmitRate.get(uid) || []).filter((t) => now - t < windowMs);
+  if (prev.length >= max) {
+    ticketSubmitRate.set(uid, prev);
+    return false;
+  }
+  prev.push(now);
+  ticketSubmitRate.set(uid, prev);
+  return true;
+}
 
 publicPortalRouter.post('/public/portal/ticket', (req, res) => {
   const token = String(req.headers['x-portal-token'] || req.body?.token || '');
@@ -2100,6 +2171,12 @@ publicPortalRouter.post('/public/portal/ticket', (req, res) => {
   const type = String(req.body?.type || (serviceSlugs.length ? 'other' : 'repair'));
   if (!description && !serviceSlugs.length) {
     return res.status(400).json({ error: 'Describe the issue or select affected services' });
+  }
+  if (description.length > TICKET_DESCRIPTION_MAX) {
+    return res.status(400).json({ error: `Description must be ${TICKET_DESCRIPTION_MAX} characters or fewer` });
+  }
+  if (!ticketSubmitAllowed(sess.uid)) {
+    return res.status(429).json({ error: 'Too many support requests. Please wait a few minutes and try again.' });
   }
   const serviceNames = listOutageServiceCatalog()
     .filter((s) => serviceSlugs.includes(s.slug))
@@ -2201,7 +2278,10 @@ publicPortalRouter.post('/public/portal/ticket', (req, res) => {
 
 publicPortalRouter.post('/public/portal/logout', (req, res) => {
   const token = String(req.headers['x-portal-token'] || req.body?.token || '');
-  if (token) db.prepare('DELETE FROM client_portal_sessions WHERE token = ?').run(token);
+  if (token) {
+    db.prepare('DELETE FROM client_portal_sessions WHERE token = ?').run(token);
+    closePortalSse({ token });
+  }
   res.json({ ok: true });
 });
 

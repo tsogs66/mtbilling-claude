@@ -10,7 +10,7 @@ import path from 'path';
 import { db } from './db.js';
 import { attachOpenBalances, fillTemplate, notifyClientChannels, subscribersOnNaps } from './notify.js';
 import { notifyStaff, subscriberLabel } from './staffNotifications.js';
-import { publishPortalEvent } from './portalEvents.js';
+import { closePortalSse, publishPortalEvent } from './portalEvents.js';
 import { getSubscriberUsageDetail } from './usage.js';
 import {
   EXTENSION_DAYS,
@@ -70,13 +70,28 @@ function isLapsedForExtension(sess: any): boolean {
   return false;
 }
 
+/** Staff disabled the line for a reason other than billing — self-service must not turn it back on. */
+function staffDisabledForNonBilling(sess: any): boolean {
+  const st = String(sess?.status || '').toLowerCase();
+  if (st !== 'disabled' && st !== 'suspended') return false;
+  return !sess?.nonpayment_since;
+}
+
 /** Eligible when the line has lapsed, or the due date is within the window. */
 function extensionEligibility(sess: any): {
   eligible: boolean;
   daysUntilDue: number | null;
   due: string | null;
-  reasonCode: 'lapsed' | 'due-soon' | 'not-yet';
+  reasonCode: 'lapsed' | 'due-soon' | 'not-yet' | 'staff-disabled';
 } {
+  if (staffDisabledForNonBilling(sess)) {
+    return {
+      eligible: false,
+      daysUntilDue: daysUntil(sess?.subscription_due),
+      due: sess?.subscription_due || null,
+      reasonCode: 'staff-disabled',
+    };
+  }
   const lapsed = isLapsedForExtension(sess);
   const d = daysUntil(sess?.subscription_due);
   const dueSoon = d != null && d <= EXTENSION_WINDOW_DAYS;
@@ -226,15 +241,16 @@ function portalUserFromToken(token: string): any | null {
     .prepare(
       `SELECT s.token, s.expires_at, u.id AS uid, u.username, u.customer_name, u.account_number,
               u.status, u.subscription_due, u.profile, u.price, u.contact, u.email, u.address,
-              u.portal_must_change_password, u.nap_id, u.nonpayment_since, u.online, u.router_id
+              u.portal_must_change_password, u.portal_enabled, u.nap_id, u.nonpayment_since, u.online, u.router_id
        FROM client_portal_sessions s
        JOIN pppoe_users u ON u.id = s.pppoe_user_id
-       WHERE s.token = ?`
+       WHERE s.token = ? AND u.portal_enabled = 1`
     )
     .get(token) as any;
   if (!row) return null;
   if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
     db.prepare('DELETE FROM client_portal_sessions WHERE token = ?').run(token);
+    closePortalSse({ token });
     return null;
   }
   return row;
@@ -325,6 +341,7 @@ export function initPortalExtras() {
       code TEXT NOT NULL,
       expires_at TEXT NOT NULL,
       consumed_at TEXT,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -447,6 +464,13 @@ export function initPortalExtras() {
   for (const [code, name, description, price] of defaults) {
     ins.run(code, name, description, price);
   }
+  if (!columnExists('portal_otp_codes', 'failed_attempts')) {
+    try {
+      db.exec('ALTER TABLE portal_otp_codes ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0');
+    } catch {
+      /* ignore */
+    }
+  }
   // Remove Static IP from the subscriber add-on request catalog.
   try {
     db.prepare(`UPDATE portal_addon_catalog SET active = 0 WHERE code = 'static-ip'`).run();
@@ -510,6 +534,16 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     if (!full.startsWith(root) || !fs.existsSync(full)) {
       return res.status(404).json({ error: 'Not found' });
     }
+    const owned = db
+      .prepare(
+        `SELECT m.id
+         FROM job_order_messages m
+         JOIN job_orders j ON j.id = m.job_order_id
+         WHERE m.attachment_path = ? AND j.pppoe_user_id = ?
+         LIMIT 1`
+      )
+      .get(rel, sess.uid) as { id: number } | undefined;
+    if (!owned) return res.status(403).json({ error: 'Forbidden' });
     res.sendFile(full);
   });
 
@@ -667,21 +701,24 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     if (!otpRateOk(sess.uid, 'contact_update')) {
       return res.status(429).json({ error: 'Too many codes requested. Try again in a few minutes.' });
     }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 1000000));
     const expires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-    db.prepare(
-      `INSERT INTO portal_otp_codes (pppoe_user_id, purpose, channel, target, code, expires_at)
-       VALUES (?, 'contact_update', ?, ?, ?, ?)`
-    ).run(sess.uid, channel, target, code, expires);
+    const inserted = db
+      .prepare(
+        `INSERT INTO portal_otp_codes (pppoe_user_id, purpose, channel, target, code, expires_at, failed_attempts)
+         VALUES (?, 'contact_update', ?, ?, ?, ?, 0)`
+      )
+      .run(sess.uid, channel, target, code, expires);
 
     const client = (db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(sess.uid) || {}) as Record<
       string,
       unknown
     >;
     const msg = `Your PANORTH verification code is ${code}. Valid for 15 minutes.`;
+    let results: string[] = [];
     try {
       if (channel === 'sms') {
-        await notifyClientChannels(
+        results = await notifyClientChannels(
           { ...client, contact: target },
           ['sms'],
           'Verification code',
@@ -689,7 +726,7 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
           'portal_otp'
         );
       } else {
-        await notifyClientChannels(
+        results = await notifyClientChannels(
           { ...client, email: target },
           ['email'],
           'Verification code',
@@ -697,10 +734,25 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
           'portal_otp'
         );
       }
-    } catch {
-      /* still return ok — code stored; staff can help */
+    } catch (e: any) {
+      db.prepare('DELETE FROM portal_otp_codes WHERE id = ?').run(inserted.lastInsertRowid);
+      return res.status(502).json({
+        error: e?.message || 'Could not send the verification code. Try again later.',
+        sent: false,
+      });
     }
-    res.json({ ok: true, expiresAt: expires });
+    const delivered = results.some((r) => r === `${channel}:sent`);
+    if (!delivered) {
+      db.prepare('DELETE FROM portal_otp_codes WHERE id = ?').run(inserted.lastInsertRowid);
+      const simulated = results.some((r) => r.endsWith(':simulated'));
+      return res.status(simulated ? 503 : 502).json({
+        error: simulated
+          ? `${channel === 'sms' ? 'SMS' : 'Email'} is not configured on this panel. Contact your ISP to update your details.`
+          : 'Could not send the verification code. Try again later.',
+        sent: false,
+      });
+    }
+    res.json({ ok: true, expiresAt: expires, sent: true });
   });
 
   publicPortalRouter.post('/public/portal/contact/verify', (req, res) => {
@@ -719,7 +771,20 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     if (Date.parse(row.expires_at) < Date.now()) {
       return res.status(400).json({ error: 'Code expired — request a new one' });
     }
-    if (String(row.code) !== code) return res.status(400).json({ error: 'Incorrect code' });
+    const attempts = Number(row.failed_attempts || 0);
+    if (attempts >= 5) {
+      db.prepare(`UPDATE portal_otp_codes SET consumed_at = datetime('now') WHERE id = ?`).run(row.id);
+      return res.status(429).json({ error: 'Too many incorrect codes. Request a new one.' });
+    }
+    if (String(row.code) !== code) {
+      const nextAttempts = attempts + 1;
+      db.prepare(`UPDATE portal_otp_codes SET failed_attempts = ? WHERE id = ?`).run(nextAttempts, row.id);
+      if (nextAttempts >= 5) {
+        db.prepare(`UPDATE portal_otp_codes SET consumed_at = datetime('now') WHERE id = ?`).run(row.id);
+        return res.status(429).json({ error: 'Too many incorrect codes. Request a new one.' });
+      }
+      return res.status(400).json({ error: 'Incorrect code' });
+    }
 
     if (row.channel === 'sms') {
       db.prepare('UPDATE pppoe_users SET contact = ? WHERE id = ?').run(row.target, sess.uid);
@@ -1005,6 +1070,11 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
             : `All ${EXTENSION_MAX_USES} extensions have been used. Please pay your balance.`,
           ...extensionState(sess.uid),
           disabled,
+        });
+      }
+      if (el.reasonCode === 'staff-disabled') {
+        return res.status(403).json({
+          error: 'This line was disabled by your ISP. Contact support to restore service.',
         });
       }
       if (!el.eligible) {

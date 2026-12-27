@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db } from './db.js';
 import { type AuthedRequest, sessionPayload } from './auth.js';
-import { cashierCollectPayment, cashierStartPaymongoCheckout, reassignCashierPayment, cancelCashierCashPayment, isMerchantCashCancellable, subscriptionMonthlyRate, openInvoiceSummaryForUser } from './billing.js';
+import { cashierCollectPayment, cashierStartPaymongoCheckout, reassignCashierPayment, cancelCashierCashPayment, isMerchantCashCancellable, subscriptionMonthlyRate, openInvoiceSummaryForUser, publicSubscriberSummary } from './billing.js';
 import { listPaymentMerchants } from './paymentMerchants.js';
 import {
   listCashierCollectibles,
@@ -40,11 +40,86 @@ function isMerchantPartnerRole(role: string | null | undefined) {
   return r === 'merchant' || r === 'cashier';
 }
 
+function merchantMustChangePassword(userId: number): boolean {
+  const row = db.prepare('SELECT must_change_password FROM users WHERE id = ?').get(userId) as
+    | { must_change_password?: number }
+    | undefined;
+  return Number(row?.must_change_password) === 1;
+}
+
+function merchantPasswordChangeAllowed(req: AuthedRequest): boolean {
+  const p = String(req.path || '').split('?')[0];
+  return (
+    p === '/merchant/me' ||
+    p === '/cashier/me' ||
+    p === '/merchant/change-password' ||
+    p === '/merchant/theme'
+  );
+}
+
 function requireMerchantPartner(req: AuthedRequest, res: any, next: any) {
   if (!req.user || !isMerchantPartnerRole(req.user.role)) {
     return res.status(403).json({ error: 'Merchant portal access only' });
   }
+  const live = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.user.id) as
+    | { id: number; role: string }
+    | undefined;
+  if (!live || !isMerchantPartnerRole(live.role)) {
+    return res.status(401).json({ error: 'invalid token' });
+  }
+  if (merchantMustChangePassword(req.user.id) && !merchantPasswordChangeAllowed(req)) {
+    return res.status(403).json({
+      error: 'Password change required',
+      code: 'MUST_CHANGE_PASSWORD',
+      mustChangePassword: true,
+    });
+  }
   next();
+}
+
+function maskPhone(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 7) return digits ? '***' : '';
+  return `${digits.slice(0, 4)}***${digits.slice(-4)}`;
+}
+
+function maskEmail(raw: unknown): string {
+  const email = String(raw || '').trim();
+  const at = email.indexOf('@');
+  if (at < 1) return email ? '***' : '';
+  return `${email[0]}***${email.slice(at)}`;
+}
+
+function sanitizeMerchantPaymentPayload(result: any) {
+  if (!result || typeof result !== 'object') return result;
+  if (result.payment?.user) {
+    result = {
+      ...result,
+      payment: { ...result.payment, user: publicSubscriberSummary(result.payment.user) },
+    };
+  }
+  if (result.user) {
+    result = { ...result, user: publicSubscriberSummary(result.user) };
+  }
+  return result;
+}
+
+const merchantForgotRate = new Map<string, number>();
+function merchantForgotAllowed(key: string, minIntervalMs = 60_000): boolean {
+  const now = Date.now();
+  const prev = merchantForgotRate.get(key) || 0;
+  if (now - prev < minIntervalMs) return false;
+  merchantForgotRate.set(key, now);
+  if (merchantForgotRate.size > 2000) {
+    for (const [k, t] of merchantForgotRate) {
+      if (now - t > 3600_000) merchantForgotRate.delete(k);
+    }
+  }
+  return true;
+}
+
+function channelDelivered(results: string[], channel: 'sms' | 'email'): boolean {
+  return results.some((r) => r === `${channel}:sent`);
 }
 
 /** @deprecated alias */
@@ -120,17 +195,24 @@ async function merchantForgotPassword(req: any, res: any) {
     return res.status(400).json({ error: 'No merchant account matched that email and mobile number' });
   }
 
+  const ip = String(req.ip || req.socket?.remoteAddress || '');
+  const rateKey = `${ip}|${email}|${mobile.replace(/\D/g, '')}`;
+  if (!merchantForgotAllowed(rateKey)) {
+    return res.status(429).json({ error: 'Please wait a minute before requesting another reset.' });
+  }
+
+  const prevHash = user.password_hash;
   const temp = generateTempPassword();
   const hash = bcrypt.hashSync(temp, 10);
-  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hash, user.id);
 
   const subject = 'Merchant portal temporary password';
   const message =
     `Hi, your temporary merchant portal password is: ${temp}. ` +
     `Sign in at /merchant with email ${user.email || user.username} and set a new password right away.`;
 
+  let results: string[] = [];
   try {
-    await notifyClientChannels(
+    results = await notifyClientChannels(
       { email: user.email || user.username, contact: user.mobile, customer_name: user.username },
       ['email', 'sms'],
       subject,
@@ -143,10 +225,36 @@ async function merchantForgotPassword(req: any, res: any) {
       'cashier',
       `Merchant password reset notify error for ${user.username}: ${e?.message || e}`
     );
+    return res.status(502).json({
+      error: 'Could not send the temporary password. Your current password was not changed.',
+      sent: false,
+    });
+  }
+
+  const delivered = channelDelivered(results, 'sms') || channelDelivered(results, 'email');
+  if (!delivered) {
+    const simulated = results.some((r) => r.endsWith(':simulated'));
+    return res.status(simulated ? 503 : 502).json({
+      error: simulated
+        ? 'SMS/email is not configured on this panel. Ask an administrator to reset the merchant password.'
+        : 'Could not send the temporary password. Your current password was not changed.',
+      sent: false,
+    });
+  }
+
+  const upd = db
+    .prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ? AND password_hash = ?')
+    .run(hash, user.id, prevHash);
+  if (!upd.changes) {
+    return res.status(409).json({
+      error: 'The password changed while the reset message was sending. Sign in with your current password.',
+      sent: true,
+    });
   }
 
   res.json({
     ok: true,
+    sent: true,
     message: 'If the account matched, a temporary password was sent to the email and/or mobile on file.',
   });
 }
@@ -338,8 +446,16 @@ cashierRouter.get('/merchant/subscribers', requireCashier, (req: AuthedRequest, 
     subscribers: (rows as any[]).map((row) => {
       const open = openInvoiceSummaryForUser(Number(row.id));
       return {
-        ...row,
+        id: row.id,
+        username: row.username,
+        customer: row.customer,
+        account: row.account,
+        profile: row.profile,
         price: subscriptionMonthlyRate({ profile: row.profile, price: row.price }),
+        status: row.status,
+        subscriptionDue: row.subscriptionDue,
+        contact: maskPhone(row.contact),
+        email: maskEmail(row.email),
         openBalance: open.balance,
         openInvoiceCount: open.count,
       };
@@ -405,7 +521,7 @@ cashierRouter.post('/merchant/payments/:id/reassign', requireCashier, async (req
       newPppoeUserId: newUserId,
       cashier: { id: req.user!.id, username: req.user!.username },
     });
-    res.json(result);
+    res.json(sanitizeMerchantPaymentPayload(result));
   } catch (e: any) {
     res.status(400).json({ error: e?.message || 'Could not reassign payment' });
   }
@@ -538,7 +654,7 @@ cashierRouter.post('/merchant/collect', requireCashier, async (req: AuthedReques
       merchantId: req.body?.merchantId,
       cashier: { id: req.user!.id, username: req.user!.username },
     });
-    res.json(result);
+    res.json(sanitizeMerchantPaymentPayload(result));
   } catch (e: any) {
     res.status(400).json({ error: e?.message || 'Payment failed' });
   }

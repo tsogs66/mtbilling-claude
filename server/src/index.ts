@@ -13,7 +13,7 @@ import { db, initSchema, seed, migrate } from './db.js';
 import { getInstanceFingerprint, fingerprintsMatch } from './instance.js';
 import {
   signToken, requireAuth, sessionPayload, requireLicenseOrAllowlist, requireRoleWritable,
-  requirePermission, userHasPermission, permissionsForRole,
+  requirePermission, userHasPermission, permissionsForRole, requireMerchantApiBoundary,
   signPendingTotpToken, verifyPendingTotpToken, tokenNeedsRefresh, type AuthedRequest,
 } from './auth.js';
 import { loginRateLimitCheck, loginRateLimitFail, loginRateLimitSuccess } from './loginRateLimit.js';
@@ -933,6 +933,7 @@ app.get('/api/android/app.apk', async (req, res) => {
 });
 
 app.use('/api', requireAuth);
+app.use('/api', requireMerchantApiBoundary);
 
 /** Path-based permission gates (UI menus already filter; this enforces on the API). */
 app.use('/api', (req: AuthedRequest, res, next) => {
@@ -6265,6 +6266,8 @@ app.use('/api', cashierRouter);
   }
 }
 
+export { app };
+
 const server = http.createServer(app);
 initTerminalWs(server);
 
@@ -6278,7 +6281,8 @@ process.on('mt-billing-restart' as any, () => {
   setTimeout(() => process.exit(1), 2500);
 });
 
-server.listen(PORT, () => {
+const skipListen = String(process.env.MT_SKIP_LISTEN || '').trim() === '1';
+if (!skipListen) server.listen(PORT, () => {
   console.log(`MT-Billing API listening on http://localhost:${PORT}`);
   logApplianceProfile();
   const ap = getApplianceProfile();
