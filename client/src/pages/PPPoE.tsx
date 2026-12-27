@@ -17,6 +17,9 @@ import LiveTrafficDetailSheet from '../components/LiveTrafficDetailSheet';
 import OpticalRxBadge from '../components/OpticalRxBadge';
 import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
+import OpticalRxFilterBar from '../components/OpticalRxFilterBar';
+import PollOltsControls from '../components/PollOltsControls';
+import { freshestOpticalUpdatedAt, matchesOpticalRxFilter, type OpticalRxFilter } from '../lib/opticalHealth';
 import { openReceiptForPrint } from '../lib/receiptPrint';
 import UsageStats from './UsageStats';
 import FairUseAlerts from './FairUseAlerts';
@@ -150,6 +153,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
   const [plans, setPlans] = useState<any[]>([]);
   const urlSearch = urlParams.get('q') || '';
   const [search, setSearch] = useState(urlSearch);
+  const [rxFilter, setRxFilter] = useState<OpticalRxFilter>('all');
   const [showAdd, setShowAdd] = useState(false);
   const [payFor, setPayFor] = useState<PUser | null>(null);
   const [resendFor, setResendFor] = useState<PUser | null>(null);
@@ -766,7 +770,12 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
       ),
     [filtered]
   );
-  const listUsers = tab === 'offline' ? offline : filtered;
+  const searchedUsers = tab === 'offline' ? offline : filtered;
+  const listUsers = useMemo(
+    () => searchedUsers.filter((u) => matchesOpticalRxFilter(u.optical, rxFilter)),
+    [searchedUsers, rxFilter]
+  );
+  const opticalCacheUpdatedAt = useMemo(() => freshestOpticalUpdatedAt(users), [users]);
   const allSelected = listUsers.length > 0 && listUsers.every((u) => selected.has(u.id));
   const someSelected = listUsers.some((u) => selected.has(u.id));
 
@@ -1204,7 +1213,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                     <span className="hidden md:inline text-brand-600 font-medium"> · {selected.size} selected</span>
                   ) : null}
                   <InfoButton title="PPPoE users" helpTopic="pppoe" label="About PPPoE users">
-                    <p>Secrets, plans, and payments live here. Fetch from MikroTik pulls live secrets from the selected router. Recheck expiry previews overdue, grace, and restore actions before applying them.</p>
+                    <p>Secrets, plans, and payments live here. Fetch from MikroTik pulls live secrets from the selected router.</p>
                   </InfoButton>
                 </>
               }
@@ -1325,12 +1334,74 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               sheetTitle="User actions"
             />
 
-            <div className="p-4 pt-0">
-              <DataTable
-                columns={userTableColumns}
-                rows={userTableRows}
-                emptyMessage="No users found."
+            <div className="px-3 md:px-4 pt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <OpticalRxFilterBar value={rxFilter} onChange={setRxFilter} />
+              <PollOltsControls
+                cacheUpdatedAt={opticalCacheUpdatedAt}
+                onPolled={() => loadUsers()}
+                onMessage={showToast}
               />
+            </div>
+
+            <div className="p-4 pt-3">
+              <div className="md:hidden space-y-2">
+                {listUsers.length === 0 ? (
+                  <p className="text-center text-slate-400 py-10 text-sm">No users found.</p>
+                ) : (
+                  listUsers.map((u) => (
+                    <div key={u.id} className="rounded-xl border border-slate-100 bg-white px-3 py-2.5">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 mt-1 accent-brand-500 rounded shrink-0"
+                          checked={selected.has(u.id)}
+                          onChange={() => toggleSelect(u.id)}
+                          aria-label={`Select ${u.username}`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            className="font-semibold text-brand-700 hover:underline text-left truncate max-w-full"
+                            title="Open subscriber details"
+                            onClick={() => setInfoSubscriberId(u.id)}
+                          >
+                            {u.username}
+                          </button>
+                          <div className="text-xs text-slate-400 truncate">{u.customer || '—'}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <UserStatusCell u={u} />
+                            <span className="text-[11px] text-slate-500 truncate">{u.profile || '—'}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <OpticalRxBadge optical={u.optical} showSource={false} />
+                          <InlineOnuRebootButton subscriberId={u.id} subscriberName={u.customer || u.username} compact />
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-end gap-0.5">
+                        <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => setInfoSubscriberId(u.id)} />
+                        <IconAction icon={Send} title="Resend pay link" tone="sky" onClick={() => openResendPayLink(u)} />
+                        <IconAction icon={CurrencyPayIcon} title="Process Payment" tone="emerald" onClick={() => setPayFor(u)} />
+                        <IconAction icon={Pencil} title="Edit user" tone="sky" onClick={() => setEditFor(u)} />
+                        <IconAction
+                          icon={KeyRound}
+                          title={u.status === 'disabled' ? 'Enable in MikroTik' : 'Disable in MikroTik'}
+                          tone={u.status === 'disabled' ? 'emerald' : 'rose'}
+                          onClick={() => setToggleFor(u)}
+                        />
+                        <IconAction icon={Trash2} title="Delete" tone="rose" onClick={() => remove(u.id)} />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="hidden md:block">
+                <DataTable
+                  columns={userTableColumns}
+                  rows={userTableRows}
+                  emptyMessage="No users found."
+                />
+              </div>
             </div>
           </>
         )}
@@ -1364,11 +1435,62 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                 </div>
               )}
               {tabError && <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{tabError}</div>}
-              <DataTable
-                columns={activeTableColumns}
-                rows={activeTableRows}
-                emptyMessage={current ? 'No active PPP sessions on this router.' : 'Select a router to view active connections.'}
-              />
+              <div className="md:hidden space-y-2">
+                {activeTableRows.length === 0 ? (
+                  <p className="text-center text-slate-400 py-10 text-sm">
+                    {current ? 'No active PPP sessions on this router.' : 'Select a router to view active connections.'}
+                  </p>
+                ) : (
+                  active
+                    .filter((a) => {
+                      if (!activeSearch) return true;
+                      return (
+                        String(a.username || '').toLowerCase().includes(activeSearch) ||
+                        String(a.customer || '').toLowerCase().includes(activeSearch) ||
+                        String(a.address || '').toLowerCase().includes(activeSearch) ||
+                        String(a.caller || '').toLowerCase().includes(activeSearch) ||
+                        String(a.profile || '').toLowerCase().includes(activeSearch)
+                      );
+                    })
+                    .map((a, i) => {
+                      const matched = usersByName.get(String(a.username || '').toLowerCase());
+                      const subscriberId = Number(a.subscriberId || a.id || matched?.id || 0) || null;
+                      return (
+                        <div key={String(a.username || a.address || i)} className="rounded-xl border border-slate-100 bg-white px-3 py-2.5">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-slate-800 truncate">{a.username}</div>
+                              <div className="text-xs text-slate-400 truncate">{a.customer || '—'}</div>
+                              <div className="text-[11px] font-mono text-slate-500 truncate">{a.address || '—'}</div>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <OpticalRxBadge optical={a.optical || matched?.optical} showSource={false} />
+                              {subscriberId ? (
+                                <InlineOnuRebootButton
+                                  subscriberId={subscriberId}
+                                  subscriberName={a.customer || a.username}
+                                  compact
+                                />
+                              ) : null}
+                            </div>
+                          </div>
+                          {subscriberId ? (
+                            <div className="mt-2 flex justify-end">
+                              <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => setInfoSubscriberId(subscriberId)} />
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+              <div className="hidden md:block">
+                <DataTable
+                  columns={activeTableColumns}
+                  rows={activeTableRows}
+                  emptyMessage={current ? 'No active PPP sessions on this router.' : 'Select a router to view active connections.'}
+                />
+              </div>
             </div>
           </>
         )}

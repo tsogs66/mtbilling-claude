@@ -8,6 +8,8 @@ import {
 import OpticalRxBadge from '../components/OpticalRxBadge';
 import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
+import OpticalRxFilterBar from '../components/OpticalRxFilterBar';
+import { matchesOpticalRxFilter, type OpticalRxFilter } from '../lib/opticalHealth';
 import Layout from '../components/Layout';
 import {
   StatusBadge, TabBar, ActionBar, DataTable, IconAction, Toast,
@@ -68,6 +70,7 @@ export default function IPoE() {
   const [profiles, setProfiles] = useState<any[]>([]);
   const [servers, setServers] = useState<any[]>([]);
   const [search, setSearch] = useState('');
+  const [rxFilter, setRxFilter] = useState<OpticalRxFilter>('all');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
@@ -220,17 +223,19 @@ export default function IPoE() {
 
   const filteredLeases = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return leases;
-    return leases.filter(
-      (l) =>
+    return leases.filter((l) => {
+      if (!matchesOpticalRxFilter(l.optical, rxFilter)) return false;
+      if (!q) return true;
+      return (
         String(l.name || '').toLowerCase().includes(q) ||
         String(l.address || '').toLowerCase().includes(q) ||
         String(l.mac || '').toLowerCase().includes(q) ||
         String(l.host || '').toLowerCase().includes(q) ||
         String(l.server || '').toLowerCase().includes(q) ||
         String(l.plan || '').toLowerCase().includes(q)
-    );
-  }, [leases, search]);
+      );
+    });
+  }, [leases, search, rxFilter]);
 
   const changePlan = async (lease: any, plan: string) => {
     try {
@@ -541,7 +546,7 @@ export default function IPoE() {
                 <>
                   <span className="font-semibold text-slate-800">{sectionTitle}</span>
                   <InfoButton title="IPoE leases" helpTopic="ipoe" label="About IPoE leases">
-                    <p>DHCP/IPoE subscribers: leases, pay links, CSV import, expiry recheck, and rogue MAC blocking.</p>
+                    <p>DHCP/IPoE subscribers: leases, pay links, CSV import, and rogue MAC blocking.</p>
                   </InfoButton>
                 </>
               }
@@ -606,7 +611,58 @@ export default function IPoE() {
                 </div>
               )}
               {error && <div className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{error}</div>}
-              <DataTable columns={leaseColumns} rows={leaseRows} emptyMessage="No DHCP leases found." />
+              <OpticalRxFilterBar value={rxFilter} onChange={setRxFilter} />
+              <div className="md:hidden space-y-2">
+                {filteredLeases.length === 0 ? (
+                  <p className="text-center text-slate-400 py-10 text-sm">No DHCP leases found.</p>
+                ) : (
+                  filteredLeases.map((l) => {
+                    const subscriberId = Number(l.subscriberId || l.pppoe_user_id || 0);
+                    return (
+                      <div key={l.id || l.mac} className="rounded-xl border border-slate-100 bg-white px-3 py-2.5">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              className="font-semibold text-brand-700 hover:underline text-left truncate max-w-full"
+                              title="Open subscriber record"
+                              onClick={() => openSubscriber(l)}
+                            >
+                              {l.name}
+                            </button>
+                            <div className="text-[11px] font-mono text-slate-500 truncate">{l.address || '—'} · {l.mac || '—'}</div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <StatusBadge status={l.status} />
+                              <span className="text-[11px] text-slate-500 truncate">{l.plan || '—'}</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <OpticalRxBadge optical={l.optical} showSource={false} />
+                            {subscriberId > 0 ? (
+                              <InlineOnuRebootButton subscriberId={subscriberId} subscriberName={l.name} compact />
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center justify-end gap-0.5">
+                          <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => void openSubscriber(l)} />
+                          <IconAction icon={Send} title="Send pay link" tone="sky" onClick={() => setPayLinkFor(l)} />
+                          <IconAction icon={Pencil} title="Edit" tone="sky" onClick={() => setEditLease(l)} />
+                          <IconAction icon={Banknote} title="Payment" tone="emerald" onClick={() => setPayLease(l)} />
+                          <IconAction
+                            icon={l.blocked ? Unlock : Lock}
+                            title={l.blocked ? 'Unblock' : 'Block'}
+                            tone={l.blocked ? 'emerald' : 'rose'}
+                            onClick={() => setBlockFor(l)}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              <div className="hidden md:block">
+                <DataTable columns={leaseColumns} rows={leaseRows} emptyMessage="No DHCP leases found." />
+              </div>
             </div>
           </>
         )}

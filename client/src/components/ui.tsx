@@ -575,6 +575,18 @@ export function Modal({
   zClass?: string;
 }) {
   const widths = { sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-lg', xl: 'max-w-xl' };
+  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(() =>
+    typeof document !== 'undefined' ? ((document.fullscreenElement as HTMLElement | null) || document.body) : null
+  );
+
+  useEffect(() => {
+    const syncRoot = () => {
+      setPortalRoot((document.fullscreenElement as HTMLElement | null) || document.body);
+    };
+    syncRoot();
+    document.addEventListener('fullscreenchange', syncRoot);
+    return () => document.removeEventListener('fullscreenchange', syncRoot);
+  }, []);
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -583,6 +595,8 @@ export function Modal({
       document.body.style.overflow = prev;
     };
   }, []);
+
+  if (!portalRoot) return null;
 
   return createPortal(
     <div
@@ -613,7 +627,7 @@ export function Modal({
         )}
       </div>
     </div>,
-    document.body
+    portalRoot
   );
 }
 

@@ -214,7 +214,7 @@ function SubscriberTab({ initialId }: { initialId: number }) {
 
   const cpe = async (action: string) => {
     if (!hub?.user?.id) return;
-    if (action === 'reboot' && !window.confirm('Reboot this subscriber\'s router now?')) return;
+    if (action === 'reboot' && !window.confirm('Reboot this subscriber\'s CPE over TR-069 now?')) return;
     setBusy(true);
     setMsg('');
     setErr('');
@@ -309,14 +309,17 @@ function SubscriberTab({ initialId }: { initialId: number }) {
               )}
               {canPushCpe && (
                 <div className="space-y-2">
-                  <div className="text-sm font-medium">CPE</div>
+                  <div className="text-sm font-medium">CPE (TR-069)</div>
                   <input className="input" placeholder="Wi-Fi name" value={wifi.ssid} onChange={(e) => setWifi({ ...wifi, ssid: e.target.value })} />
                   <input className="input" placeholder="Wi-Fi password" value={wifi.password} onChange={(e) => setWifi({ ...wifi, password: e.target.value })} />
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => void cpe('wifi')}>Push Wi-Fi</button>
-                    <button type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => void cpe('reboot')}>Reboot</button>
+                    <button type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => void cpe('reboot')}>Reboot CPE (TR-069)</button>
                     <button type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => void cpe('refresh')}>Refresh</button>
                   </div>
+                  <p className="text-[11px] text-slate-500">
+                    This reboots the linked CPE over TR-069. For a MAC-verified OLT reboot, use Reboot ONU above.
+                  </p>
                   {!u.acs_device_id && (
                     <p className="text-[11px] text-amber-700">No CPE linked — attach one on the CPE / TR-069 page first.</p>
                   )}
