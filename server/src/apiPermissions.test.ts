@@ -84,6 +84,9 @@ assert.deepEqual(need('/roles'), ['roles'], 'roles');
 assert.equal(need('/settings'), null, 'settings read is writeOnly-gated');
 assert.deepEqual(need('/settings', 'POST'), ['settings'], 'settings write');
 assert.equal(need('/merchant/foo', 'POST'), null, 'merchant portal bypasses the staff gate');
+assert.deepEqual(need('/merchant-settlement'), ['sales', 'invoices', 'finance'], 'merchant settlement');
+assert.deepEqual(need('/payment-merchants'), ['sales'], 'payment merchant catalog');
+assert.deepEqual(need('/payment-merchants/4', 'PUT'), ['sales'], 'payment merchant edit');
 assert.equal(need('/health'), null, 'unmatched path');
 
 // Step 6: page permissions that were missing on the API, with the cross-page reads kept open.

@@ -31,8 +31,16 @@ export type PortalLiveEvent = {
   payload?: Record<string, unknown>;
 };
 
+type SseClient = {
+  res: Response;
+  pppoeUserId?: number;
+  token?: string;
+  cleanup: () => void;
+};
+
 const hub = new EventEmitter();
 hub.setMaxListeners(200);
+const sseClients = new Set<SseClient>();
 
 export function publishPortalEvent(event: PortalLiveEvent) {
   const msg: PortalLiveEvent = {
@@ -47,8 +55,12 @@ export function subscribePortalEvents(
   filter?: { pppoeUserId?: number }
 ) {
   const wrapped = (event: PortalLiveEvent) => {
-    if (filter?.pppoeUserId != null && event.pppoeUserId != null && event.pppoeUserId !== filter.pppoeUserId) {
-      return;
+    if (filter?.pppoeUserId != null) {
+      // Subscriber streams must never receive staff-only events (no subscriber id),
+      // including merchant cash-remittance notifications.
+      if (event.pppoeUserId == null || Number(event.pppoeUserId) !== Number(filter.pppoeUserId)) {
+        return;
+      }
     }
     listener(event);
   };
@@ -56,10 +68,34 @@ export function subscribePortalEvents(
   return () => hub.off('portal', wrapped);
 }
 
+/** Drop open subscriber SSE sockets after logout, password reset, disable, or expiry. */
+export function closePortalSse(opts: { token?: string; pppoeUserId?: number; exceptToken?: string }) {
+  for (const client of [...sseClients]) {
+    if (opts.exceptToken && client.token && client.token === opts.exceptToken) continue;
+    const tokenMatch = opts.token && client.token && client.token === opts.token;
+    const userMatch =
+      opts.pppoeUserId != null &&
+      client.pppoeUserId != null &&
+      Number(client.pppoeUserId) === Number(opts.pppoeUserId);
+    if (!tokenMatch && !userMatch) continue;
+    try {
+      client.res.write(`event: session_expired\ndata: ${JSON.stringify({ error: 'Session expired' })}\n\n`);
+    } catch {
+      /* already closed */
+    }
+    try {
+      client.res.end();
+    } catch {
+      /* ignore */
+    }
+    client.cleanup();
+  }
+}
+
 /** Open an SSE response and forward portal events until the client disconnects. */
 export function pipePortalSse(
   res: Response,
-  filter?: { pppoeUserId?: number }
+  filter?: { pppoeUserId?: number; token?: string; isActive?: () => boolean }
 ) {
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -86,16 +122,38 @@ export function pipePortalSse(
   const unsub = subscribePortalEvents(onEvent, filter);
   const heartbeat = setInterval(() => {
     try {
+      if (filter?.isActive && !filter.isActive()) {
+        send('session_expired', { error: 'Session expired' });
+        cleanup();
+        try {
+          res.end();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       res.write(`: ping ${Date.now()}\n\n`);
     } catch {
       /* closed */
     }
   }, 20_000);
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     clearInterval(heartbeat);
     unsub();
+    sseClients.delete(client);
   };
+
+  const client: SseClient = {
+    res,
+    pppoeUserId: filter?.pppoeUserId,
+    token: filter?.token,
+    cleanup,
+  };
+  sseClients.add(client);
 
   res.on('close', cleanup);
   reqSafeOn(res, cleanup);

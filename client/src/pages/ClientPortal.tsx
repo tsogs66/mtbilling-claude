@@ -182,6 +182,19 @@ type PaymentLink = {
   payChannel?: string | null;
 };
 
+class PortalRequestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isPortalAuthFailure(err: unknown): boolean {
+  const status = Number((err as any)?.status);
+  return status === 401 || status === 403;
+}
+
 async function portalFetch(path: string, opts: RequestInit = {}) {
   const token = localStorage.getItem(TOKEN_KEY) || '';
   const headers: Record<string, string> = {
@@ -191,7 +204,7 @@ async function portalFetch(path: string, opts: RequestInit = {}) {
   if (token) headers['X-Portal-Token'] = token;
   const res = await fetch(`${getApiBase()}${path}`, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Request failed');
+  if (!res.ok) throw new PortalRequestError(data.error || 'Request failed', res.status);
   return data;
 }
 
@@ -204,6 +217,7 @@ function statusTone(status?: string | null) {
 }
 
 function PortalPasswordCard() {
+  const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
   const [msg, setMsg] = useState('');
@@ -214,6 +228,10 @@ function PortalPasswordCard() {
     e.preventDefault();
     setMsg('');
     const chosen = next.trim();
+    if (!current.trim()) {
+      setMsg('Enter your current password');
+      return;
+    }
     if (chosen !== confirm.trim()) {
       setMsg('Passwords do not match');
       return;
@@ -227,6 +245,7 @@ function PortalPasswordCard() {
       const result = await portalFetch('/public/portal/change-password', {
         method: 'POST',
         body: JSON.stringify({
+          currentPassword: current.trim(),
           newPassword: chosen,
           confirmPassword: confirm.trim(),
           password: chosen,
@@ -237,6 +256,7 @@ function PortalPasswordCard() {
         setMsg('Password was not saved. Please try again.');
         return;
       }
+      setCurrent('');
       setNext('');
       setConfirm('');
       setMsg(
@@ -267,7 +287,19 @@ function PortalPasswordCard() {
     <form onSubmit={submit} className="mt-4 space-y-2 border-t border-white/15 pt-4">
       <p className="text-sm font-semibold text-white">Change portal password</p>
       <input
-        className="portal-field w-full px-3 py-2.5"
+        className="portal-field w-full px-3 py-2.5 min-h-[44px]"
+        name="portal-current-password"
+        type="password"
+        value={current}
+        onChange={(e) => setCurrent(e.target.value)}
+        autoComplete="current-password"
+        autoCapitalize="off"
+        spellCheck={false}
+        placeholder="Current password"
+        maxLength={64}
+      />
+      <input
+        className="portal-field w-full px-3 py-2.5 min-h-[44px]"
         name="portal-change-password"
         type="password"
         value={next}
@@ -280,7 +312,7 @@ function PortalPasswordCard() {
         maxLength={64}
       />
       <input
-        className="portal-field w-full px-3 py-2.5"
+        className="portal-field w-full px-3 py-2.5 min-h-[44px]"
         name="portal-change-confirm"
         type="password"
         value={confirm}
@@ -292,12 +324,20 @@ function PortalPasswordCard() {
         minLength={6}
         maxLength={64}
       />
-      {msg && <p className="text-sm text-orange-100">{msg}</p>}
-      <div className="flex gap-2">
-        <button type="submit" disabled={busy} className="portal-cta rounded-xl px-4 py-2 text-sm font-semibold">
+      {msg && <p className="text-sm text-orange-100 break-words">{msg}</p>}
+      <div className="flex flex-col sm:flex-row gap-2">
+        <button
+          type="submit"
+          disabled={busy}
+          className="portal-cta rounded-xl px-4 py-2.5 min-h-[44px] text-sm font-semibold w-full sm:w-auto"
+        >
           {busy ? 'Saving…' : 'Save password'}
         </button>
-        <button type="button" onClick={() => setOpen(false)} className="text-sm text-portal-muted px-2">
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="text-sm text-portal-muted px-2 py-2.5 min-h-[44px] w-full sm:w-auto"
+        >
           Cancel
         </button>
       </div>
@@ -315,6 +355,9 @@ export default function ClientPortal() {
   const [me, setMe] = useState<any>(null);
   const [ticket, setTicket] = useState('');
   const [ticketMsg, setTicketMsg] = useState('');
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const [sessionRetry, setSessionRetry] = useState('');
+  const [sessionLoading, setSessionLoading] = useState(() => !!localStorage.getItem(TOKEN_KEY));
   const [pageSettings, setPageSettings] = useState<PortalSettings>({});
   const [outageServices, setOutageServices] = useState<OutageServiceOpt[]>([]);
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
@@ -348,10 +391,19 @@ export default function ClientPortal() {
     (me?.settings?.theme || pageSettings.theme) === 'orbital' ? 'orbital' : 'matrix';
   const { installed, showInstallButton, iosHint, dismissIosHint, install } = usePortalInstall(portalTheme);
 
+  const clearPortalSession = () => {
+    localStorage.removeItem(TOKEN_KEY);
+    setToken('');
+    setMe(null);
+    setSessionRetry('');
+    setSessionLoading(false);
+  };
+
   const loadMe = async () => {
     if (!localStorage.getItem(TOKEN_KEY)) return;
     const data = await portalFetch('/public/portal/me');
     setMe(data);
+    setSessionRetry('');
     if (data.settings) setPageSettings((prev: PortalSettings) => ({ ...prev, ...data.settings }));
   };
 
@@ -368,12 +420,25 @@ export default function ClientPortal() {
   }, []);
 
   useEffect(() => {
-    if (!token) return;
-    loadMe().catch(() => {
-      localStorage.removeItem(TOKEN_KEY);
-      setToken('');
-      setMe(null);
-    });
+    if (!token) {
+      setSessionLoading(false);
+      return;
+    }
+    setSessionLoading(true);
+    loadMe()
+      .catch((err) => {
+        if (isPortalAuthFailure(err)) {
+          clearPortalSession();
+          return;
+        }
+        setMe(null);
+        setSessionRetry(
+          err?.message && err.message !== 'Failed to fetch'
+            ? err.message
+            : 'Could not reach the portal. Check your connection and try again.'
+        );
+      })
+      .finally(() => setSessionLoading(false));
     portalFetch('/public/portal/outage-services')
       .then((d) => setOutageServices(d.services || []))
       .catch(() => setOutageServices([]));
@@ -388,6 +453,9 @@ export default function ClientPortal() {
     const stop = subscribePortalLive({
       path: '/public/portal/events',
       headers: { 'X-Portal-Token': token },
+      onAuthLost: () => {
+        clearPortalSession();
+      },
       onEvent: (event, data) => {
         if (event === 'plan_change' || data?.type === 'plan_change') {
           void loadMe().catch(() => undefined);
@@ -409,7 +477,9 @@ export default function ClientPortal() {
           data?.type === 'portal_activity'
         ) {
           setExtrasRefresh((n) => n + 1);
-          void loadMe().catch(() => undefined);
+          void loadMe().catch((err) => {
+            if (isPortalAuthFailure(err)) clearPortalSession();
+          });
         }
       },
     });
@@ -564,6 +634,7 @@ export default function ClientPortal() {
     localStorage.removeItem(TOKEN_KEY);
     setToken('');
     setMe(null);
+    setSessionRetry('');
     setSelectedServices([]);
     setPayMsg('');
   };
@@ -677,11 +748,17 @@ export default function ClientPortal() {
   };
 
   const submitTicket = async () => {
+    if (ticketBusy) return;
     setTicketMsg('');
     if (!ticket.trim() && !selectedServices.length) {
       setTicketMsg('Describe the issue or select one or more affected services.');
       return;
     }
+    if (ticket.trim().length > 2000) {
+      setTicketMsg('Please keep the description under 2000 characters.');
+      return;
+    }
+    setTicketBusy(true);
     try {
       const data = await portalFetch('/public/portal/ticket', {
         method: 'POST',
@@ -701,7 +778,13 @@ export default function ClientPortal() {
       );
       loadMe();
     } catch (err: any) {
+      if (isPortalAuthFailure(err)) {
+        clearPortalSession();
+        return;
+      }
       setTicketMsg(err.message || 'Failed');
+    } finally {
+      setTicketBusy(false);
     }
   };
 
@@ -711,6 +794,62 @@ export default function ClientPortal() {
   const helpText =
     pageSettings.helpText ||
     'Sign in with your account number and password. First time: use your registered mobile number. You can keep it or set a new password.';
+
+  if (token && !me && (sessionLoading || sessionRetry)) {
+    return (
+      <div className="subscriber-portal subscriber-portal--login min-h-full flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-x-hidden">
+        <PortalBackdrop theme={portalTheme} />
+        <div className="relative z-[1] w-full max-w-md portal-glass portal-glass-strong rounded-3xl p-5 sm:p-8 space-y-4 text-center">
+          <div className="flex flex-col items-center gap-2">
+            <Logo size="md" variant="dark" showText={false} />
+            <div className="text-xl font-bold text-white tracking-tight">{brandTitle}</div>
+            <div className="text-sm text-orange-300/90 font-semibold">{brandSubtitle}</div>
+          </div>
+          {sessionLoading ? (
+            <>
+              <Loader2 className="mx-auto animate-spin text-orange-300" size={28} />
+              <p className="text-sm text-portal-muted">Loading your portal…</p>
+            </>
+          ) : (
+            <>
+              <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">Could not load your portal</h1>
+              <p className="text-sm text-portal-muted leading-relaxed break-words">{sessionRetry}</p>
+              <button
+                type="button"
+                className="portal-cta w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 min-h-[48px]"
+                onClick={() => {
+                  setSessionRetry('');
+                  setSessionLoading(true);
+                  loadMe()
+                    .catch((err) => {
+                      if (isPortalAuthFailure(err)) {
+                        clearPortalSession();
+                        return;
+                      }
+                      setSessionRetry(
+                        err?.message && err.message !== 'Failed to fetch'
+                          ? err.message
+                          : 'Could not reach the portal. Check your connection and try again.'
+                      );
+                    })
+                    .finally(() => setSessionLoading(false));
+                }}
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                className="w-full text-sm text-portal-dim hover:text-white py-2 min-h-[44px] transition"
+                onClick={() => clearPortalSession()}
+              >
+                Back to sign in
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!token || !me) {
     return (
@@ -943,7 +1082,7 @@ export default function ClientPortal() {
         <PortalBackdrop theme={portalTheme} />
         <form
           onSubmit={submitNewPassword}
-          className="portal-glass portal-glass-strong relative z-[1] w-full max-w-md rounded-3xl p-8 space-y-5"
+          className="portal-glass portal-glass-strong relative z-[1] w-full max-w-md rounded-3xl p-5 sm:p-8 space-y-5"
         >
           <div className="text-center space-y-2">
             <div className="portal-brand-glow inline-flex">
@@ -1478,14 +1617,16 @@ export default function ClientPortal() {
               className="portal-field w-full px-3 py-2.5 mb-2"
               placeholder="Describe the issue (no signal, slow, relocation…)"
               value={ticket}
+              maxLength={2000}
+              disabled={ticketBusy}
               onChange={(e) => setTicket(e.target.value)}
             />
             <button
               className="portal-cta w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 min-h-[48px] text-sm disabled:opacity-50"
-              disabled={!ticket.trim() && !selectedServices.length}
-              onClick={submitTicket}
+              disabled={ticketBusy || (!ticket.trim() && !selectedServices.length)}
+              onClick={() => void submitTicket()}
             >
-              Submit report <ChevronRight size={16} />
+              {ticketBusy ? 'Submitting…' : 'Submit report'} {!ticketBusy && <ChevronRight size={16} />}
             </button>
             {ticketMsg && <p className="text-sm text-portal-muted font-medium mt-2">{ticketMsg}</p>}
             {(me.openJobs || []).length > 0 && (

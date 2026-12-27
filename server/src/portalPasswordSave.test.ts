@@ -53,17 +53,32 @@ assert.equal(portalPasswordExactMatch('Harbor9', row.portal_pin_hash), true);
 assert.equal(portalPasswordMatches(phone, row.portal_pin_hash, phone), false);
 assert.equal(Number(row.portal_must_change_password), 0);
 
-const kept = commitSubscriberPortalPassword(id, { password: 'Harbor9', confirm: 'Harbor9' });
+const kept = commitSubscriberPortalPassword(id, {
+  password: 'Harbor9',
+  confirm: 'Harbor9',
+  currentPassword: 'Harbor9',
+});
 assert.equal(kept.ok, true);
 if (kept.ok) assert.equal(kept.keptExisting, true);
 
-const mismatch = commitSubscriberPortalPassword(id, { password: 'Other99', confirm: 'Other00' });
+const mismatch = commitSubscriberPortalPassword(id, {
+  password: 'Other99',
+  confirm: 'Other00',
+  currentPassword: 'Harbor9',
+});
 assert.equal(mismatch.ok, false);
 const still = db.prepare('SELECT portal_pin_hash FROM pppoe_users WHERE id = ?').get(id) as { portal_pin_hash: string };
 assert.equal(portalPasswordExactMatch('Harbor9', still.portal_pin_hash), true);
 
+const missingCurrent = commitSubscriberPortalPassword(id, { password: 'Other99', confirm: 'Other99' });
+assert.equal(missingCurrent.ok, false);
+
 const variant = '+639170001122';
-const typedPhone = commitSubscriberPortalPassword(id, { password: variant, confirm: variant });
+const typedPhone = commitSubscriberPortalPassword(id, {
+  password: variant,
+  confirm: variant,
+  currentPassword: 'Harbor9',
+});
 assert.equal(typedPhone.ok, true);
 if (typedPhone.ok) assert.equal(typedPhone.saved, true);
 const afterVariant = db.prepare('SELECT portal_pin_hash FROM pppoe_users WHERE id = ?').get(id) as {
@@ -78,6 +93,7 @@ const shadowed = commitSubscriberPortalPassword(id, {
   confirm: phone,
   newPassword: 'Harbor9',
   confirmPassword: 'Harbor9',
+  currentPassword: variant,
 });
 assert.equal(shadowed.ok, true);
 if (shadowed.ok) {
@@ -94,6 +110,7 @@ assert.equal(portalPasswordMatches('Harbor9', afterShadow.portal_pin_hash, phone
 const spaced = commitSubscriberPortalPassword(id, {
   newPassword: 'Harbor 9',
   confirmPassword: 'Harbor 9',
+  currentPassword: 'Harbor9',
 });
 assert.equal(spaced.ok, true);
 if (spaced.ok) assert.equal(spaced.saved, true);
