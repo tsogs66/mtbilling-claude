@@ -11,11 +11,15 @@ import {
   getCashierDeposit,
   submitCashierDeposit,
   startCashierRemittancePaymongo,
+  resumeCashierRemittancePaymongo,
   cancelCashierRemittancePaymongo,
   acceptCashierDeposit,
   rejectCashierDeposit,
   resolveDepositProofPath,
   cashierCollectibleSummary,
+  merchantUnremittedCash,
+  merchantCollectionSummary,
+  merchantCollectionSummaryCsv,
 } from './cashierCollectibles.js';
 import { notifyClientChannels, phonesMatch } from './notify.js';
 import { getPublicPayOptions } from './paymongo.js';
@@ -351,10 +355,24 @@ cashierRouter.put('/cashiers/:id', requireAdmin, (req, res) => {
   }
 });
 
+function rejectMerchantDeleteIfUnremitted(id: number, res: any) {
+  const open = merchantUnremittedCash(id);
+  if (open.count > 0 || open.total > 0) {
+    res.status(400).json({
+      error: `Cannot delete this merchant while ₱${open.total.toFixed(2)} cash is still unremitted (${open.count} collection${open.count === 1 ? '' : 's'}). Remit or cancel those collections first.`,
+      unremittedCount: open.count,
+      unremittedTotal: open.total,
+    });
+    return true;
+  }
+  return false;
+}
+
 cashierRouter.delete('/cashiers/:id', requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   const ex = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as any;
   if (!ex || !isCashierRole(ex.role)) return res.status(404).json({ error: 'Merchant not found' });
+  if (rejectMerchantDeleteIfUnremitted(id, res)) return;
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   res.json({ ok: true });
 });
@@ -387,6 +405,7 @@ cashierRouter.delete('/merchants/:id', requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   const ex = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as any;
   if (!ex || !isCashierRole(ex.role)) return res.status(404).json({ error: 'Merchant not found' });
+  if (rejectMerchantDeleteIfUnremitted(id, res)) return;
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   res.json({ ok: true });
 });
@@ -564,9 +583,28 @@ cashierRouter.get('/merchant/collectibles', requireCashier, (req: AuthedRequest,
 });
 
 cashierRouter.get('/merchant/deposits', requireCashier, (req: AuthedRequest, res) => {
+  const status = req.query.status ? String(req.query.status) : '';
   res.json({
-    deposits: listCashierDeposits({ cashierUserId: req.user!.id, limit: 100 }),
+    deposits: listCashierDeposits({
+      cashierUserId: req.user!.id,
+      status: status && status !== 'all' ? status.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+      limit: 300,
+    }),
   });
+});
+
+cashierRouter.get('/merchant/summary', requireCashier, (req: AuthedRequest, res) => {
+  const summary = merchantCollectionSummary({
+    cashierUserId: req.user!.id,
+    from: req.query.from ? String(req.query.from) : null,
+    to: req.query.to ? String(req.query.to) : null,
+  });
+  if (String(req.query.format || '').toLowerCase() === 'csv') {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="merchant-summary-${summary.from}-to-${summary.to}.csv"`);
+    return res.send(merchantCollectionSummaryCsv(summary));
+  }
+  res.json(summary);
 });
 
 cashierRouter.post('/merchant/deposits', requireCashier, (req: AuthedRequest, res) => {
@@ -641,6 +679,20 @@ cashierRouter.post('/merchant/deposits/:id/cancel-paymongo', requireCashier, (re
     res.json({ deposit });
   } catch (e: any) {
     res.status(400).json({ error: e?.message || 'Could not cancel remittance' });
+  }
+});
+
+cashierRouter.post('/merchant/deposits/:id/resume-paymongo', requireCashier, async (req: AuthedRequest, res) => {
+  try {
+    const origin = String(req.headers.origin || req.headers.referer || '');
+    const result = await resumeCashierRemittancePaymongo({
+      depositId: Number(req.params.id),
+      cashierUserId: req.user!.id,
+      origin,
+    });
+    res.json(result);
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Could not resume remittance' });
   }
 });
 
@@ -775,11 +827,11 @@ cashierRouter.get('/merchant-collectibles', requireAdmin, (req, res) => {
 });
 
 cashierRouter.get('/merchant-deposits', requireAdmin, (req, res) => {
-  const status = req.query.status ? String(req.query.status) : 'pending';
+  const status = req.query.status ? String(req.query.status) : 'all';
   res.json({
     deposits: listCashierDeposits({
-      status: status === 'all' ? undefined : status.split(','),
-      limit: 200,
+      status: status === 'all' ? undefined : status.split(',').map((s) => s.trim()).filter(Boolean),
+      limit: 400,
     }),
   });
 });

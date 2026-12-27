@@ -165,7 +165,7 @@ export function InfoButton({
         ref={btnRef}
         type="button"
         className={[
-          'inline-flex items-center justify-center min-h-8 min-w-8 h-8 w-8 -my-1 rounded-lg',
+          'info-button inline-flex items-center justify-center min-h-8 min-w-8 h-8 w-8 -my-1 rounded-lg',
           'text-slate-400 hover:text-slate-600 hover:bg-slate-500/15 transition-colors shrink-0',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400/60',
           className,

@@ -16,6 +16,8 @@ import { usePortalInstall, type PortalThemeId } from '../lib/portalInstall';
 import { subscribePortalLive } from '../lib/portalLive';
 import { openInvoicePrint } from '../lib/invoicePrint';
 import { formatRateLimit } from '../lib/rateLimit';
+import { formatLocalDateTime } from '../lib/formatTime';
+import { InfoButton } from '../components/InfoButton';
 import {
   PortalExtrasStack,
   PortalPlanCancelButton,
@@ -1227,12 +1229,36 @@ export default function ClientPortal() {
     <div className="subscriber-portal min-h-full flex flex-col">
       <PortalBackdrop theme={portalTheme} />
 
+      <nav
+        className="portal-section-nav md:hidden sticky z-20 px-3 pt-2 pb-1 bg-[rgba(4,14,12,0.88)] backdrop-blur-xl"
+        style={{ top: 'env(safe-area-inset-top, 0px)' }}
+        aria-label="Portal sections"
+      >
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {[
+            { href: '#portal-home', label: 'Home' },
+            { href: '#portal-balance', label: 'Balance' },
+            { href: '#portal-change-plan', label: 'Plan' },
+            { href: '#portal-billing', label: 'Billing' },
+            { href: '#portal-support', label: 'Support' },
+          ].map((item) => (
+            <a
+              key={item.href}
+              href={item.href}
+              className="shrink-0 inline-flex items-center justify-center min-h-[44px] px-3 rounded-xl text-xs font-semibold text-portal-muted bg-white/5 border border-white/10"
+            >
+              {item.label}
+            </a>
+          ))}
+        </div>
+      </nav>
+
       <div className="subscriber-portal-hero relative z-[1]">
-        <div className="max-w-3xl lg:max-w-5xl mx-auto px-3 sm:px-4 pt-3">
+        <div className="max-w-3xl lg:max-w-5xl mx-auto px-3 sm:px-4 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <PortalOutageNoticesPanel refreshKey={extrasRefresh} />
         </div>
         <header className="max-w-3xl lg:max-w-5xl mx-auto px-4 pt-4 sm:pt-5 pb-6">
-          <div className="portal-glass portal-glass-strong rounded-2xl p-4 sm:p-5">
+          <div id="portal-home" className="portal-glass portal-glass-strong rounded-2xl p-4 sm:p-5">
             <PortalAccountBrandRow
               name={c.name}
               accountNumber={c.accountNumber}
@@ -1294,7 +1320,7 @@ export default function ClientPortal() {
           </div>
 
           {showBalance && (
-            <div className="mt-3 sm:mt-4 portal-glass rounded-2xl p-4 flex flex-col text-left">
+            <div id="portal-balance" className="mt-3 sm:mt-4 portal-glass rounded-2xl p-4 flex flex-col text-left">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-portal-muted text-[11px] uppercase tracking-[0.14em] font-semibold leading-none">
                   <Wallet size={13} className="text-orange-300 shrink-0" /> Balance due
@@ -1348,7 +1374,7 @@ export default function ClientPortal() {
                   <div className="flex flex-nowrap items-center justify-between gap-3">
                     <div className="text-xs text-portal-dim min-w-0 flex-1 leading-snug truncate">
                       {paymentLink?.expiresAt && paymentLink.status === 'pending'
-                        ? `Link expires ${String(paymentLink.expiresAt).replace('T', ' ').slice(0, 16)}`
+                        ? `Link expires ${formatLocalDateTime(paymentLink.expiresAt)}`
                         : paymongoEnabled
                           ? 'Or open the full payment page'
                           : '\u00a0'}
@@ -1391,10 +1417,10 @@ export default function ClientPortal() {
               <div>
                 <h2 className="font-semibold text-white flex items-center gap-2">
                   <Zap size={16} className="text-orange-400" /> Change plan
+                  <InfoButton title="Change plan" label="About plan changes" className="!text-orange-200">
+                    <p>Request a new plan — your ISP must accept it. Mid-cycle changes are prorated (30-day month).</p>
+                  </InfoButton>
                 </h2>
-                <p className="text-sm text-portal-muted mt-1 leading-relaxed">
-                  Request a new plan — your ISP must accept it. Mid-cycle changes are prorated (30-day month).
-                </p>
               </div>
             </div>
 
@@ -1475,7 +1501,7 @@ export default function ClientPortal() {
         {/* Statement / Payments / Activity share one container — three separate
             full-height sections made the page a long scroll of lists that a
             subscriber rarely needs at the same time. */}
-        <section className="portal-glass portal-section">
+        <section id="portal-billing" className="portal-glass portal-section">
           <div
             role="tablist"
             aria-label="Billing"
@@ -1636,13 +1662,13 @@ export default function ClientPortal() {
         </section>
 
         {showTickets && (
-          <section className="portal-glass portal-section">
+          <section id="portal-support" className="portal-glass portal-section">
             <h2 className="font-semibold text-white flex items-center gap-2 mb-1 text-base">
               <LifeBuoy size={16} className="text-orange-400" /> Request support
+              <InfoButton title="Request support" label="About support tickets" className="!text-orange-200">
+                <p>Select apps or services that are down (optional), then describe the issue. Service outages also appear on the ISP Outage Monitor.</p>
+              </InfoButton>
             </h2>
-            <p className="text-sm text-portal-muted mb-3 leading-relaxed">
-              Select apps or services that are down (optional), then describe the issue. Service outages also appear on the ISP Outage Monitor.
-            </p>
             {outageServices.length > 0 && (
               <div className="mb-3 rounded-xl border border-white/12 bg-black/25 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -1997,7 +2023,7 @@ function PortalInvoiceModal({
                         {p.method || 'Payment'}
                       </div>
                       <div className="text-xs font-medium mt-0.5 text-portal-dim">
-                        {String(p.paid_at || p.created_at || '').replace('T', ' ').slice(0, 16)}
+                        {formatLocalDateTime(p.paid_at || p.created_at)}
                       </div>
                     </div>
                     <div className="font-bold tabular-nums text-white">{peso(p.amount)}</div>

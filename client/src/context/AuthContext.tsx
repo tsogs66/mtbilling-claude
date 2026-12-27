@@ -48,10 +48,29 @@ function normalizeUser(raw: any): User {
   };
 }
 
+const USER_CACHE_KEY = 'mt_user';
+
 function persistSessionFlags(u: User) {
   localStorage.setItem('mt_licensed', u.licenseActivated ? '1' : '0');
   localStorage.setItem('mt_can_write', u.canWrite ? '1' : '0');
   localStorage.setItem('mt_readonly', u.readOnly ? '1' : '0');
+  try {
+    localStorage.setItem(USER_CACHE_KEY, JSON.stringify(u));
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+function readCachedUser(): User | null {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.id) return null;
+    return normalizeUser(parsed);
+  } catch {
+    return null;
+  }
 }
 
 function clearSessionFlags() {
@@ -59,6 +78,7 @@ function clearSessionFlags() {
   localStorage.removeItem('mt_licensed');
   localStorage.removeItem('mt_can_write');
   localStorage.removeItem('mt_readonly');
+  localStorage.removeItem(USER_CACHE_KEY);
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -99,7 +119,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           typeof data === 'object' &&
           (typeof data.error === 'string' || typeof data.message === 'string');
         const isJson401 = status === 401 && (!ct || /application\/json/i.test(ct)) && apiError;
-        if (isJson401) clearSessionFlags();
+        if (isJson401) {
+          clearSessionFlags();
+          return;
+        }
+        // Offline / unreachable API: restore the last signed-in merchant or staff
+        // snapshot so /merchant can still queue collections.
+        const cached = readCachedUser();
+        if (cached && localStorage.getItem('mt_token')) setUser(cached);
       })
       .finally(() => setLoading(false));
   }, []);

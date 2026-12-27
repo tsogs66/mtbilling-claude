@@ -2751,7 +2751,17 @@ async function cashierCollectPaymentInner(opts: {
   }
 
   const priced = amountForPlanPayment(opts.pppoeUserId, opts.months);
-  const amount = priced.amount;
+  let amount = priced.amount;
+  if (opts.amount != null && Number.isFinite(Number(opts.amount))) {
+    const requested = Math.round(Number(opts.amount) * 100) / 100;
+    if (requested <= 0) throw new Error('Collected amount must be greater than zero');
+    if (Math.abs(requested - priced.amount) > 0.009) {
+      throw new Error(
+        `Collected amount ₱${requested.toFixed(2)} does not match the current due ₱${priced.amount.toFixed(2)}. Review the subscriber and collect again.`
+      );
+    }
+    amount = requested;
+  }
   const link = createPaymentLink({
     pppoeUserId: opts.pppoeUserId,
     months: priced.months,
