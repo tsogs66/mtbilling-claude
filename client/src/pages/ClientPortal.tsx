@@ -25,6 +25,8 @@ import {
   PortalPaymentHistoryBody,
   PortalAddonsPanel,
   PortalRequestTabs,
+  PortalOutageNoticesPanel,
+  type PortalActivityJump,
 } from '../components/portal/PortalExtraPanels';
 
 const TOKEN_KEY = 'mt_portal_token';
@@ -135,7 +137,7 @@ function PortalAccountBrandRow({
         <button
           type="button"
           onClick={onSignOut}
-          className="portal-btn-ghost inline-flex items-center gap-1.5 text-xs sm:text-sm rounded-lg px-2.5 py-1.5 text-portal-dim hover:text-white shrink-0"
+          className="portal-btn-ghost inline-flex items-center gap-1.5 text-xs sm:text-sm rounded-lg px-2.5 py-1.5 min-h-[44px] text-portal-dim hover:text-white shrink-0"
         >
           <LogOut size={14} />
           <span>Sign out</span>
@@ -155,6 +157,7 @@ type PortalSettings = {
   showTickets?: boolean;
   showCompany?: boolean;
   theme?: PortalThemeId;
+  selfOnuReboot?: boolean;
 };
 
 type BillingTabId = 'statement' | 'payments' | 'activity';
@@ -397,6 +400,8 @@ export default function ClientPortal() {
   const [ticketThreadId, setTicketThreadId] = useState<number | null>(null);
   const [extrasRefresh, setExtrasRefresh] = useState(0);
   const [billingTab, setBillingTab] = useState<BillingTabId>('statement');
+  const [activityUnread, setActivityUnread] = useState(0);
+  const [ticketRefresh, setTicketRefresh] = useState(0);
   const portalTheme: PortalThemeId =
     (me?.settings?.theme || pageSettings.theme) === 'orbital' ? 'orbital' : 'matrix';
   const { installed, showInstallButton, iosHint, dismissIosHint, install } = usePortalInstall(portalTheme);
@@ -455,7 +460,17 @@ export default function ClientPortal() {
     portalFetch('/public/portal/plans')
       .then((d) => setPlans(d.plans || []))
       .catch(() => setPlans([]));
+    portalFetch('/public/portal/activity')
+      .then((d) => setActivityUnread(Number(d.unread || 0)))
+      .catch(() => setActivityUnread(0));
   }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    portalFetch('/public/portal/activity')
+      .then((d) => setActivityUnread(Number(d.unread || 0)))
+      .catch(() => undefined);
+  }, [token, extrasRefresh]);
 
   // Realtime: when staff accepts/rejects a plan change, refresh without reload.
   useEffect(() => {
@@ -484,9 +499,11 @@ export default function ClientPortal() {
           event === 'outage_notice' ||
           event === 'payment' ||
           event === 'ticket' ||
-          data?.type === 'portal_activity'
+          data?.type === 'portal_activity' ||
+          data?.type === 'ticket'
         ) {
           setExtrasRefresh((n) => n + 1);
+          setTicketRefresh((n) => n + 1);
           void loadMe().catch((err) => {
             if (isPortalAuthFailure(err)) clearPortalSession();
           });
@@ -1045,6 +1062,25 @@ export default function ClientPortal() {
   const showTickets = s.showTickets !== false;
   const showCompany = s.showCompany !== false;
   const billingTabs = BILLING_TABS.filter((t) => t.id !== 'statement' || showInvoices);
+
+  const jumpFromActivity = (target: PortalActivityJump) => {
+    if (target.kind === 'ticket') {
+      setTicketThreadId(target.id);
+      return;
+    }
+    if (target.kind === 'payments') {
+      setBillingTab('payments');
+      document.getElementById('billing-panel-payments')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (target.kind === 'outage') {
+      document.getElementById('portal-outage-notices')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (target.kind === 'plan') {
+      document.getElementById('portal-change-plan')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
   // The ISP can turn the statement off in portal settings, which would strand
   // the default tab on an empty panel.
   const activeBillingTab = billingTabs.some((t) => t.id === billingTab)
@@ -1192,7 +1228,10 @@ export default function ClientPortal() {
       <PortalBackdrop theme={portalTheme} />
 
       <div className="subscriber-portal-hero relative z-[1]">
-        <header className="max-w-3xl mx-auto px-4 pt-4 sm:pt-5 pb-6">
+        <div className="max-w-3xl lg:max-w-5xl mx-auto px-3 sm:px-4 pt-3">
+          <PortalOutageNoticesPanel refreshKey={extrasRefresh} />
+        </div>
+        <header className="max-w-3xl lg:max-w-5xl mx-auto px-4 pt-4 sm:pt-5 pb-6">
           <div className="portal-glass portal-glass-strong rounded-2xl p-4 sm:p-5">
             <PortalAccountBrandRow
               name={c.name}
@@ -1228,7 +1267,7 @@ export default function ClientPortal() {
 
             {/* Line vitals sit here rather than in their own section further
                 down: "am I online?" is the question the portal gets opened for. */}
-            <PortalConnectionStrip refreshKey={extrasRefresh} />
+            <PortalConnectionStrip refreshKey={extrasRefresh} lineStatus={c.status} />
 
             {s.welcomeText && (
               <p className="mt-4 text-sm text-portal-muted leading-relaxed border-l-2 border-orange-400/70 pl-3">
@@ -1236,6 +1275,22 @@ export default function ClientPortal() {
               </p>
             )}
             <PortalPasswordCard />
+            {activityUnread > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBillingTab('activity');
+                  document.getElementById('billing-tab-activity')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                className="mt-3 w-full inline-flex items-center justify-between gap-2 rounded-xl border border-orange-400/35 bg-orange-500/15 px-3 min-h-[44px] text-sm font-semibold text-orange-50"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Bell size={15} />
+                  {activityUnread} unread update{activityUnread === 1 ? '' : 's'}
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            )}
           </div>
 
           {showBalance && (
@@ -1329,9 +1384,9 @@ export default function ClientPortal() {
         </header>
       </div>
 
-      <main className="relative z-[1] max-w-3xl mx-auto px-3 sm:px-4 pb-12 space-y-3 sm:space-y-4 flex-1 w-full">
+      <main className="relative z-[1] max-w-3xl lg:max-w-5xl mx-auto px-3 sm:px-4 pb-12 space-y-3 sm:space-y-4 flex-1 w-full">
         {plans.length > 0 && (
-          <section className="portal-glass portal-section">
+          <section id="portal-change-plan" className="portal-glass portal-section">
             <div className="flex items-start justify-between gap-3 mb-1">
               <div>
                 <h2 className="font-semibold text-white flex items-center gap-2">
@@ -1424,7 +1479,7 @@ export default function ClientPortal() {
           <div
             role="tablist"
             aria-label="Billing"
-            className="flex items-center gap-1 p-1 rounded-xl bg-black/25 border border-white/10 mb-4 overflow-x-auto"
+            className="grid grid-cols-3 gap-1 p-1.5 rounded-xl bg-black/25 border border-white/10 mb-4"
           >
             {billingTabs.map((t) => {
               const Icon = t.icon;
@@ -1438,7 +1493,7 @@ export default function ClientPortal() {
                   aria-selected={active}
                   aria-controls={`billing-panel-${t.id}`}
                   onClick={() => setBillingTab(t.id)}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 min-h-[42px] text-sm font-semibold whitespace-nowrap transition ${
+                  className={`relative min-w-0 inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-2 min-h-[44px] text-xs sm:text-sm font-semibold transition ${
                     active
                       ? 'bg-orange-500/25 text-orange-100 ring-1 ring-orange-400/40'
                       : 'text-portal-muted hover:text-white'
@@ -1446,6 +1501,11 @@ export default function ClientPortal() {
                 >
                   <Icon size={15} className="shrink-0" />
                   <span className="truncate">{t.label}</span>
+                  {t.id === 'activity' && activityUnread > 0 && (
+                    <span className="ml-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-500 text-[10px] font-bold text-slate-950 leading-[18px] text-center shrink-0">
+                      {activityUnread > 9 ? '9+' : activityUnread}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1456,7 +1516,13 @@ export default function ClientPortal() {
             id={`billing-panel-${activeBillingTab}`}
             aria-labelledby={`billing-tab-${activeBillingTab}`}
           >
-            {activeBillingTab === 'activity' && <PortalActivityBody refreshKey={extrasRefresh} />}
+            {activeBillingTab === 'activity' && (
+              <PortalActivityBody
+                refreshKey={extrasRefresh}
+                onUnread={setActivityUnread}
+                onJump={jumpFromActivity}
+              />
+            )}
             {activeBillingTab === 'payments' && <PortalPaymentHistoryBody />}
             {activeBillingTab === 'statement' && showInvoices && (
           <>
@@ -1658,7 +1724,7 @@ export default function ClientPortal() {
                     <button
                       type="button"
                       onClick={() => setTicketThreadId(Number(j.id))}
-                      className="w-full flex justify-between items-center border-t border-white/10 pt-2 text-left hover:text-orange-200"
+                      className="w-full flex justify-between items-center border-t border-white/10 pt-2 min-h-[44px] text-left hover:text-orange-200"
                     >
                       <span className="font-mono text-xs text-slate-200 font-semibold">{j.number}</span>
                       <span className="capitalize text-portal-dim font-medium inline-flex items-center gap-1">
@@ -1668,6 +1734,27 @@ export default function ClientPortal() {
                   </li>
                 ))}
               </ul>
+            )}
+            {(me.closedJobs || []).length > 0 && (
+              <div className="mt-4">
+                <div className="text-xs font-semibold uppercase tracking-wide text-portal-dim mb-1">Closed tickets</div>
+                <ul className="space-y-2 text-sm">
+                  {me.closedJobs.map((j: any) => (
+                    <li key={`closed-${j.id}`}>
+                      <button
+                        type="button"
+                        onClick={() => setTicketThreadId(Number(j.id))}
+                        className="w-full flex justify-between items-center border-t border-white/10 pt-2 min-h-[44px] text-left hover:text-orange-200"
+                      >
+                        <span className="font-mono text-xs text-slate-200 font-semibold">{j.number}</span>
+                        <span className="capitalize text-portal-dim font-medium inline-flex items-center gap-1">
+                          {j.status} <ChevronRight size={14} />
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </section>
         )}
@@ -1680,7 +1767,14 @@ export default function ClientPortal() {
       </main>
 
       {ticketThreadId != null && (
-        <PortalTicketThread jobId={ticketThreadId} onClose={() => setTicketThreadId(null)} />
+        <PortalTicketThread
+          jobId={ticketThreadId}
+          refreshKey={ticketRefresh}
+          onClose={() => {
+            setTicketThreadId(null);
+            void loadMe();
+          }}
+        />
       )}
 
       {payOnlineConfirm &&
@@ -1723,7 +1817,7 @@ export default function ClientPortal() {
 
       {showCompany && (
         <footer className="relative z-[1] mt-auto">
-          <div className="max-w-3xl mx-auto px-3 sm:px-4 pb-6">
+          <div className="max-w-3xl lg:max-w-5xl mx-auto px-3 sm:px-4 pb-6">
             <div className="portal-glass portal-section">
               <div className="flex items-start gap-3">
                 <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-orange-500/20 text-orange-300 ring-1 ring-orange-400/30 shrink-0">

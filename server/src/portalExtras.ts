@@ -28,6 +28,15 @@ import {
   validateWifiInput,
   WIFI_MAX_CHANGES_PER_HOUR,
 } from './portalWifi.js';
+import {
+  portalSelfOnuRebootEnabled,
+  subscriberLineBlocksSelfReboot,
+  subscriberPortalOpticalHealth,
+} from './portalConnection.js';
+import {
+  rebootSubscriberOnu,
+  SubscriberNetworkError,
+} from './subscriberNetwork.js';
 
 function columnExists(table: string, col: string): boolean {
   try {
@@ -291,6 +300,38 @@ export function subscriberOwnsTransaction(pppoeUserId: number, txId: number): bo
   return !!viaInvoicePay;
 }
 
+function parseIdList(raw: unknown): number[] {
+  if (Array.isArray(raw)) return raw.map(Number).filter((n) => n > 0);
+  try {
+    const parsed = JSON.parse(String(raw || '[]'));
+    return Array.isArray(parsed) ? parsed.map(Number).filter((n) => n > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseExpiry(raw: unknown): string | null {
+  if (raw == null || raw === '') return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  const t = Date.parse(text);
+  if (!Number.isFinite(t)) return null;
+  return new Date(t).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function noticeVisibleToSubscriber(
+  row: { napIds?: unknown; clientIds?: unknown; nap_ids?: unknown; client_ids?: unknown },
+  subscriberId: number,
+  napId: number | null
+): boolean {
+  const clientIds = parseIdList(row.clientIds ?? row.client_ids);
+  if (clientIds.length) return clientIds.includes(subscriberId);
+  const napIds = parseIdList(row.napIds ?? row.nap_ids);
+  if (!napIds.length) return true;
+  if (napId == null) return false;
+  return napIds.includes(napId);
+}
+
 function requirePortal(req: Request, res: Response): any | null {
   const token = String(
     req.headers['x-portal-token'] || (req.body as any)?.token || req.query.token || ''
@@ -394,11 +435,15 @@ export function initPortalExtras() {
       title TEXT NOT NULL,
       body TEXT NOT NULL,
       nap_ids TEXT NOT NULL,
+      client_ids TEXT,
       channels TEXT NOT NULL DEFAULT '["sms"]',
       status TEXT NOT NULL DEFAULT 'draft',
       recipient_count INTEGER DEFAULT 0,
       created_by TEXT,
       sent_at TEXT,
+      expires_at TEXT,
+      resolved_at TEXT,
+      resolved_by TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -504,6 +549,20 @@ export function initPortalExtras() {
       db.exec('ALTER TABLE portal_otp_codes ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0');
     } catch {
       /* ignore */
+    }
+  }
+  for (const [col, type] of [
+    ['client_ids', 'TEXT'],
+    ['expires_at', 'TEXT'],
+    ['resolved_at', 'TEXT'],
+    ['resolved_by', 'TEXT'],
+  ] as [string, string][]) {
+    if (!columnExists('network_outage_notices', col)) {
+      try {
+        db.exec(`ALTER TABLE network_outage_notices ADD COLUMN ${col} ${type}`);
+      } catch {
+        /* ignore */
+      }
     }
   }
   // Remove Static IP from the subscriber add-on request catalog.
@@ -646,16 +705,24 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
       const nap = sess.nap_id
         ? (db.prepare(`SELECT id, name, code, status FROM naps WHERE id = ?`).get(sess.nap_id) as any)
         : null;
+      const online = Boolean(detail?.live?.online ?? sess.online);
+      const optical = subscriberPortalOpticalHealth(sess.uid, { sessionOnline: online });
       res.json({
-        online: Boolean(detail?.live?.online ?? sess.online),
+        online,
         address: detail?.live?.address || null,
         uptime: detail?.live?.uptime || null,
         downloadBps: detail?.live?.downloadBps || 0,
         uploadBps: detail?.live?.uploadBps || 0,
         nap: nap ? { id: nap.id, name: nap.name, code: nap.code || null, status: nap.status || null } : null,
         history: (detail?.history || []).slice(-7),
+        optical,
+        onuOnline: optical.onuOnline,
+        sessionOnline: online,
+        selfOnuReboot: portalSelfOnuRebootEnabled(),
+        cached: true,
       });
     } catch (e: any) {
+      const optical = subscriberPortalOpticalHealth(sess.uid, { sessionOnline: Boolean(sess.online) });
       res.json({
         online: Boolean(sess.online),
         address: null,
@@ -664,9 +731,99 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         uploadBps: 0,
         nap: null,
         history: [],
+        optical,
+        onuOnline: optical.onuOnline,
+        sessionOnline: Boolean(sess.online),
+        selfOnuReboot: portalSelfOnuRebootEnabled(),
+        cached: true,
         note: e?.message || 'Usage unavailable',
       });
     }
+  });
+
+  publicPortalRouter.get('/public/portal/tickets', (req, res) => {
+    const sess = requirePortal(req, res);
+    if (!sess) return;
+    const open = db
+      .prepare(
+        `SELECT id, number, type, status, description, assigned_to AS assignedTo,
+                scheduled_at AS scheduledAt, created_at AS createdAt
+         FROM job_orders
+         WHERE pppoe_user_id = ? AND status NOT IN ('completed','cancelled')
+         ORDER BY id DESC LIMIT 20`
+      )
+      .all(sess.uid);
+    const closed = db
+      .prepare(
+        `SELECT id, number, type, status, description, assigned_to AS assignedTo,
+                scheduled_at AS scheduledAt, created_at AS createdAt, updated_at AS updatedAt
+         FROM job_orders
+         WHERE pppoe_user_id = ? AND status IN ('completed','cancelled')
+         ORDER BY id DESC LIMIT 20`
+      )
+      .all(sess.uid);
+    res.json({ open, closed });
+  });
+
+  publicPortalRouter.get('/public/portal/onu-reboot', (req, res) => {
+    const sess = requirePortal(req, res);
+    if (!sess) return;
+    const enabled = portalSelfOnuRebootEnabled();
+    const blocked = subscriberLineBlocksSelfReboot(sess.status);
+    res.json({
+      enabled,
+      allowed: enabled && !blocked,
+      blockedReason: !enabled
+        ? 'Self-service ONU reboot is turned off.'
+        : blocked
+          ? 'This line is disabled, suspended, or inactive, so ONU reboot is unavailable.'
+          : null,
+    });
+  });
+
+  publicPortalRouter.post('/public/portal/onu-reboot', (req, res) => {
+    void (async () => {
+      const sess = requirePortal(req, res);
+      if (!sess) return;
+      if (!portalSelfOnuRebootEnabled()) {
+        return res.status(403).json({ error: 'Self-service ONU reboot is turned off.', code: 'reboot-disabled' });
+      }
+      if (!Number(sess.uid)) {
+        return res.status(403).json({ error: 'You can only reboot your own ONU.', code: 'forbidden' });
+      }
+      if (subscriberLineBlocksSelfReboot(sess.status)) {
+        return res.status(403).json({
+          error: 'This line is disabled, suspended, or inactive, so ONU reboot is unavailable.',
+          code: 'line-blocked',
+        });
+      }
+      try {
+        const result = await rebootSubscriberOnu({
+          subscriberId: Number(sess.uid),
+          via: 'auto',
+          username: sess.username || sess.customer_name || 'subscriber',
+          selfService: true,
+        });
+        pushPortalActivity({
+          pppoeUserId: sess.uid,
+          type: 'onu_reboot',
+          title: 'ONU reboot requested',
+          body: result.message,
+        });
+        res.json(result);
+      } catch (e: unknown) {
+        if (e instanceof SubscriberNetworkError) {
+          return res.status(e.status).json({
+            error: e.message,
+            code: e.code,
+            retryAfterSec: e.retryAfterSec ?? null,
+          });
+        }
+        res.status(502).json({ error: e instanceof Error ? e.message : 'ONU reboot failed' });
+      }
+    })().catch(() => {
+      if (!res.headersSent) res.status(500).json({ error: 'ONU reboot failed' });
+    });
   });
 
   // ── Reminder prefs ────────────────────────────────────────────────────────
@@ -1398,6 +1555,15 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
       pppoeUserId: sess.uid,
       status: job.status,
     });
+    publishPortalEvent({
+      type: 'ticket',
+      action: 'updated',
+      pppoeUserId: sess.uid,
+      entityType: 'job_order',
+      entityId: id,
+      title: `Update on ${job.number}`,
+      body: body.slice(0, 180),
+    });
     res.status(201).json({
       id: Number(info.lastInsertRowid),
       authorRole: 'subscriber',
@@ -1503,33 +1669,27 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     res.status(201).json({ ok: true, id: Number(info.lastInsertRowid), code });
   });
 
-  // ── Active outage notices for this subscriber (by NAP) ────────────────────
+  // ── Active outage notices for this subscriber ─────────────────────────────
   publicPortalRouter.get('/public/portal/outage-notices', (req, res) => {
     const sess = requirePortal(req, res);
     if (!sess) return;
     const napId = sess.nap_id != null ? Number(sess.nap_id) : null;
     const rows = db
       .prepare(
-        `SELECT id, title, body, nap_ids AS napIds, sent_at AS sentAt, created_at AS createdAt
+        `SELECT id, title, body, nap_ids AS napIds, client_ids AS clientIds,
+                sent_at AS sentAt, created_at AS createdAt, expires_at AS expiresAt,
+                resolved_at AS resolvedAt, status
          FROM network_outage_notices
          WHERE status = 'sent'
+           AND resolved_at IS NULL
+           AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))
          ORDER BY id DESC LIMIT 30`
       )
       .all() as any[];
     const client = db.prepare('SELECT * FROM pppoe_users WHERE id = ?').get(sess.uid) as any;
     if (client) attachOpenBalances([client]);
     const notices = rows
-      .filter((r) => {
-        let ids: number[] = [];
-        try {
-          ids = JSON.parse(r.napIds || '[]').map(Number);
-        } catch {
-          ids = [];
-        }
-        if (!ids.length) return true; // broadcast
-        if (napId == null) return false;
-        return ids.includes(napId);
-      })
+      .filter((r) => noticeVisibleToSubscriber(r, Number(sess.uid), napId))
       .map((r) =>
         client
           ? { ...r, title: fillTemplate(r.title, client), body: fillTemplate(r.body, client) }
@@ -1542,19 +1702,17 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
   ispOpsRouter.get('/outage-notices', (_req, res) => {
     const rows = db
       .prepare(
-        `SELECT id, title, body, nap_ids AS napIds, channels, status, recipient_count AS recipientCount,
-                created_by AS createdBy, sent_at AS sentAt, created_at AS createdAt
+        `SELECT id, title, body, nap_ids AS napIds, client_ids AS clientIds, channels, status,
+                recipient_count AS recipientCount, created_by AS createdBy, sent_at AS sentAt,
+                created_at AS createdAt, expires_at AS expiresAt, resolved_at AS resolvedAt,
+                resolved_by AS resolvedBy
          FROM network_outage_notices ORDER BY id DESC LIMIT 50`
       )
       .all()
       .map((r: any) => {
-        let napIds: number[] = [];
+        const napIds = parseIdList(r.napIds);
+        const clientIds = parseIdList(r.clientIds);
         let channels: string[] = [];
-        try {
-          napIds = JSON.parse(r.napIds || '[]');
-        } catch {
-          napIds = [];
-        }
         try {
           channels = JSON.parse(r.channels || '[]');
         } catch {
@@ -1565,6 +1723,7 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         return {
           ...r,
           napIds,
+          clientIds,
           channels,
           title: sample ? fillTemplate(String(r.title || ''), sample) : r.title,
           body: sample ? fillTemplate(String(r.body || ''), sample) : r.body,
@@ -1618,16 +1777,18 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     const info = db
       .prepare(
         `INSERT INTO network_outage_notices
-           (title, body, nap_ids, channels, status, recipient_count, created_by, sent_at)
-         VALUES (?, ?, ?, ?, 'sent', ?, ?, datetime('now'))`
+           (title, body, nap_ids, client_ids, channels, status, recipient_count, created_by, sent_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'sent', ?, ?, datetime('now'), ?)`
       )
       .run(
         title,
         body,
         JSON.stringify(napIds),
+        Array.isArray(rawClientIds) ? JSON.stringify(users.map((u) => Number(u.id))) : null,
         JSON.stringify(channels),
         users.length,
-        (req as any).user?.username || (req as any).user?.email || 'staff'
+        (req as any).user?.username || (req as any).user?.email || 'staff',
+        parseExpiry(req.body?.expiresAt ?? req.body?.expires_at)
       );
     const noticeId = Number(info.lastInsertRowid);
 
@@ -1666,6 +1827,30 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
     });
   });
 
+  ispOpsRouter.post('/outage-notices/:id/resolve', (req, res) => {
+    const id = Number(req.params.id);
+    const row = db.prepare('SELECT * FROM network_outage_notices WHERE id = ?').get(id) as any;
+    if (!row) return res.status(404).json({ error: 'Notice not found' });
+    db.prepare(
+      `UPDATE network_outage_notices
+       SET status = 'resolved', resolved_at = datetime('now'), resolved_by = ?
+       WHERE id = ?`
+    ).run((req as any).user?.username || (req as any).user?.email || 'staff', id);
+    res.json({ ok: true, id, status: 'resolved' });
+  });
+
+  ispOpsRouter.put('/outage-notices/:id/expiry', (req, res) => {
+    const id = Number(req.params.id);
+    const row = db.prepare('SELECT id FROM network_outage_notices WHERE id = ?').get(id);
+    if (!row) return res.status(404).json({ error: 'Notice not found' });
+    const expiresAt = parseExpiry(req.body?.expiresAt ?? req.body?.expires_at);
+    if (req.body?.expiresAt !== null && req.body?.expires_at !== null && !expiresAt && (req.body?.expiresAt || req.body?.expires_at)) {
+      return res.status(400).json({ error: 'Enter a valid expiry date and time' });
+    }
+    db.prepare(`UPDATE network_outage_notices SET expires_at = ? WHERE id = ?`).run(expiresAt, id);
+    res.json({ ok: true, id, expiresAt });
+  });
+
   // Staff ticket reply (so threads work both ways)
   ispOpsRouter.post('/job-orders/:id/messages', (req, res) => {
     const id = Number(req.params.id);
@@ -1694,6 +1879,15 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
         body: body.slice(0, 180),
         entityType: 'job_order',
         entityId: id,
+      });
+      publishPortalEvent({
+        type: 'ticket',
+        action: 'updated',
+        pppoeUserId: Number(job.pppoe_user_id),
+        entityType: 'job_order',
+        entityId: id,
+        title: `Update on ${job.number}`,
+        body: body.slice(0, 180),
       });
     }
     res.status(201).json({

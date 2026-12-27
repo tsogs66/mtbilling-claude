@@ -104,7 +104,7 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/uptime(\/|$)/, perms: ['uptime'] },
   { re: /^\/status-hub(\/|$)/, perms: ['uptime'] },
   { re: /^\/outage-monitor(\/|$)/, perms: ['uptime'] },
-  { re: /^\/outage-notices(\/|$)/, perms: ['uptime'] },
+  { re: /^\/outage-notices(\/|$)/, perms: ['uptime', 'portal'] },
   { re: /^\/logs(\/|$)/, perms: ['logs'] },
   { re: /^\/audit-log(\/|$)/, perms: ['logs'] },
   // Sales report, the finance trend, and the classic dashboard chart.
