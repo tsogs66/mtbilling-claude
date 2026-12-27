@@ -10,6 +10,7 @@ import {
 import Layout from '../components/Layout';
 import { InfoButton, Modal } from '../components/ui';
 import OpticalRxBadge from '../components/OpticalRxBadge';
+import OpticalHealthWarningStrip from '../components/OpticalHealthWarningStrip';
 import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { ReminderComposer } from '../components/ReminderComposer';
@@ -465,6 +466,8 @@ export default function CommandCenter({ onClassic }: { onClassic: () => void }) 
             )}
           </div>
         </header>
+
+        <OpticalHealthWarningStrip />
 
         {error && (
           <p className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: 'var(--cc-bad)', color: 'var(--cc-bad)' }}>

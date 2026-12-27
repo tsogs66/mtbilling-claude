@@ -11,6 +11,7 @@ import { api, peso } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
 import { useAuth } from '../context/AuthContext';
 import InterfaceTraffic from '../components/InterfaceTraffic';
+import OpticalHealthWarningStrip from '../components/OpticalHealthWarningStrip';
 import { copyText } from '../lib/clipboard';
 import CommandCenter from './CommandCenter';
 
@@ -363,6 +364,8 @@ function DashboardLicensed({ onCommand }: { onCommand: () => void }) {
           </button>
         </div>
       </div>
+
+      <OpticalHealthWarningStrip />
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4 mb-6">
         <StatTile label="Online" value={statusCounts?.online ?? '—'} dot="bg-emerald-500" tone="text-emerald-400" icon={CircleDot} accent="from-emerald-500/25 to-transparent" delay={0} />

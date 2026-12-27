@@ -32,6 +32,18 @@ export function matchesOpticalRxFilter(optical: OpticalHealthInput, filter: Opti
   return bucket === 'unknown';
 }
 
+export type OpticalHealthWarningSummary = {
+  unhealthy?: number | null;
+  needsAttention?: number | null;
+  offline?: number | null;
+};
+
+/** Home warning strip is shown only when cached plant has a live issue. */
+export function opticalHealthNeedsWarning(summary: OpticalHealthWarningSummary | null | undefined): boolean {
+  if (!summary) return false;
+  return Number(summary.unhealthy || 0) > 0 || Number(summary.needsAttention || 0) > 0 || Number(summary.offline || 0) > 0;
+}
+
 /** Newest `optical.updatedAt` in a list, or null when every row is missing a timestamp. */
 export function freshestOpticalUpdatedAt(
   rows: Array<{ optical?: { updatedAt?: string | null } | null } | null | undefined>
