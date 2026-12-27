@@ -76,22 +76,29 @@ export type OpticalHealthPonSummary = {
   unknown: number;
 };
 
+export type OpticalHealthSummary = {
+  total: number;
+  healthy: number;
+  needsAttention: number;
+  unhealthy: number;
+  offline: number;
+  unknown: number;
+  belowStandard: number;
+  unmatchedOnus: number;
+  oltCount: number;
+  polledOltCount: number;
+};
+
 export type OpticalHealthPayload = {
-  summary: {
-    total: number;
-    healthy: number;
-    needsAttention: number;
-    unhealthy: number;
-    offline: number;
-    unknown: number;
-    belowStandard: number;
-    unmatchedOnus: number;
-    oltCount: number;
-    polledOltCount: number;
-  };
+  summary: OpticalHealthSummary;
   byOlt: OpticalHealthOltSummary[];
   byPon: OpticalHealthPonSummary[];
   items: OpticalHealthItem[];
+  opticalCacheUpdatedAt: string | null;
+};
+
+export type OpticalHealthSummaryPayload = {
+  summary: OpticalHealthSummary;
   opticalCacheUpdatedAt: string | null;
 };
 
@@ -525,6 +532,29 @@ export function buildOpticalHealth(): OpticalHealthPayload {
   };
 }
 
-export function opticalHealthHandler(_req: Request, res: Response) {
-  res.json(buildOpticalHealth());
+export function wantsOpticalHealthSummaryOnly(query: Request['query'] | undefined): boolean {
+  const raw = query?.summaryOnly;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  return normalized === '1' || normalized === 'true' || normalized === 'yes';
+}
+
+export function opticalHealthSummaryPayload(
+  payload: OpticalHealthPayload = buildOpticalHealth()
+): OpticalHealthSummaryPayload {
+  return {
+    summary: payload.summary,
+    opticalCacheUpdatedAt: payload.opticalCacheUpdatedAt,
+  };
+}
+
+export function opticalHealthHandler(req: Request, res: Response) {
+  const payload = buildOpticalHealth();
+  if (wantsOpticalHealthSummaryOnly(req.query)) {
+    res.json(opticalHealthSummaryPayload(payload));
+    return;
+  }
+  res.json(payload);
 }

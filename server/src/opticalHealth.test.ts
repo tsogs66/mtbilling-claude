@@ -24,7 +24,9 @@ const {
   buildOpticalHealth,
   classifyOpticalHealth,
   opticalHealthHandler,
+  opticalHealthSummaryPayload,
   opticalRxBucket,
+  wantsOpticalHealthSummaryOnly,
 } = await import('./opticalHealth.js');
 
 initSchema();
@@ -66,6 +68,11 @@ assert.equal(
   'subscriber-only rows classify by optical reading'
 );
 assert.equal(classifyOpticalHealth({ onuOnline: null, rxDbm: null, rxHealth: null, stale: false }), 'unknown');
+
+assert.equal(wantsOpticalHealthSummaryOnly({}), false);
+assert.equal(wantsOpticalHealthSummaryOnly({ summaryOnly: '1' }), true);
+assert.equal(wantsOpticalHealthSummaryOnly({ summaryOnly: 'true' }), true);
+assert.equal(wantsOpticalHealthSummaryOnly({ summaryOnly: '0' }), false);
 
 const oltNorth = createLinkedOlt(db, { name: 'OLT-North', host: '10.0.0.8', lat: 14.5, lng: 121.0 });
 const oltSouth = createLinkedOlt(db, { name: 'OLT-South', host: '10.0.0.9', lat: 14.6, lng: 121.1 });
@@ -366,26 +373,41 @@ const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
 const addr = server.address();
 const port = typeof addr === 'object' && addr ? addr.port : 0;
-const httpPayload = await new Promise<any>((resolve, reject) => {
-  http
-    .get(`http://127.0.0.1:${port}/api/olts/optical-health`, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          assert.equal(res.statusCode, 200);
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch (e) {
-          reject(e);
-        }
-      });
-    })
-    .on('error', reject);
-});
+function getJson(url: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            assert.equal(res.statusCode, 200);
+            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      })
+      .on('error', reject);
+  });
+}
+
+const httpPayload = await getJson(`http://127.0.0.1:${port}/api/olts/optical-health`);
+const summaryPayload = await getJson(`http://127.0.0.1:${port}/api/olts/optical-health?summaryOnly=1`);
 await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
 
 assert.equal(httpPayload.summary.unmatchedOnus, 1);
 assert.equal(httpPayload.items.length, stalePayload.items.length);
 assert.ok(Array.isArray(httpPayload.byPon));
+
+assert.deepEqual(summaryPayload.summary, httpPayload.summary);
+assert.equal(summaryPayload.opticalCacheUpdatedAt, httpPayload.opticalCacheUpdatedAt);
+assert.equal('items' in summaryPayload, false, 'summaryOnly omits the full item list');
+assert.equal('byOlt' in summaryPayload, false);
+assert.equal('byPon' in summaryPayload, false);
+assert.deepEqual(opticalHealthSummaryPayload(stalePayload), {
+  summary: stalePayload.summary,
+  opticalCacheUpdatedAt: stalePayload.opticalCacheUpdatedAt,
+});
 
 console.log('opticalHealth.test.ts: ok');
