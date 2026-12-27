@@ -41,7 +41,7 @@ export interface CcSubscriber {
   paid: CcPaid;
   risk: number;
   flags: CcFlag[];
-  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069' } | null;
+  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069'; updatedAt?: string | null; stale?: boolean } | null;
 }
 
 export type CcPayment = [number, number, string, 0 | 1];

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import OpticalRxBadge from '../components/OpticalRxBadge';
+import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import {
   Card,
@@ -23,7 +24,7 @@ import {
 } from '../components/ui';
 import { api } from '../api';
 
-type Optical = { rxDbm: number; rxHealth: string; source: string } | null;
+type Optical = { rxDbm: number; rxHealth: string; source: string; updatedAt?: string | null; stale?: boolean } | null;
 
 type NapSubscriber = {
   id: number;
@@ -127,45 +128,64 @@ function SubscriberRow({
   onOpen: (id: number) => void;
 }) {
   const mac = sub.cpeMac || sub.mac;
+  const open = () => onOpen(sub.id);
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(sub.id)}
-      className="w-full text-left px-3 py-2.5 min-h-12 border-t border-slate-100 hover:bg-slate-500/10 active:bg-slate-500/15 transition-colors"
-    >
-      <div className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] md:grid-cols-[3rem_minmax(0,1.4fr)_minmax(0,0.8fr)_5.5rem_minmax(0,0.9fr)_minmax(0,1.1fr)_auto] gap-x-2 gap-y-1 items-center">
-        <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
-          {sub.plcPort ? `#${sub.plcPort}` : '—'}
-        </span>
-        <span className="min-w-0">
-          <span className="block font-semibold text-slate-800 truncate">{sub.name}</span>
-          <span className="block text-xs text-slate-400 truncate">{sub.username}</span>
-        </span>
-        <span className="hidden md:block text-sm text-slate-600 truncate">{sub.plan || '—'}</span>
-        <span className="inline-flex items-center gap-1 text-xs font-semibold">
-          {sub.online ? (
-            <span className="inline-flex items-center gap-1 text-emerald-700">
-              <Wifi size={13} /> Online
+    <div className="w-full px-3 py-2.5 min-h-12 border-t border-slate-100 hover:bg-slate-500/10 transition-colors">
+      <div className="flex items-start gap-1.5">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={open}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              open();
+            }
+          }}
+          className="min-w-0 flex-1 text-left cursor-pointer"
+          aria-label={`Open ${sub.name}`}
+        >
+          <div className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] md:grid-cols-[3rem_minmax(0,1.4fr)_minmax(0,0.8fr)_5.5rem_minmax(0,0.9fr)_minmax(0,1.1fr)_auto] gap-x-2 gap-y-1 items-center">
+            <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
+              {sub.plcPort ? `#${sub.plcPort}` : '—'}
             </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 text-rose-600">
-              <WifiOff size={13} /> Offline
+            <span className="min-w-0">
+              <span className="block font-semibold text-slate-800 truncate">{sub.name}</span>
+              <span className="block text-xs text-slate-400 truncate">{sub.username}</span>
             </span>
-          )}
-        </span>
-        <span className="hidden md:block text-sm text-slate-600 truncate">{sub.contact || sub.phone || '—'}</span>
-        <span className="hidden md:block min-w-0">
-          <span className="block font-mono text-[11px] text-slate-600 truncate">{mac || '—'}</span>
-          <span className="block font-mono text-[11px] text-slate-400 truncate">{sub.onuSerial || sub.service.toUpperCase()}</span>
-        </span>
-        <span className="justify-self-end">
-          <OpticalRxBadge optical={sub.optical} />
-        </span>
-        <span className="md:hidden col-span-3 text-xs text-slate-500 truncate">
-          {[sub.plan, sub.contact || sub.phone, mac, sub.onuSerial, sub.service.toUpperCase()].filter(Boolean).join(' · ') || '—'}
+            <span className="hidden md:block text-sm text-slate-600 truncate">{sub.plan || '—'}</span>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold">
+              {sub.online ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700">
+                  <Wifi size={13} /> Online
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-rose-600">
+                  <WifiOff size={13} /> Offline
+                </span>
+              )}
+            </span>
+            <span className="hidden md:block text-sm text-slate-600 truncate">{sub.contact || sub.phone || '—'}</span>
+            <span className="hidden md:block min-w-0">
+              <span className="block font-mono text-[11px] text-slate-600 truncate">{mac || '—'}</span>
+              <span className="block font-mono text-[11px] text-slate-400 truncate">{sub.onuSerial || sub.service.toUpperCase()}</span>
+            </span>
+            <span className="hidden md:inline-flex justify-self-end">
+              <OpticalRxBadge optical={sub.optical} />
+            </span>
+            <span className="md:hidden col-span-3 text-xs text-slate-500 truncate">
+              {[sub.plan, sub.contact || sub.phone, mac, sub.onuSerial, sub.service.toUpperCase()].filter(Boolean).join(' · ') || '—'}
+            </span>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1 shrink-0 pt-0.5">
+          <span className="md:hidden">
+            <OpticalRxBadge optical={sub.optical} />
+          </span>
+          <InlineOnuRebootButton subscriberId={sub.id} subscriberName={sub.name} compact />
         </span>
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -439,14 +459,17 @@ export default function NapBoxes() {
               {open ? (
                 subscribers.length ? (
                   <div>
-                    <div className="hidden md:grid grid-cols-[3rem_minmax(0,1.4fr)_minmax(0,0.8fr)_5.5rem_minmax(0,0.9fr)_minmax(0,1.1fr)_auto] gap-x-2 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50">
-                      <span>Port</span>
-                      <span>Subscriber</span>
-                      <span>Plan</span>
-                      <span>State</span>
-                      <span>Contact</span>
-                      <span>MAC / ONU</span>
-                      <span className="text-right">RX</span>
+                    <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50">
+                      <div className="min-w-0 flex-1 grid grid-cols-[3rem_minmax(0,1.4fr)_minmax(0,0.8fr)_5.5rem_minmax(0,0.9fr)_minmax(0,1.1fr)_auto] gap-x-2">
+                        <span>Port</span>
+                        <span>Subscriber</span>
+                        <span>Plan</span>
+                        <span>State</span>
+                        <span>Contact</span>
+                        <span>MAC / ONU</span>
+                        <span className="text-right">RX</span>
+                      </div>
+                      <span className="w-9 shrink-0" aria-hidden="true" />
                     </div>
                     {subscribers.map((sub) => (
                       <SubscriberRow key={sub.id} sub={sub} onOpen={setInfoSubscriberId} />
