@@ -93,6 +93,7 @@ export type SubscriberNetworkPayload = {
     rxHealth: RxHealth;
     source: 'olt' | 'tr069' | null;
     updatedAt: string | null;
+    stale?: boolean;
     oltRxDbm: number | null;
     tr069RxDbm: number | null;
   } | null;
@@ -384,9 +385,7 @@ export function SubscriberNetworkDetails({
       <Section title="Optical & ONU / CPE">
         <div className="flex flex-wrap items-center gap-2">
           <OpticalRxBadge
-            rxDbm={optical?.rxDbm}
-            rxHealth={optical?.rxHealth}
-            source={optical?.source}
+            optical={optical}
             className="text-sm px-2 py-1"
           />
           <span className="text-xs text-slate-500">TX {formatDbm(optical?.txDbm)}</span>

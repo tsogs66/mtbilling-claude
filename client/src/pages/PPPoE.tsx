@@ -15,6 +15,7 @@ import { parseCsvObjects } from '../lib/csv';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 import LiveTrafficDetailSheet from '../components/LiveTrafficDetailSheet';
 import OpticalRxBadge from '../components/OpticalRxBadge';
+import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { openReceiptForPrint } from '../lib/receiptPrint';
 import UsageStats from './UsageStats';
@@ -56,7 +57,7 @@ interface PUser {
   /** Rolling last-24h byte usage (download / upload). */
   usage24hRx?: number;
   usage24hTx?: number;
-  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069' } | null;
+  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069'; updatedAt?: string | null; stale?: boolean } | null;
 }
 
 const TABS = [
@@ -241,6 +242,8 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                 (old.optical?.rxDbm ?? null) === (u.optical?.rxDbm ?? null) &&
                 String(old.optical?.rxHealth || '') === String(u.optical?.rxHealth || '') &&
                 String(old.optical?.source || '') === String(u.optical?.source || '') &&
+                String(old.optical?.updatedAt || '') === String(u.optical?.updatedAt || '') &&
+                !!old.optical?.stale === !!u.optical?.stale &&
                 (!includeTraffic ||
                   (Number(old.downloadBps || 0) === Number(u.downloadBps || 0) &&
                     Number(old.uploadBps || 0) === Number(u.uploadBps || 0)));
@@ -330,7 +333,10 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                 String(old.uptime || '') === String(s.uptime || '') &&
                 String(old.caller || '') === String(s.caller || '') &&
                 Number(old.downloadBps || 0) === Number(nextDl || 0) &&
-                Number(old.uploadBps || 0) === Number(nextUl || 0);
+                Number(old.uploadBps || 0) === Number(nextUl || 0) &&
+                (old.optical?.rxDbm ?? null) === (s.optical?.rxDbm ?? null) &&
+                String(old.optical?.updatedAt || '') === String(s.optical?.updatedAt || '') &&
+                !!old.optical?.stale === !!s.optical?.stale;
               if (same) return old;
               changed = true;
               return {
@@ -1008,6 +1014,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
           <span key="due" className="text-slate-500">{u.subscriptionDue}</span>,
           <div key="a" className="flex items-center justify-end gap-1">
             <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => setInfoSubscriberId(u.id)} />
+            <InlineOnuRebootButton subscriberId={u.id} subscriberName={u.customer || u.username} compact />
             <IconAction icon={Send} title="Resend pay link" tone="sky" onClick={() => openResendPayLink(u)} />
             <IconAction icon={CurrencyPayIcon} title="Process Payment" tone="emerald" onClick={() => setPayFor(u)} />
             <IconAction icon={Pencil} title="Edit user" tone="sky" onClick={() => setEditFor(u)} />
@@ -1079,7 +1086,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               user: a.username,
               customer: a.customer,
               profile: a.profile,
-              optical: matched?.optical?.rxDbm ?? a.optical?.rxDbm ?? null,
+              optical: a.optical?.rxDbm ?? matched?.optical?.rxDbm ?? null,
               addr: a.address,
               traffic: down + up,
               uptime: a.uptime,
@@ -1101,7 +1108,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               >
                 <span className="usage-user-name font-semibold text-slate-800">{a.username}</span>
               </button>,
-              <OpticalRxBadge key="rx" optical={matched?.optical || a.optical} />,
+              <OpticalRxBadge key="rx" optical={a.optical || matched?.optical} />,
               subscriberId ? (
                 <button
                   type="button"
@@ -1122,7 +1129,7 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
               <TrafficPair key="tr" downloadBps={down} uploadBps={up} />,
               a.uptime,
               <span key="c" className="font-mono text-sm text-sky-700">{a.caller}</span>,
-              <div key="a" className="flex items-center justify-end">
+              <div key="a" className="flex items-center justify-end gap-1">
                 <IconAction
                   icon={Eye}
                   title={subscriberId ? 'Subscriber details' : 'No billing record for this session'}
@@ -1131,6 +1138,13 @@ export default function PPPoE({ service, title }: { service: 'pppoe' | 'ipoe'; t
                     if (subscriberId) setInfoSubscriberId(subscriberId);
                   }}
                 />
+                {subscriberId ? (
+                  <InlineOnuRebootButton
+                    subscriberId={subscriberId}
+                    subscriberName={a.customer || a.username}
+                    compact
+                  />
+                ) : null}
               </div>,
             ],
           };

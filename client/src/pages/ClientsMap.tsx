@@ -6,6 +6,7 @@ import { Search, SlidersHorizontal, Maximize2, Minimize2, Plus, Server, X, Route
 import Layout from '../components/Layout';
 import { Modal, ModalFooter, FormField, InfoButton } from '../components/ui';
 import OpticalRxBadge from '../components/OpticalRxBadge';
+import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { api } from '../api';
 import { useRouterDevice } from '../context/RouterContext';
@@ -58,7 +59,7 @@ interface Client {
   account?: string; plan?: string; due?: string; napName?: string; oltName?: string;
   serverName?: string; upstreamPort?: number; plcPort?: number;
   rxBps?: number; txBps?: number; rxGB?: number; txGB?: number; topology?: string;
-  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069' } | null;
+  optical?: { rxDbm: number; rxHealth: string; source: 'olt' | 'tr069'; updatedAt?: string | null; stale?: boolean } | null;
 }
 
 type ClientState = 'online' | 'offline' | 'expired' | 'non-payment' | 'disabled';
@@ -2741,6 +2742,12 @@ function ClientPanel({
           >
             <Info size={13} /> Full Subscriber Info & ONU
           </button>
+          <InlineOnuRebootButton
+            subscriberId={client.id}
+            subscriberName={client.customer || client.username}
+            compact={false}
+            size="sm"
+          />
           <button
             type="button"
             className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700"
@@ -3218,6 +3225,7 @@ function NapSubscribersModal({
                       <th className="text-left px-2 py-1.5 font-medium">Plan</th>
                       <th className="text-left px-2 py-1.5 font-medium">State</th>
                       <th className="text-left px-2 py-1.5 font-medium">CPE MAC</th>
+                      <th className="text-right px-2 py-1.5 font-medium">ONU</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3242,11 +3250,18 @@ function NapSubscribersModal({
                           {u.status && u.status !== 'Active' ? ` · ${u.status}` : ''}
                         </td>
                         <td className="px-2 py-1.5 font-mono text-slate-500">{u.cpeMac || '—'}</td>
+                        <td className="px-2 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+                          <InlineOnuRebootButton
+                            subscriberId={u.id}
+                            subscriberName={u.customer || u.username}
+                            compact
+                          />
+                        </td>
                       </tr>
                     ))}
                     {rows.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="px-2 py-3 text-center text-slate-400">
+                        <td colSpan={7} className="px-2 py-3 text-center text-slate-400">
                           Nothing matches that search.
                         </td>
                       </tr>

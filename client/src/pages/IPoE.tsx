@@ -6,6 +6,7 @@ import {
   Send, Link2, Mail, MessageSquare, ShieldAlert, Eye,
 } from 'lucide-react';
 import OpticalRxBadge from '../components/OpticalRxBadge';
+import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import Layout from '../components/Layout';
 import {
@@ -508,6 +509,13 @@ export default function IPoE() {
       <span className="text-xs font-mono">{l.lastSeen || '—'}</span>,
       <div className="flex justify-end gap-1">
         <IconAction icon={Eye} title="Subscriber details" tone="brand" onClick={() => void openSubscriber(l)} />
+        {Number(l.subscriberId || l.pppoe_user_id || 0) > 0 ? (
+          <InlineOnuRebootButton
+            subscriberId={Number(l.subscriberId || l.pppoe_user_id)}
+            subscriberName={l.name}
+            compact
+          />
+        ) : null}
         <IconAction icon={Send} title="Send pay link" tone="sky" onClick={() => setPayLinkFor(l)} />
         <IconAction icon={Pencil} title="Edit" tone="sky" onClick={() => setEditLease(l)} />
         <IconAction icon={Banknote} title="Payment" tone="emerald" onClick={() => setPayLease(l)} />

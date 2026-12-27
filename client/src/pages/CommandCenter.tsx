@@ -10,6 +10,7 @@ import {
 import Layout from '../components/Layout';
 import { InfoButton, Modal } from '../components/ui';
 import OpticalRxBadge from '../components/OpticalRxBadge';
+import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
 import { ReminderComposer } from '../components/ReminderComposer';
 import CommandMap, { TONE_HEX } from '../components/command/CommandMap';
@@ -796,7 +797,7 @@ function QueueList({
             <span className="flex items-baseline gap-2">
               <span className="text-[11px] tabular-nums opacity-45">{i + 1}</span>
               <span className="truncate text-sm font-medium">{s.name}</span>
-              {s.optical ? <OpticalRxBadge optical={s.optical} showSource={false} className="shrink-0" /> : null}
+              <OpticalRxBadge optical={s.optical} showSource={false} className="shrink-0" />
               <span className="ml-auto shrink-0 text-xs tabular-nums opacity-80">{money(s.price + s.balance)}</span>
             </span>
             <span className="mt-0.5 flex flex-wrap items-center gap-1">
@@ -804,6 +805,7 @@ function QueueList({
               <span className="text-[11px] opacity-60">{dueText(s)}</span>
             </span>
           </button>
+          <InlineOnuRebootButton subscriberId={s.id} subscriberName={s.name} compact />
           <span className="cc-risk" title={`Risk ${s.risk}`} style={{ color: TONE_VAR[riskTone(s.risk)] }}>
             {s.risk}
             <i style={{ width: `${s.risk}%`, background: TONE_VAR[riskTone(s.risk)] }} />
@@ -977,12 +979,11 @@ function Drawer({ sub, today, onClose, onCopy, onRemind, onOpen, onInfo }: { sub
           </div>
         ))}
       </dl>
-      {sub.optical ? (
-        <div className="mt-3 flex items-center gap-2 text-xs">
-          <span className="opacity-60">Optical RX</span>
-          <OpticalRxBadge optical={sub.optical} />
-        </div>
-      ) : null}
+      <div className="mt-3 flex items-center gap-2 text-xs">
+        <span className="opacity-60">Optical RX</span>
+        <OpticalRxBadge optical={sub.optical} />
+        <InlineOnuRebootButton subscriberId={sub.id} subscriberName={sub.name} compact={false} />
+      </div>
       <div className="mt-5 grid gap-2">
         <button type="button" className="cc-btn is-on justify-center" onClick={() => onInfo(sub)}>
           Full subscriber info & ONU

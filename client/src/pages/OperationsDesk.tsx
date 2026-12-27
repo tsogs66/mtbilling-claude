@@ -3,6 +3,7 @@ import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { Card, Flash, FormField, InfoButton, SearchInput, TabPills } from '../components/ui';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
+import OpticalRxBadge from '../components/OpticalRxBadge';
 import { SubscriberNetworkDetails, useSubscriberNetwork } from '../components/SubscriberInfoDrawer';
 import { api, peso } from '../api';
 import { openReceiptForPrint } from '../lib/receiptPrint';
@@ -240,8 +241,13 @@ function SubscriberTab({ initialId }: { initialId: number }) {
           {hits.map((h) => (
             <li key={h.id}>
               <button type="button" className="w-full text-left py-2 text-sm" onClick={() => open(h.id)}>
-                <span className="font-medium">{h.customer_name || h.username}</span>
-                <span className="block text-xs text-slate-400">{h.username} · {h.status}</span>
+                <span className="flex items-start justify-between gap-2">
+                  <span className="min-w-0">
+                    <span className="font-medium">{h.customer_name || h.username}</span>
+                    <span className="block text-xs text-slate-400">{h.username} · {h.status}</span>
+                  </span>
+                  <OpticalRxBadge optical={h.optical} className="shrink-0 mt-0.5" />
+                </span>
               </button>
             </li>
           ))}
