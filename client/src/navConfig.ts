@@ -33,6 +33,9 @@ export function canAccessPath(pathname: string, canAccess: (permission: string) 
   if (pathname === '/naps' || pathname.startsWith('/naps/')) {
     return NAPS_PAGE_PERMISSIONS.some((p) => canAccess(p));
   }
+  if (pathname === '/optical-health' || pathname.startsWith('/optical-health/')) {
+    return NAPS_PAGE_PERMISSIONS.some((p) => canAccess(p));
+  }
   if (pathname === '/outage-monitor' && canAccess('pppoe')) return true;
   return canAccess(permissionForPath(pathname));
 }
@@ -84,6 +87,7 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/network', label: 'Network', icon: Network, permission: 'network' },
       { to: '/naps', label: 'NAP Boxes', icon: Boxes, permission: 'network', anyOf: [...NAPS_PAGE_PERMISSIONS] },
+      { to: '/optical-health', label: 'ONU Optical Health', icon: Activity, permission: 'network', anyOf: [...NAPS_PAGE_PERMISSIONS] },
       { to: '/map', label: 'Topology', icon: Map, permission: 'map' },
       { to: '/terminal', label: 'Network Terminal', icon: TerminalSquare, permission: 'terminal' },
       { to: '/cpe-tr069', label: 'CPE / TR-069', icon: RadioTower, permission: 'network' },
@@ -159,7 +163,7 @@ export const BOTTOM_NAV_TABS: BottomTab[] = [
     icon: Network,
     permission: 'network',
     matchPaths: [
-      '/network', '/naps', '/map', '/terminal', '/cpe-tr069', '/ai-scripting', '/files',
+      '/network', '/naps', '/optical-health', '/map', '/terminal', '/cpe-tr069', '/ai-scripting', '/files',
       '/super-router', '/routers',
       '/twingate', '/zerotier', '/cloudflare',
     ],
@@ -202,6 +206,7 @@ export function permissionForPath(pathname: string): string {
     '/routers': 'network',
     '/network': 'network',
     '/naps': 'network',
+    '/optical-health': 'network',
     '/cpe-tr069': 'network',
     '/pppoe': 'pppoe',
     '/ipoe': 'ipoe',
