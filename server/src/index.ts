@@ -92,13 +92,15 @@ import {
   readOltPublic,
   updateLinkedOlt,
 } from './oltLink.js';
-import { pollAndCacheOltOnus } from './onuPollCache.js';
+import { pollAndCacheOltOnus, pollAllOltsOnDemand, startOnuOpticalPollLoop } from './onuPollCache.js';
 import {
   attachCachedOptical,
   rebootOltOnuByIndex,
+  staffCanRebootOnu,
   SubscriberNetworkError,
+  subscriberNetworkErrorBody,
 } from './subscriberNetwork.js';
-import { napsGroupedHandler } from './napsGrouped.js';
+import { compareNapSubscriberOrder, napsGroupedHandler } from './napsGrouped.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
 import {
@@ -3559,7 +3561,7 @@ app.get('/api/pppoe/active', async (req, res) => {
       };
     });
     res.json({
-      sessions: out,
+      sessions: attachCachedOptical(out),
       live: true,
       trafficOk,
       routerId: router.id,
@@ -4926,6 +4928,33 @@ app.post('/api/olts/discover', async (req, res) => {
 });
 
 /**
+ * Poll every CGI-configured OLT and refresh the shared optical cache.
+ * List badges stay cache-only; this is the writable on-demand path.
+ */
+app.post('/api/olts/poll-all', async (req: AuthedRequest, res) => {
+  if (!staffCanRebootOnu(req.user?.role || null)) {
+    return res.status(403).json({
+      error: 'Polling OLTs requires a writable role with network or tech-tools permission.',
+      code: 'forbidden',
+    });
+  }
+  try {
+    const out = await pollAllOltsOnDemand();
+    res.json(out);
+  } catch (e: unknown) {
+    const err = e as { status?: number; code?: string; retryAfterSec?: number; message?: string };
+    if (err?.status === 429) {
+      return res.status(429).json({
+        error: err.message || 'OLT poll is cooling down.',
+        code: err.code || 'poll-cooldown',
+        retryAfterSec: err.retryAfterSec,
+      });
+    }
+    res.status(502).json({ error: e instanceof Error ? e.message : 'OLT poll failed' });
+  }
+});
+
+/**
  * Live per-ONU status from the OLT's own web API: optical power, distance,
  * running state, matched to subscribers by MAC. Read-only.
  *
@@ -4974,7 +5003,7 @@ app.post('/api/olts/:id/onus/reboot', async (req: AuthedRequest, res) => {
     res.json(out);
   } catch (e: unknown) {
     if (e instanceof SubscriberNetworkError) {
-      return res.status(e.status).json({ error: e.message, code: e.code });
+      return res.status(e.status).json(subscriberNetworkErrorBody(e));
     }
     res.status(502).json({ error: e instanceof Error ? e.message : 'onu-reboot-failed' });
   }
@@ -5295,17 +5324,17 @@ app.get('/api/naps/:id/subscribers', (req, res) => {
               u.onu_serial AS onuSerial, u.acs_device_id AS acsDeviceId,
               u.subscription_due AS due, u.lat, u.lng
        FROM pppoe_users u
-       WHERE u.nap_id = ?
-       ORDER BY CAST(COALESCE(NULLIF(u.plc_port, ''), '999') AS INTEGER), u.customer_name, u.username`
+       WHERE u.nap_id = ?`
     )
     .all(id) as any[];
+  const subscribers = attachCachedOptical(rows).slice().sort(compareNapSubscriberOrder);
   res.json({
     nap: { id: nap.id, name: nap.name, code: nap.code, ports: nap.ports },
-    total: rows.length,
-    online: rows.filter((r) => r.online).length,
-    usedPorts: rows.length,
-    freePorts: Math.max(0, (nap.ports || 0) - rows.length),
-    subscribers: attachCachedOptical(rows),
+    total: subscribers.length,
+    online: subscribers.filter((r) => r.online).length,
+    usedPorts: subscribers.length,
+    freePorts: Math.max(0, (nap.ports || 0) - subscribers.length),
+    subscribers,
   });
 });
 
@@ -6265,6 +6294,7 @@ server.listen(PORT, () => {
   setTimeout(() => startDbSyncScheduler(ap.intervals.dbSync ?? ap.intervals.routerSync), ap.appliance ? 75_000 : 40_000);
   setTimeout(() => startAutoBackupScheduler(15 * 60 * 1000), ap.appliance ? 150_000 : 90_000);
   setTimeout(() => startAcsAutolinkScheduler(), ap.appliance ? 120_000 : 60_000);
+  startOnuOpticalPollLoop();
   try {
     ensurePaymongoColumns();
   } catch {

@@ -36,10 +36,11 @@ assert.deepEqual(need('/isp/subscribers/12/cpe', 'POST'), ['network', 'tech-tool
 assert.deepEqual(need('/isp/subscribers/12/onu-reboot', 'POST'), ['network', 'tech-tools'], 'onu reboot');
 assert.deepEqual(
   need('/isp/subscribers/12/network'),
-  ['pppoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'],
+  ['pppoe', 'ipoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'],
   'subscriber network drawer'
 );
 assert.deepEqual(need('/olts/3/onus/reboot', 'POST'), ['network', 'tech-tools'], 'olt panel onu reboot');
+assert.deepEqual(need('/olts/poll-all', 'POST'), ['network', 'tech-tools'], 'on-demand OLT optical poll');
 assert.deepEqual(
   need('/naps/grouped'),
   ['pppoe', 'network', 'tech-tools', 'map'],

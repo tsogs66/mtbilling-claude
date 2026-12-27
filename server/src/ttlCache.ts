@@ -24,7 +24,7 @@ export interface CacheRead<T> {
 }
 
 export class TtlCache<K, T> {
-  private entries = new Map<K, { at: number; value: T }>();
+  private entries = new Map<K, { at: number; value: T; stale: boolean }>();
   private inFlight = new Map<K, Promise<T>>();
 
   constructor(private ttlMs: number, private now: () => number = Date.now) {}
@@ -42,11 +42,35 @@ export class TtlCache<K, T> {
    * Last stored value even after the window expired. List badges and the
    * subscriber drawer read this so they never start a live OLT poll.
    */
-  peekLast(key: K): CacheRead<T> | undefined {
+  peekLast(key: K): (CacheRead<T> & { stale: boolean; updatedAt: number }) | undefined {
     const hit = this.entries.get(key);
     if (!hit) return undefined;
     const age = this.now() - hit.at;
-    return { value: hit.value, cached: true, ageSec: Math.round(age / 1000) };
+    return {
+      value: hit.value,
+      cached: true,
+      ageSec: Math.round(age / 1000),
+      stale: hit.stale,
+      updatedAt: hit.at,
+    };
+  }
+
+  /** Store a value immediately, replacing any previous reading. */
+  put(key: K, value: T): void {
+    this.entries.set(key, { at: this.now(), value, stale: false });
+  }
+
+  /**
+   * Keep the last reading visible, but flag it so badges can show it as stale
+   * instead of going blank until the next poll.
+   */
+  markStale(key: K): void {
+    const hit = this.entries.get(key);
+    if (hit) hit.stale = true;
+  }
+
+  isStale(key: K): boolean {
+    return !!this.entries.get(key)?.stale;
   }
 
   async read(key: K, loader: () => Promise<T>): Promise<CacheRead<T>> {
@@ -62,7 +86,7 @@ export class TtlCache<K, T> {
     this.inFlight.set(key, work);
     try {
       const value = await work;
-      this.entries.set(key, { at: this.now(), value });
+      this.entries.set(key, { at: this.now(), value, stale: false });
       return { value, cached: false, ageSec: 0 };
     } finally {
       this.inFlight.delete(key);

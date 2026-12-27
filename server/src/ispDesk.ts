@@ -12,10 +12,13 @@ import {
 } from './notify.js';
 import { rebootAcsDevice, refreshAcsDevice, setAcsWifiCredentials } from './genieacs.js';
 import {
+  attachCachedOptical,
   rebootSubscriberOnu,
   SubscriberNetworkError,
+  subscriberNetworkErrorBody,
   subscriberNetworkPayload,
 } from './subscriberNetwork.js';
+import { getLicenseStatus } from './extra.js';
 import {
   pushReversedSubscriber,
   recordPppoePayment,
@@ -798,11 +801,12 @@ ispDeskRouter.get('/isp/subscribers/:id/network', async (req, res) => {
     const payload = await subscriberNetworkPayload(Number(req.params.id), {
       refresh: String(req.query.refresh || '') === '1',
       role,
+      licensed: getLicenseStatus().activated,
     });
     res.json(payload);
   } catch (e: unknown) {
     if (e instanceof SubscriberNetworkError) {
-      return res.status(e.status).json({ error: e.message, code: e.code });
+      return res.status(e.status).json(subscriberNetworkErrorBody(e));
     }
     res.status(502).json({ error: e instanceof Error ? e.message : 'subscriber-network-failed' });
   }
@@ -826,7 +830,7 @@ ispDeskRouter.get('/isp/subscribers', (req, res) => {
        ORDER BY customer_name LIMIT 30`
     )
     .all(like, like, like);
-  res.json(rows);
+  res.json(attachCachedOptical(rows as { id: number; username: string }[]));
 });
 
 ispDeskRouter.post('/isp/subscribers/:id/cpe', async (req, res) => {
@@ -851,7 +855,7 @@ ispDeskRouter.post('/isp/subscribers/:id/onu-reboot', async (req, res) => {
     res.json(out);
   } catch (e: unknown) {
     if (e instanceof SubscriberNetworkError) {
-      return res.status(e.status).json({ error: e.message, code: e.code });
+      return res.status(e.status).json(subscriberNetworkErrorBody(e));
     }
     res.status(502).json({ error: e instanceof Error ? e.message : 'onu-reboot-failed' });
   }

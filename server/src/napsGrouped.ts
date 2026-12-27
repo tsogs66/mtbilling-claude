@@ -10,6 +10,7 @@
  */
 import type { Request, Response } from 'express';
 import { db } from './db.js';
+import { opticalCacheUpdatedAt } from './onuPollCache.js';
 import { attachCachedOptical, type OpticalBadge } from './subscriberNetwork.js';
 
 export type OpticalHealthBucket = 'good' | 'warn' | 'critical' | 'unknown';
@@ -66,6 +67,7 @@ export type GroupedNapBox = {
 export type NapsGroupedPayload = {
   naps: GroupedNapBox[];
   unassigned: GroupedNapSubscriber[];
+  opticalCacheUpdatedAt: string | null;
   summary: {
     napCount: number;
     assignedSubscribers: number;
@@ -127,19 +129,46 @@ export function opticalHealthBucket(optical: OpticalBadge): OpticalHealthBucket 
   return 'good';
 }
 
-function plcPortRank(port: string | number | null | undefined): number {
+type PlcPortParts = { empty: boolean; num: number; suffix: string };
+
+function plcPortParts(port: string | number | null | undefined): PlcPortParts {
   const raw = String(port ?? '').trim();
-  if (!raw) return 9999;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : 9999;
+  if (!raw) return { empty: true, num: Number.POSITIVE_INFINITY, suffix: '' };
+  const m = /^(\d+)(.*)$/.exec(raw);
+  if (!m) return { empty: false, num: Number.POSITIVE_INFINITY, suffix: raw.toLowerCase() };
+  return { empty: false, num: Number(m[1]), suffix: m[2].toLowerCase() };
+}
+
+/**
+ * Natural PLC order: 1, 1A, 2, 10, then blank / non-numeric last.
+ * Shared by GET /api/naps/grouped and GET /api/naps/:id/subscribers.
+ */
+export function comparePlcPorts(
+  a: string | number | null | undefined,
+  b: string | number | null | undefined
+): number {
+  const left = plcPortParts(a);
+  const right = plcPortParts(b);
+  if (left.empty !== right.empty) return left.empty ? 1 : -1;
+  if (left.num !== right.num) return left.num - right.num;
+  return left.suffix.localeCompare(right.suffix, undefined, { sensitivity: 'base' });
+}
+
+export function compareNapSubscriberOrder(
+  a: { plcPort?: string | number | null; name?: string | null; customer?: string | null; username?: string | null },
+  b: { plcPort?: string | number | null; name?: string | null; customer?: string | null; username?: string | null }
+): number {
+  const port = comparePlcPorts(a.plcPort, b.plcPort);
+  if (port) return port;
+  const nameA = String(a.name || a.customer || '');
+  const nameB = String(b.name || b.customer || '');
+  const name = nameA.localeCompare(nameB, undefined, { sensitivity: 'base' });
+  if (name) return name;
+  return String(a.username || '').localeCompare(String(b.username || ''), undefined, { sensitivity: 'base' });
 }
 
 function subscriberSort(a: GroupedNapSubscriber, b: GroupedNapSubscriber): number {
-  const port = plcPortRank(a.plcPort) - plcPortRank(b.plcPort);
-  if (port) return port;
-  const name = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-  if (name) return name;
-  return a.username.localeCompare(b.username, undefined, { sensitivity: 'base' });
+  return compareNapSubscriberOrder(a, b);
 }
 
 function serviceLabel(raw: string | null | undefined): string {
@@ -268,6 +297,7 @@ export function buildNapsGrouped(): NapsGroupedPayload {
   return {
     naps,
     unassigned,
+    opticalCacheUpdatedAt: opticalCacheUpdatedAt(),
     summary: {
       napCount: naps.length,
       assignedSubscribers: assigned.length,
