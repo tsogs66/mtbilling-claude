@@ -47,7 +47,7 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // ONU reboot (TR-069 or OLT) is the same class of plant action as a CPE push.
   { re: /^\/isp\/subscribers\/\d+\/onu-reboot(\/|$)/, perms: ['network', 'tech-tools'] },
   // Combined subscriber drawer: billing, portal, map, jobs, Command Center, and field techs.
-  { re: /^\/isp\/subscribers\/\d+\/network(\/|$)/, perms: ['pppoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'] },
+  { re: /^\/isp\/subscribers\/\d+\/network(\/|$)/, perms: ['pppoe', 'ipoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'] },
   // Public area notices are published from Outage Monitor (uptime) and used to
   // live on Operations Desk (pppoe). Either permission may post or clear them.
   { re: /^\/isp\/outages(\/|$)/, perms: ['pppoe', 'uptime'] },
@@ -59,6 +59,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   // it takes the same gate rather than being open to any authenticated role.
   // ONU reboot from the OLT panel: field techs with tech-tools may do this too.
   { re: /^\/olts\/\d+\/onus\/reboot(\/|$)/, perms: ['network', 'tech-tools'] },
+  // On-demand optical poll for list badges. Writable network / tech-tools only.
+  { re: /^\/olts\/poll-all(\/|$)/, perms: ['network', 'tech-tools'] },
   { re: /^\/olts(\/|$)/, perms: ['network'] },
   // Grouped NAP boxes page: plant view for Network / Map / Tech Tools, and
   // subscriber staff who already open PPPoE. Listed before the per-id rule.

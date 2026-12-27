@@ -140,4 +140,17 @@ const clock = () => now;
   assert.equal((await cache.read('p', async () => 8)).value, 8, 'so the next read reloads');
 }
 
+// ── markStale keeps the last reading visible ────────────────────────────────
+{
+  const cache = new TtlCache<string, number>(10_000, clock);
+  cache.put('s', 11);
+  assert.equal(cache.peekLast('s')?.value, 11);
+  assert.equal(cache.isStale('s'), false);
+  cache.markStale('s');
+  assert.equal(cache.peekLast('s')?.value, 11, 'stale entries stay readable');
+  assert.equal(cache.peekLast('s')?.stale, true);
+  cache.put('s', 12);
+  assert.equal(cache.isStale('s'), false, 'a fresh write clears the stale flag');
+}
+
 console.log('ttlCache.test.ts: ok');

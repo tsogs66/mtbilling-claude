@@ -23,12 +23,17 @@ const {
   opticalBadgeFromSummary,
   decideOnuMatch,
   staffCanRebootOnu,
+  staffCanRefreshOptical,
   cachedOpticalSummary,
+  attachCachedOptical,
   rebootSubscriberOnu,
   rebootOltOnuByIndex,
+  resetSubscriberNetworkSafetyState,
   SubscriberNetworkError,
   subscriberNetworkPayload,
 } = await import('./subscriberNetwork.js');
+const { markOnuCacheStale, peekCachedOnuPoll } = await import('./onuPollCache.js');
+const { requiredPermissionsForApiPath } = await import('./apiPermissions.js');
 
 initSchema();
 migrate();
@@ -72,7 +77,12 @@ ensureOltInventory(db);
   assert.equal(empty.source, null);
   assert.equal(empty.rxDbm, null);
   assert.equal(opticalBadgeFromSummary(empty), null, 'null summary stays null for list badges');
-  assert.deepEqual(opticalBadgeFromSummary(both), { rxDbm: -18.2, rxHealth: 'ok', source: 'olt' });
+  const bothBadge = opticalBadgeFromSummary(both);
+  assert.equal(bothBadge?.rxDbm, -18.2);
+  assert.equal(bothBadge?.rxHealth, 'ok');
+  assert.equal(bothBadge?.source, 'olt');
+  assert.equal(bothBadge?.updatedAt, '2026-12-20T00:00:00.000Z');
+  assert.equal(typeof bothBadge?.stale, 'boolean');
 }
 
 // ── Ambiguous ONU match is refused ──────────────────────────────────────────
@@ -130,6 +140,7 @@ ensureOltInventory(db);
 const ONU_MAC = '14:09:DC:32:88:C9';
 let liveMac = ONU_MAC;
 let rebootCalls: { module: string; ponId: string; onuId: string }[] = [];
+let onuListCalls = 0;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url || '', 'http://x');
   const mod = u.searchParams.get('module');
@@ -138,6 +149,7 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(o));
   };
   if (mod === 'onu_list_get') {
+    onuListCalls += 1;
     return send({
       code: 0,
       description: 'success.',
@@ -303,6 +315,26 @@ const badge = cachedOpticalSummary(subId);
 assert.ok(badge, 'cached optical badge is present');
 assert.equal(badge!.source, 'olt', 'list badge prefers OLT RX');
 assert.equal(badge!.rxDbm, -16.2);
+assert.equal(badge!.updatedAt, '2026-12-20T02:00:00.000Z');
+assert.equal(badge!.stale, true, 'a reading older than 15 minutes is stale');
+
+const attached = attachCachedOptical([
+  { id: subId, username: 'ana' },
+  { subscriberId: subId, username: 'ana' },
+  { username: 'ana' },
+  { mac: ONU_MAC, subscriberId: null },
+]);
+assert.equal(attached[0].optical?.rxDbm, -16.2, 'batch attach matches subscriber id');
+assert.equal(attached[1].optical?.rxDbm, -16.2, 'batch attach matches subscriberId');
+assert.equal(attached[2].optical?.rxDbm, -16.2, 'batch attach matches username for Active Connections');
+assert.equal(attached[3].optical?.rxDbm, -16.2, 'unlinked IPoE lease MAC matches a cached ONU');
+assert.equal(attached[0].optical?.updatedAt, '2026-12-20T02:00:00.000Z');
+
+assert.deepEqual(
+  requiredPermissionsForApiPath('/isp/subscribers/12/network'),
+  ['pppoe', 'ipoe', 'network', 'tech-tools', 'map', 'dashboard', 'job-orders', 'invoices', 'portal'],
+  'ipoe-only staff can open the subscriber drawer'
+);
 
 const payload = await subscriberNetworkPayload(subId, { role: 'admin' });
 assert.equal(payload.id, subId);
@@ -313,6 +345,33 @@ assert.equal(payload.optical.rxDbm, -16.2);
 assert.equal(payload.reboot.canReboot, true);
 assert.equal(payload.reboot.oltAvailable, true);
 assert.equal(payload.olt?.onuId, 3);
+assert.equal(payload.optical.stale, true);
+
+onuListCalls = 0;
+const readOnlyRefresh = await subscriberNetworkPayload(subId, {
+  refresh: true,
+  role: 'Read-only',
+  licensed: true,
+});
+assert.equal(onuListCalls, 0, 'read-only ?refresh=1 falls back to cache');
+assert.equal(readOnlyRefresh.optical.rxDbm, -16.2);
+
+const unlicensedRefresh = await subscriberNetworkPayload(subId, {
+  refresh: true,
+  role: 'admin',
+  licensed: false,
+});
+assert.equal(onuListCalls, 0, 'unlicensed ?refresh=1 falls back to cache');
+assert.equal(unlicensedRefresh.optical.rxDbm, -16.2);
+
+resetSubscriberNetworkSafetyState();
+await subscriberNetworkPayload(subId, { refresh: true, role: 'admin', licensed: true });
+assert.ok(onuListCalls > 0, 'writable licensed refresh polls the OLT');
+const pollsAfterFirst = onuListCalls;
+await subscriberNetworkPayload(subId, { refresh: true, role: 'admin', licensed: true });
+assert.equal(onuListCalls, pollsAfterFirst, '?refresh=1 cooldown skips a second live poll');
+assert.equal(staffCanRefreshOptical('Read-only'), false);
+assert.equal(staffCanRefreshOptical('admin'), true);
 
 // ── RBAC + audit for subscriber ONU reboot ──────────────────────────────────
 assert.equal(staffCanRebootOnu('admin'), true);
@@ -339,6 +398,7 @@ assert.match(denied.message, /viewer/, 'denied reboot is audited');
 assert.match(denied.message, /forbidden/);
 
 rebootCalls = [];
+resetSubscriberNetworkSafetyState();
 const ok = await rebootSubscriberOnu({
   subscriberId: subId,
   via: 'olt',
@@ -354,6 +414,66 @@ const audited = db
 assert.match(audited.message, /via olt/);
 assert.match(audited.message, /; ok$/);
 
+const staleBadge = cachedOpticalSummary(subId);
+assert.ok(staleBadge, 'cache stays readable after an OLT reboot');
+assert.equal(staleBadge!.rxDbm, -16.2);
+assert.equal(staleBadge!.stale, true, 'reboot marks the OLT cache stale instead of deleting it');
+assert.equal(peekCachedOnuPoll(oltId)?.stale, true);
+
+await assert.rejects(
+  () => rebootSubscriberOnu({ subscriberId: subId, via: 'olt', role: 'admin', username: 'admin' }),
+  (e: unknown) =>
+    e instanceof SubscriberNetworkError && e.status === 429 && typeof e.retryAfterSec === 'number' && e.retryAfterSec > 0,
+  'repeat ONU reboot within 60s returns 429'
+);
+
+resetSubscriberNetworkSafetyState();
+rememberAcsDeviceDocs([
+  {
+    _id: 'ACS-ANA-1',
+    _lastInform: '2020-01-01T00:00:00.000Z',
+    InternetGatewayDevice: {
+      DeviceInfo: { Manufacturer: { _value: 'Huawei' }, ModelName: { _value: 'HG8145' } },
+    },
+  },
+]);
+rebootCalls = [];
+const fallbackOffline = await rebootSubscriberOnu({
+  subscriberId: subId,
+  via: 'auto',
+  role: 'admin',
+  username: 'admin',
+});
+assert.equal(fallbackOffline.via, 'olt', 'auto falls back to OLT when TR-069 is offline');
+assert.equal(fallbackOffline.fallback, true);
+assert.equal(fallbackOffline.fallbackFrom, 'tr069');
+assert.equal(rebootCalls.length, 1);
+const fallbackLog = db
+  .prepare(`SELECT message FROM logs WHERE source = 'onu-reboot' ORDER BY id DESC LIMIT 1`)
+  .get() as { message: string };
+assert.match(fallbackLog.message, /fallback from tr069/);
+
+resetSubscriberNetworkSafetyState();
+rememberAcsDeviceDocs([
+  {
+    _id: 'ACS-ANA-1',
+    _lastInform: new Date().toISOString(),
+    InternetGatewayDevice: {
+      DeviceInfo: { Manufacturer: { _value: 'Huawei' }, ModelName: { _value: 'HG8145' } },
+    },
+  },
+]);
+rebootCalls = [];
+const fallbackFail = await rebootSubscriberOnu({
+  subscriberId: subId,
+  via: 'auto',
+  role: 'admin',
+  username: 'admin',
+});
+assert.equal(fallbackFail.via, 'olt', 'auto falls back to OLT when TR-069 reboot fails');
+assert.equal(fallbackFail.fallback, true);
+assert.equal(rebootCalls.length, 1);
+
 await assert.rejects(
   () =>
     rebootOltOnuByIndex({
@@ -367,6 +487,9 @@ await assert.rejects(
   (e: unknown) => e instanceof SubscriberNetworkError && /MAC/.test((e as Error).message),
   'OLT panel reboot also refuses a MAC mismatch'
 );
+
+markOnuCacheStale(oltId);
+assert.ok(cachedOpticalSummary(subId), 'markStale keeps the badge');
 
 server.close();
 rejectServer.close();

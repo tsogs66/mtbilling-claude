@@ -8,6 +8,7 @@
 import { db } from './db.js';
 import { roleIsReadOnly, userHasPermission } from './auth.js';
 import { openInvoiceSummaryForUser, withTimeout } from './billing.js';
+import { getLicenseStatus } from './extra.js';
 import {
   extractAcsTelemetry,
   getAcsDevice,
@@ -28,14 +29,17 @@ import {
 } from './oltOnu.js';
 import { listLinkedOlts, readOltAccess } from './oltLink.js';
 import {
-  invalidateOnuCache,
   listCachedOltPolls,
+  markOnuCacheStale,
   oltWebConn,
+  ONU_CACHE_STALE_MS,
   refreshAllOltOnuCaches,
 } from './onuPollCache.js';
 
 const LIVE_READ_BUDGET_MS = 4000;
 const ACS_ONLINE_MS = 15 * 60 * 1000;
+export const ONU_REBOOT_COOLDOWN_MS = 60_000;
+export const OPTICAL_REFRESH_COOLDOWN_MS = 20_000;
 
 export type OpticalSource = 'olt' | 'tr069' | null;
 export type RxHealth = 'ok' | 'warning' | 'critical' | 'unknown';
@@ -46,6 +50,7 @@ export type OpticalSummary = {
   rxHealth: RxHealth;
   source: OpticalSource;
   updatedAt: string | null;
+  stale: boolean;
   oltRxDbm: number | null;
   tr069RxDbm: number | null;
 };
@@ -54,6 +59,8 @@ export type OpticalBadge = {
   rxDbm: number;
   rxHealth: RxHealth;
   source: 'olt' | 'tr069';
+  updatedAt?: string | null;
+  stale?: boolean;
 } | null;
 
 export type SubscriberOltMatch = {
@@ -95,12 +102,26 @@ export type SubscriberTr069 = {
 export class SubscriberNetworkError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(message: string, status = 400, code = 'subscriber-network-error') {
+  readonly retryAfterSec?: number;
+  constructor(message: string, status = 400, code = 'subscriber-network-error', retryAfterSec?: number) {
     super(message);
     this.name = 'SubscriberNetworkError';
     this.status = status;
     this.code = code;
+    if (retryAfterSec != null) this.retryAfterSec = retryAfterSec;
   }
+}
+
+export function subscriberNetworkErrorBody(e: SubscriberNetworkError): {
+  error: string;
+  code: string;
+  retryAfterSec?: number;
+} {
+  return {
+    error: e.message,
+    code: e.code,
+    ...(e.retryAfterSec != null ? { retryAfterSec: e.retryAfterSec } : {}),
+  };
 }
 
 type SubscriberRow = {
@@ -134,6 +155,7 @@ type CachedOnuHit = {
   cgiConfigured: boolean;
   onu: OltOnuDetail;
   polledAt: string | null;
+  stale: boolean;
 };
 
 function daysPast(due: string | null): number | null {
@@ -177,6 +199,11 @@ export function staffCanRebootOnu(role: string | null | undefined): boolean {
   return userHasPermission(role, 'network') || userHasPermission(role, 'tech-tools');
 }
 
+/** Live OLT refresh is the same plant action as a reboot. */
+export function staffCanRefreshOptical(role: string | null | undefined): boolean {
+  return staffCanRebootOnu(role);
+}
+
 /**
  * Prefer a matched OLT RX when it is a real reading; otherwise TR-069.
  * Both raw readings are kept so the UI can show them side by side.
@@ -186,10 +213,12 @@ export function unifyOptical(input: {
   oltTxDbm?: number | null;
   oltRxHealth?: RxHealth | null;
   oltUpdatedAt?: string | null;
+  oltStale?: boolean;
   tr069RxDbm?: number | null;
   tr069TxDbm?: number | null;
   tr069RxHealth?: RxHealth | null;
   tr069UpdatedAt?: string | null;
+  tr069Stale?: boolean;
 }): OpticalSummary {
   const oltRx = input.oltRxDbm != null && Number.isFinite(input.oltRxDbm) ? Number(input.oltRxDbm) : null;
   const tr069Rx = input.tr069RxDbm != null && Number.isFinite(input.tr069RxDbm) ? Number(input.tr069RxDbm) : null;
@@ -203,6 +232,7 @@ export function unifyOptical(input: {
       rxHealth: input.oltRxHealth || gradeRxPower(oltRx, null),
       source: 'olt',
       updatedAt: input.oltUpdatedAt || null,
+      stale: !!input.oltStale || timestampIsStale(input.oltUpdatedAt),
       oltRxDbm: oltRx,
       tr069RxDbm: tr069Rx,
     };
@@ -214,6 +244,7 @@ export function unifyOptical(input: {
       rxHealth: input.tr069RxHealth || gradeRxPower(tr069Rx, null),
       source: 'tr069',
       updatedAt: input.tr069UpdatedAt || null,
+      stale: !!input.tr069Stale || timestampIsStale(input.tr069UpdatedAt),
       oltRxDbm: oltRx,
       tr069RxDbm: tr069Rx,
     };
@@ -224,14 +255,28 @@ export function unifyOptical(input: {
     rxHealth: 'unknown',
     source: null,
     updatedAt: input.oltUpdatedAt || input.tr069UpdatedAt || null,
+    stale: true,
     oltRxDbm: oltRx,
     tr069RxDbm: tr069Rx,
   };
 }
 
+function timestampIsStale(iso: string | null | undefined): boolean {
+  if (!iso) return false;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return false;
+  return Date.now() - t >= ONU_CACHE_STALE_MS;
+}
+
 export function opticalBadgeFromSummary(summary: OpticalSummary | null | undefined): OpticalBadge {
   if (!summary || summary.rxDbm == null || !summary.source) return null;
-  return { rxDbm: summary.rxDbm, rxHealth: summary.rxHealth, source: summary.source };
+  return {
+    rxDbm: summary.rxDbm,
+    rxHealth: summary.rxHealth,
+    source: summary.source,
+    updatedAt: summary.updatedAt,
+    stale: !!summary.stale,
+  };
 }
 
 function acsOnline(lastInform: string | null): boolean {
@@ -307,22 +352,87 @@ function onuMatchesSubscriber(
   return subscriberMacKeys(sub).includes(onuMac);
 }
 
-function collectCachedOnuHits(sub: SubscriberRow): CachedOnuHit[] {
+type OpticalLookup = {
+  subscribersById: Map<number, SubscriberRow>;
+  subscribersByUsername: Map<string, SubscriberRow>;
+  macIndex: ReturnType<typeof buildMacIndex>;
+  hitsBySubscriber: Map<number, CachedOnuHit[]>;
+  hitsByMac: Map<number, CachedOnuHit[]>;
+};
+
+function usernameKey(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase();
+}
+
+function pushHit<K>(map: Map<K, CachedOnuHit[]>, key: K, hit: CachedOnuHit): void {
+  const list = map.get(key);
+  if (list) {
+    if (!list.some((h) => h.oltId === hit.oltId && h.onu.ponId === hit.onu.ponId && h.onu.onuId === hit.onu.onuId)) {
+      list.push(hit);
+    }
+  } else {
+    map.set(key, [hit]);
+  }
+}
+
+/** Build subscriber / MAC / ONU indexes once for a list request. */
+export function buildOpticalLookup(): OpticalLookup {
+  const rows = db.prepare('SELECT * FROM pppoe_users').all() as SubscriberRow[];
+  const subscribersById = new Map<number, SubscriberRow>();
+  const subscribersByUsername = new Map<string, SubscriberRow>();
+  for (const row of rows) {
+    subscribersById.set(row.id, row);
+    const key = usernameKey(row.username);
+    if (key && !subscribersByUsername.has(key)) subscribersByUsername.set(key, row);
+  }
+
   const macIndex = buildMacIndex();
-  const hits: CachedOnuHit[] = [];
+  const hitsBySubscriber = new Map<number, CachedOnuHit[]>();
+  const hitsByMac = new Map<number, CachedOnuHit[]>();
+  const subscriberIdsByMac = new Map<number, number[]>();
+  for (const sub of rows) {
+    for (const mac of subscriberMacKeys(sub)) {
+      const list = subscriberIdsByMac.get(mac);
+      if (list) list.push(sub.id);
+      else subscriberIdsByMac.set(mac, [sub.id]);
+    }
+  }
+
   for (const cached of listCachedOltPolls()) {
     for (const onu of cached.poll.onus || []) {
-      if (!onuMatchesSubscriber(onu, sub, macIndex)) continue;
-      hits.push({
+      const hit: CachedOnuHit = {
         oltId: cached.oltId,
         oltName: cached.oltName,
         cgiConfigured: cached.cgiConfigured,
         onu,
-        polledAt: cached.poll.fetchedAt || null,
-      });
+        polledAt: cached.updatedAt || cached.poll.fetchedAt || null,
+        stale: cached.stale,
+      };
+      const onuMac = macToInt(onu.mac);
+      if (onuMac != null) pushHit(hitsByMac, onuMac, hit);
+
+      const matchedIds = new Set<number>();
+      if (onu.subscriber?.id) matchedIds.add(Number(onu.subscriber.id));
+      const resolved = resolveOnuMac(onu.mac, macIndex);
+      if (resolved.sub?.id) matchedIds.add(resolved.sub.id);
+      if (onuMac != null) {
+        for (const id of subscriberIdsByMac.get(onuMac) || []) matchedIds.add(id);
+      }
+      for (const id of matchedIds) {
+        const sub = subscribersById.get(id);
+        if (sub && onuMatchesSubscriber(onu, sub, macIndex)) pushHit(hitsBySubscriber, id, hit);
+      }
     }
   }
-  return hits;
+
+  return { subscribersById, subscribersByUsername, macIndex, hitsBySubscriber, hitsByMac };
+}
+
+function collectCachedOnuHits(sub: SubscriberRow, lookup?: OpticalLookup): CachedOnuHit[] {
+  const index = lookup || buildOpticalLookup();
+  return index.hitsBySubscriber.get(sub.id) || [];
 }
 
 export type OnuMatchDecision =
@@ -520,15 +630,85 @@ function rebootCapabilities(
   };
 }
 
+const opticalRefreshUntil = new Map<string, number>();
+const rebootCooldownUntil = new Map<string, number>();
+
+function cooldownRemainingSec(map: Map<string, number>, keys: string[], now = Date.now()): number {
+  let retry = 0;
+  for (const key of keys) {
+    const until = map.get(key) || 0;
+    if (until > now) retry = Math.max(retry, Math.ceil((until - now) / 1000));
+  }
+  return retry;
+}
+
+function markCooldown(map: Map<string, number>, keys: string[], windowMs: number, now = Date.now()): void {
+  const until = now + windowMs;
+  for (const key of keys) map.set(key, until);
+}
+
+function refreshCooldownKeys(subscriberId: number, oltId?: number | null): string[] {
+  const keys = [`sub:${subscriberId}`];
+  if (oltId) keys.push(`olt:${oltId}`);
+  return keys;
+}
+
+function rebootCooldownKeys(opts: {
+  subscriberId?: number | null;
+  oltId?: number | null;
+  ponId?: string | null;
+  onuId?: number | null;
+}): string[] {
+  const keys: string[] = [];
+  if (opts.subscriberId) keys.push(`sub:${opts.subscriberId}`);
+  if (opts.oltId && opts.ponId != null && opts.onuId != null) {
+    keys.push(`onu:${opts.oltId}:${opts.ponId}:${opts.onuId}`);
+  }
+  return keys;
+}
+
+function assertRebootCooldown(keys: string[]): void {
+  const retryAfterSec = cooldownRemainingSec(rebootCooldownUntil, keys);
+  if (retryAfterSec > 0) {
+    throw new SubscriberNetworkError(
+      `ONU reboot is cooling down. Retry in ${retryAfterSec}s.`,
+      429,
+      'reboot-cooldown',
+      retryAfterSec
+    );
+  }
+}
+
+function licenseAllowsLiveRefresh(): boolean {
+  try {
+    return !!getLicenseStatus().activated;
+  } catch {
+    return false;
+  }
+}
+
+/** Test helper: clear reboot / refresh cooldowns. */
+export function resetSubscriberNetworkSafetyState(): void {
+  opticalRefreshUntil.clear();
+  rebootCooldownUntil.clear();
+}
+
 export async function subscriberNetworkPayload(
   id: number,
-  opts?: { refresh?: boolean; role?: string | null }
+  opts?: { refresh?: boolean; role?: string | null; licensed?: boolean }
 ) {
   const sub = loadSubscriber(id);
   if (!sub) throw new SubscriberNetworkError('subscriber-not-found', 404, 'subscriber-not-found');
 
-  if (opts?.refresh) {
-    await refreshAllOltOnuCaches();
+  const licensed = opts?.licensed ?? licenseAllowsLiveRefresh();
+  const mayRefresh = !!opts?.refresh && licensed && staffCanRefreshOptical(opts?.role);
+  if (mayRefresh) {
+    const preview = decideOnuMatch(collectCachedOnuHits(sub));
+    const keys = refreshCooldownKeys(sub.id, preview.ok ? preview.hit.oltId : null);
+    if (cooldownRemainingSec(opticalRefreshUntil, keys) === 0) {
+      markCooldown(opticalRefreshUntil, keys, OPTICAL_REFRESH_COOLDOWN_MS);
+      await refreshAllOltOnuCaches();
+    }
   }
 
   const [session, tr069] = await Promise.all([
@@ -544,10 +724,12 @@ export async function subscriberNetworkPayload(
     oltTxDbm: olt?.txPower ?? null,
     oltRxHealth: olt?.rxHealth ?? null,
     oltUpdatedAt: olt?.polledAt ?? null,
+    oltStale: match.ok ? match.hit.stale : false,
     tr069RxDbm: tr069?.rxDbm ?? null,
     tr069TxDbm: tr069?.txDbm ?? null,
     tr069RxHealth: tr069?.rxHealth ?? null,
     tr069UpdatedAt: tr069?.lastInform ?? null,
+    tr069Stale: tr069 ? !tr069.online : false,
   });
 
   const open = openInvoiceSummaryForUser(sub.id);
@@ -596,36 +778,98 @@ export async function subscriberNetworkPayload(
   };
 }
 
-/**
- * Cache-only optical badge for list pages. Never polls an OLT or GenieACS.
- */
-export function cachedOpticalSummary(subscriberId: number): OpticalBadge {
-  const sub = loadSubscriber(subscriberId);
-  if (!sub) return null;
-  const hits = collectCachedOnuHits(sub);
+function badgeFromHits(
+  hits: CachedOnuHit[],
+  tr069: SubscriberTr069 | null
+): OpticalBadge {
   const match = decideOnuMatch(hits);
   const oltRx = match.ok ? match.hit.onu.rxPower : null;
   const oltHealth = match.ok ? match.hit.onu.rxHealth : null;
-  const deviceId = String(sub.acs_device_id || '').trim();
-  const doc = deviceId ? peekCachedAcsDeviceDoc(deviceId) : null;
-  const tr069 = doc ? tr069FromDoc(deviceId, doc) : null;
   return opticalBadgeFromSummary(
     unifyOptical({
       oltRxDbm: oltRx,
       oltRxHealth: oltHealth,
+      oltUpdatedAt: match.ok ? match.hit.polledAt : null,
+      oltStale: match.ok ? match.hit.stale : false,
       tr069RxDbm: tr069?.rxDbm ?? null,
       tr069RxHealth: tr069?.rxHealth ?? null,
+      tr069UpdatedAt: tr069?.lastInform ?? null,
+      tr069Stale: tr069 ? !tr069.online : false,
     })
   );
 }
 
-export function attachCachedOptical<T extends { id?: unknown; subscriberId?: number | null }>(
-  rows: T[]
-): (T & { optical: OpticalBadge })[] {
+function badgeFromMac(mac: unknown, lookup: OpticalLookup): OpticalBadge {
+  const key = macToInt(typeof mac === 'string' ? mac : mac != null ? String(mac) : null);
+  if (key == null) return null;
+  const hits = lookup.hitsByMac.get(key) || [];
+  if (hits.length !== 1) return null;
+  const hit = hits[0];
+  if (hit.onu.rxPower == null || !Number.isFinite(Number(hit.onu.rxPower))) return null;
+  return {
+    rxDbm: Number(hit.onu.rxPower),
+    rxHealth: hit.onu.rxHealth,
+    source: 'olt',
+    updatedAt: hit.polledAt,
+    stale: hit.stale,
+  };
+}
+
+function subscriberFromRow(
+  row: {
+    id?: unknown;
+    subscriberId?: number | null;
+    pppoe_user_id?: number | null;
+    username?: unknown;
+    user?: unknown;
+  },
+  lookup: OpticalLookup
+): SubscriberRow | undefined {
+  const linked = Number(row.subscriberId || row.pppoe_user_id || 0);
+  if (linked > 0) return lookup.subscribersById.get(linked);
+  if (typeof row.id === 'number' && lookup.subscribersById.has(row.id)) {
+    return lookup.subscribersById.get(row.id);
+  }
+  const name = usernameKey(row.username || row.user);
+  if (name) return lookup.subscribersByUsername.get(name);
+  return undefined;
+}
+
+/**
+ * Cache-only optical badge for list pages. Never polls an OLT or GenieACS.
+ */
+export function cachedOpticalSummary(subscriberId: number, lookup?: OpticalLookup): OpticalBadge {
+  const index = lookup || buildOpticalLookup();
+  const sub = index.subscribersById.get(subscriberId) || loadSubscriber(subscriberId);
+  if (!sub) return null;
+  const hits = collectCachedOnuHits(sub, index);
+  const deviceId = String(sub.acs_device_id || '').trim();
+  const doc = deviceId ? peekCachedAcsDeviceDoc(deviceId) : null;
+  const tr069 = doc ? tr069FromDoc(deviceId, doc) : null;
+  return badgeFromHits(hits, tr069);
+}
+
+export function attachCachedOptical<
+  T extends {
+    id?: unknown;
+    subscriberId?: number | null;
+    pppoe_user_id?: number | null;
+    username?: unknown;
+    user?: unknown;
+    mac?: unknown;
+    cpeMac?: unknown;
+    cpe_mac?: unknown;
+  },
+>(rows: T[]): (T & { optical: OpticalBadge })[] {
+  const lookup = buildOpticalLookup();
   return rows.map((row) => {
-    const linked = Number(row.subscriberId || 0);
-    const id = linked > 0 ? linked : typeof row.id === 'number' ? row.id : 0;
-    return { ...row, optical: id ? cachedOpticalSummary(id) : null };
+    const sub = subscriberFromRow(row, lookup);
+    if (sub) {
+      const optical = cachedOpticalSummary(sub.id, lookup);
+      if (optical) return { ...row, optical };
+    }
+    const mac = row.mac ?? row.cpeMac ?? row.cpe_mac ?? null;
+    return { ...row, optical: badgeFromMac(mac, lookup) };
   });
 }
 
@@ -691,7 +935,7 @@ async function rebootViaOlt(hit: CachedOnuHit): Promise<{ target: Record<string,
     onuId: hit.onu.onuId,
     expectedMac: hit.onu.mac,
   });
-  invalidateOnuCache(hit.oltId);
+  markOnuCacheStale(hit.oltId);
   return {
     target: {
       oltId: hit.oltId,
@@ -705,12 +949,61 @@ async function rebootViaOlt(hit: CachedOnuHit): Promise<{ target: Record<string,
   };
 }
 
+async function tr069OnlineForReboot(sub: SubscriberRow): Promise<boolean> {
+  const deviceId = String(sub.acs_device_id || '').trim();
+  if (!deviceId) return false;
+  const tr069 = await tr069ForSubscriber(sub, { allowFetch: true });
+  return !!tr069?.online;
+}
+
+async function finishOltReboot(
+  sub: SubscriberRow,
+  match: Extract<OnuMatchDecision, { ok: true }>,
+  actor: string,
+  extra?: { fallbackFrom?: 'tr069'; fallbackReason?: string }
+): Promise<{
+  ok: true;
+  via: 'olt';
+  target: Record<string, unknown>;
+  message: string;
+  fallback?: boolean;
+  fallbackFrom?: 'tr069';
+}> {
+  const sent = await rebootViaOlt(match.hit);
+  const fallback = extra?.fallbackFrom === 'tr069';
+  writeOnuRebootLog({
+    level: 'info',
+    user: actor,
+    subscriberId: sub.id,
+    username: sub.username,
+    via: fallback ? 'olt (fallback from tr069)' : 'olt',
+    target: `${match.hit.oltName} PON ${match.hit.onu.ponId} ONU ${match.hit.onu.onuId} MAC ${match.hit.onu.mac}`,
+    outcome: fallback ? `ok; fallback: ${extra?.fallbackReason || 'tr069-unavailable'}` : 'ok',
+  });
+  return {
+    ok: true,
+    via: 'olt',
+    target: sent.target,
+    message: fallback
+      ? `${sent.message} TR-069 was unavailable, so the OLT reboot was used.`
+      : sent.message,
+    ...(fallback ? { fallback: true, fallbackFrom: 'tr069' as const } : {}),
+  };
+}
+
 export async function rebootSubscriberOnu(opts: {
   subscriberId: number;
   via?: unknown;
   role?: string | null;
   username?: string | null;
-}): Promise<{ ok: true; via: 'tr069' | 'olt'; target: Record<string, unknown>; message: string }> {
+}): Promise<{
+  ok: true;
+  via: 'tr069' | 'olt';
+  target: Record<string, unknown>;
+  message: string;
+  fallback?: boolean;
+  fallbackFrom?: 'tr069';
+}> {
   const actor = String(opts.username || 'staff');
   const sub = loadSubscriber(opts.subscriberId);
   if (!sub) {
@@ -744,43 +1037,64 @@ export async function rebootSubscriberOnu(opts: {
     const tr069Available = !!String(sub.acs_device_id || '').trim();
     // A reboot is a live action: if the ONU cache is cold, poll once so the
     // match can be verified. Drawer/list reads still never poll on their own.
-    if (!collectCachedOnuHits(sub).length && (requested === 'olt' || (requested === 'auto' && !tr069Available))) {
+    if (!collectCachedOnuHits(sub).length && (requested === 'olt' || requested === 'auto')) {
       await refreshAllOltOnuCaches();
     }
     const match = decideOnuMatch(collectCachedOnuHits(sub));
     const oltAvailable = match.ok && match.hit.cgiConfigured;
+    const cooldownKeys = rebootCooldownKeys({
+      subscriberId: sub.id,
+      oltId: match.ok ? match.hit.oltId : null,
+      ponId: match.ok ? match.hit.onu.ponId : null,
+      onuId: match.ok ? match.hit.onu.onuId : null,
+    });
+    assertRebootCooldown(cooldownKeys);
+
+    const tr069Online = requested === 'auto' && tr069Available ? await tr069OnlineForReboot(sub) : tr069Available;
+    if (requested === 'auto' && tr069Available && !tr069Online && oltAvailable && match.ok) {
+      via = 'olt';
+      markCooldown(rebootCooldownUntil, cooldownKeys, ONU_REBOOT_COOLDOWN_MS);
+      return await finishOltReboot(sub, match, actor, {
+        fallbackFrom: 'tr069',
+        fallbackReason: 'tr069-offline',
+      });
+    }
+
     via = chooseVia(requested, tr069Available, oltAvailable);
+    markCooldown(rebootCooldownUntil, cooldownKeys, ONU_REBOOT_COOLDOWN_MS);
 
     if (via === 'tr069') {
       const deviceId = String(sub.acs_device_id).trim();
-      await rebootAcsDevice(deviceId);
-      const target = { deviceId };
-      writeOnuRebootLog({
-        level: 'info',
-        user: actor,
-        subscriberId: sub.id,
-        username: sub.username,
-        via,
-        target: `acs ${deviceId}`,
-        outcome: 'ok',
-      });
-      return { ok: true, via, target, message: `TR-069 reboot queued for ${deviceId}.` };
+      try {
+        await rebootAcsDevice(deviceId);
+        const target = { deviceId };
+        writeOnuRebootLog({
+          level: 'info',
+          user: actor,
+          subscriberId: sub.id,
+          username: sub.username,
+          via,
+          target: `acs ${deviceId}`,
+          outcome: 'ok',
+        });
+        return { ok: true, via, target, message: `TR-069 reboot queued for ${deviceId}.` };
+      } catch (tr069Err: unknown) {
+        if (requested === 'auto' && oltAvailable && match.ok) {
+          via = 'olt';
+          const reason = tr069Err instanceof Error ? tr069Err.message : 'tr069-reboot-failed';
+          return await finishOltReboot(sub, match, actor, {
+            fallbackFrom: 'tr069',
+            fallbackReason: reason,
+          });
+        }
+        throw tr069Err;
+      }
     }
 
     if (!match.ok) {
       throw new SubscriberNetworkError(match.reason, 400, match.ambiguous ? 'onu-ambiguous' : 'onu-unmatched');
     }
-    const sent = await rebootViaOlt(match.hit);
-    writeOnuRebootLog({
-      level: 'info',
-      user: actor,
-      subscriberId: sub.id,
-      username: sub.username,
-      via,
-      target: `${match.hit.oltName} PON ${match.hit.onu.ponId} ONU ${match.hit.onu.onuId} MAC ${match.hit.onu.mac}`,
-      outcome: 'ok',
-    });
-    return { ok: true, via, target: sent.target, message: sent.message };
+    return await finishOltReboot(sub, match, actor);
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : 'onu-reboot-failed';
     writeOnuRebootLog({
@@ -863,12 +1177,30 @@ export async function rebootOltOnuByIndex(opts: {
       );
     }
 
+    const cooldownKeys = rebootCooldownKeys({
+      subscriberId: cachedOnu?.subscriber?.id ?? null,
+      oltId: Number(access.id || opts.oltId),
+      ponId: opts.ponId,
+      onuId: opts.onuId,
+    });
+    assertRebootCooldown(cooldownKeys);
+
+    markCooldown(
+      rebootCooldownUntil,
+      rebootCooldownKeys({
+        subscriberId: cachedOnu?.subscriber?.id ?? null,
+        oltId: Number(access.id || opts.oltId),
+        ponId: opts.ponId,
+        onuId: opts.onuId,
+      }),
+      ONU_REBOOT_COOLDOWN_MS
+    );
     const result = await rebootOltOnu(conn, {
       ponId: opts.ponId,
       onuId: opts.onuId,
       expectedMac: opts.expectedMac,
     });
-    invalidateOnuCache(opts.oltId);
+    markOnuCacheStale(opts.oltId);
     const target = {
       oltId: Number(access.id || opts.oltId),
       oltName,
