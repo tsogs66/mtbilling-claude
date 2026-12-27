@@ -13,6 +13,7 @@ import Layout from '../components/Layout';
 import OpticalRxBadge from '../components/OpticalRxBadge';
 import InlineOnuRebootButton from '../components/InlineOnuRebootButton';
 import SubscriberInfoDrawer from '../components/SubscriberInfoDrawer';
+import PollOltsControls from '../components/PollOltsControls';
 import {
   Card,
   EmptyState,
@@ -21,8 +22,10 @@ import {
   SearchInput,
   StatTile,
   TabPills,
+  Toast,
 } from '../components/ui';
 import { api } from '../api';
+import { opticalHealthBucket } from '../lib/opticalHealth';
 
 type Optical = { rxDbm: number; rxHealth: string; source: string; updatedAt?: string | null; stale?: boolean } | null;
 
@@ -68,6 +71,7 @@ type NapBox = {
 type GroupedPayload = {
   naps: NapBox[];
   unassigned: NapSubscriber[];
+  opticalCacheUpdatedAt?: string | null;
   summary: {
     napCount: number;
     assignedSubscribers: number;
@@ -82,20 +86,8 @@ type GroupedPayload = {
 
 type QuickFilter = 'all' | 'offline' | 'weak';
 
-function opticalBucket(optical: Optical): 'good' | 'warn' | 'critical' | 'unknown' {
-  if (!optical || optical.rxDbm == null || !Number.isFinite(Number(optical.rxDbm))) return 'unknown';
-  const raw = String(optical.rxHealth || '').trim().toLowerCase();
-  if (raw === 'ok' || raw === 'good') return 'good';
-  if (raw === 'warn' || raw === 'warning') return 'warn';
-  if (raw === 'crit' || raw === 'critical') return 'critical';
-  const rx = Number(optical.rxDbm);
-  if (rx < -30 || rx > 0) return 'critical';
-  if (rx < -27 || rx > -3) return 'warn';
-  return 'good';
-}
-
 function isWeak(optical: Optical) {
-  const bucket = opticalBucket(optical);
+  const bucket = opticalHealthBucket(optical);
   return bucket === 'warn' || bucket === 'critical';
 }
 
@@ -178,9 +170,9 @@ function SubscriberRow({
             </span>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1 shrink-0 pt-0.5">
+        <span className="inline-flex items-center gap-0.5 shrink-0 pt-0.5">
           <span className="md:hidden">
-            <OpticalRxBadge optical={sub.optical} />
+            <OpticalRxBadge optical={sub.optical} showSource={false} />
           </span>
           <InlineOnuRebootButton subscriberId={sub.id} subscriberName={sub.name} compact />
         </span>
@@ -199,6 +191,12 @@ export default function NapBoxes() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [unassignedOpen, setUnassignedOpen] = useState(false);
   const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
+  const [toast, setToast] = useState('');
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(''), 5000);
+  };
 
   const load = () => {
     setBusy(true);
@@ -302,7 +300,7 @@ export default function NapBoxes() {
         infoTopic="naps"
         info={
           <p>
-            Subscribers grouped by NAP box and PLC port. Optical RX is the last cached ONU reading; open a subscriber to refresh live optics or reboot the ONU.
+            Subscribers grouped by NAP box and PLC port. Optical RX is the last cached ONU reading.
           </p>
         }
         actions={
@@ -379,7 +377,7 @@ export default function NapBoxes() {
               </select>
             ) : null}
           </div>
-          <div className="flex flex-col sm:flex-row gap-2 sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2">
             <TabPills
               tabs={[
                 { key: 'all', label: 'All' },
@@ -389,13 +387,20 @@ export default function NapBoxes() {
               active={quick}
               onChange={setQuick}
             />
-            <div className="flex gap-2">
-              <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={expandAll}>
-                Expand all
-              </button>
-              <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={collapseAll}>
-                Collapse all
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <PollOltsControls
+                cacheUpdatedAt={data?.opticalCacheUpdatedAt}
+                onPolled={() => load()}
+                onMessage={showToast}
+              />
+              <div className="flex gap-2 ml-auto">
+                <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={expandAll}>
+                  Expand all
+                </button>
+                <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={collapseAll}>
+                  Collapse all
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -518,6 +523,7 @@ export default function NapBoxes() {
       ) : null}
 
       <SubscriberInfoDrawer subscriberId={infoSubscriberId} onClose={() => setInfoSubscriberId(null)} />
+      <Toast message={toast} />
     </Layout>
   );
 }

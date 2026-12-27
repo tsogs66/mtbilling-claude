@@ -86,6 +86,7 @@ export type SubscriberNetworkPayload = {
   rx_rate: number | null;
   tx_rate: number | null;
   olt: SubscriberNetworkOlt | null;
+  oltMatch?: 'matched' | 'ambiguous' | 'none' | string;
   tr069: SubscriberNetworkTr069 | null;
   optical: {
     rxDbm: number | null;
@@ -413,6 +414,10 @@ export function SubscriberNetworkDetails({
                 <Kv label="Uptime">{formatUptimeSec(data.olt.uptime)}</Kv>
                 <Kv label="Match">{[data.olt.matchedVia, data.olt.matchRule].filter(Boolean).join(' · ') || '—'}</Kv>
               </div>
+            ) : data.oltMatch === 'ambiguous' ? (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                Multiple ONUs matched this subscriber&apos;s MAC or serial, so OLT reboot is disabled for safety. Confirm the CPE MAC and ONU serial on the subscriber record, then refresh.
+              </p>
             ) : (
               <p className="text-xs text-slate-400">No OLT match</p>
             )}
