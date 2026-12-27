@@ -256,6 +256,41 @@ function portalUserFromToken(token: string): any | null {
   return row;
 }
 
+/** True when this transaction belongs to the subscriber directly, via invoice, or via pay link. */
+export function subscriberOwnsTransaction(pppoeUserId: number, txId: number): boolean {
+  const tx = db
+    .prepare(
+      `SELECT id, pppoe_user_id AS pppoeUserId, invoice_id AS invoiceId, payment_link_id AS paymentLinkId
+       FROM transactions WHERE id = ?`
+    )
+    .get(txId) as
+    | { id: number; pppoeUserId?: number | null; invoiceId?: number | null; paymentLinkId?: number | null }
+    | undefined;
+  if (!tx) return false;
+  if (Number(tx.pppoeUserId) === Number(pppoeUserId)) return true;
+  if (tx.invoiceId) {
+    const inv = db.prepare('SELECT pppoe_user_id AS uid FROM invoices WHERE id = ?').get(tx.invoiceId) as
+      | { uid?: number | null }
+      | undefined;
+    if (inv && Number(inv.uid) === Number(pppoeUserId)) return true;
+  }
+  if (tx.paymentLinkId) {
+    const link = db
+      .prepare('SELECT pppoe_user_id AS uid FROM payment_links WHERE id = ?')
+      .get(tx.paymentLinkId) as { uid?: number | null } | undefined;
+    if (link && Number(link.uid) === Number(pppoeUserId)) return true;
+  }
+  const viaInvoicePay = db
+    .prepare(
+      `SELECT 1 AS ok FROM invoice_payments ip
+       JOIN invoices i ON i.id = ip.invoice_id
+       WHERE ip.transaction_id = ? AND i.pppoe_user_id = ?
+       LIMIT 1`
+    )
+    .get(txId, pppoeUserId) as { ok: number } | undefined;
+  return !!viaInvoicePay;
+}
+
 function requirePortal(req: Request, res: Response): any | null {
   const token = String(
     req.headers['x-portal-token'] || (req.body as any)?.token || req.query.token || ''
@@ -856,29 +891,108 @@ export function registerPortalExtraRoutes(publicPortalRouter: Router, ispOpsRout
          WHERE i.pppoe_user_id = ?
          ORDER BY ip.id DESC LIMIT 40`
       )
-      .all(sess.uid);
+      .all(sess.uid) as any[];
     const txPayments = db
       .prepare(
-        `SELECT id AS transactionId, amount, type, created_at AS paidAt, receipt_json AS receiptJson
-         FROM transactions WHERE pppoe_user_id = ? ORDER BY id DESC LIMIT 40`
+        `SELECT t.id AS transactionId, t.amount, t.type, t.created_at AS paidAt, t.receipt_json AS receiptJson,
+                t.or_number AS orNumber, t.method, t.channel, t.invoice_id AS invoiceId, t.reversed_at AS reversedAt
+         FROM transactions t
+         WHERE t.pppoe_user_id = ?
+            OR t.id IN (
+              SELECT ip.transaction_id FROM invoice_payments ip
+              JOIN invoices i ON i.id = ip.invoice_id
+              WHERE i.pppoe_user_id = ? AND ip.transaction_id IS NOT NULL
+            )
+            OR t.invoice_id IN (SELECT id FROM invoices WHERE pppoe_user_id = ?)
+         ORDER BY t.id DESC LIMIT 40`
       )
-      .all(sess.uid);
-    res.json({ invoicePayments: payments, transactions: txPayments });
+      .all(sess.uid, sess.uid, sess.uid) as any[];
+    const proofs = db
+      .prepare(
+        `SELECT id, amount, months, status, pay_channel AS payChannel, submitted_at AS submittedAt,
+                created_at AS createdAt, reviewed_at AS reviewedAt, review_note AS reviewNote,
+                external_ref AS externalRef
+         FROM payment_links
+         WHERE pppoe_user_id = ? AND status IN ('pending', 'submitted', 'rejected')
+         ORDER BY id DESC LIMIT 20`
+      )
+      .all(sess.uid) as any[];
+
+    const invoiceByTx = new Map<number, { invoiceNumber: string; invoiceId: number }>();
+    for (const p of payments) {
+      const txId = Number(p.transactionId);
+      if (txId) invoiceByTx.set(txId, { invoiceNumber: p.invoiceNumber, invoiceId: p.invoiceId });
+    }
+    const seenTx = new Set<number>();
+    const items: any[] = [];
+    for (const t of txPayments) {
+      const txId = Number(t.transactionId);
+      if (!txId || seenTx.has(txId)) continue;
+      seenTx.add(txId);
+      const inv = invoiceByTx.get(txId);
+      items.push({
+        key: `tx-${txId}`,
+        kind: 'payment',
+        amount: t.amount,
+        method: t.method || t.channel || t.type || 'payment',
+        paidAt: t.paidAt,
+        transactionId: txId,
+        invoiceNumber: inv?.invoiceNumber || null,
+        invoiceId: inv?.invoiceId || t.invoiceId || null,
+        orNumber: t.orNumber || null,
+        status: t.reversedAt ? 'reversed' : 'paid',
+        canReceipt: !t.reversedAt,
+      });
+    }
+    for (const p of payments) {
+      const txId = Number(p.transactionId) || 0;
+      if (txId && seenTx.has(txId)) continue;
+      items.push({
+        key: `ip-${p.id}`,
+        kind: 'payment',
+        amount: p.amount,
+        method: p.method || 'payment',
+        paidAt: p.paidAt,
+        transactionId: txId || null,
+        invoiceNumber: p.invoiceNumber,
+        invoiceId: p.invoiceId,
+        orNumber: null,
+        status: 'paid',
+        canReceipt: !!txId,
+      });
+    }
+    for (const proof of proofs) {
+      items.push({
+        key: `proof-${proof.id}`,
+        kind: 'proof',
+        amount: proof.amount,
+        method: proof.payChannel || 'manual',
+        paidAt: proof.submittedAt || proof.createdAt,
+        transactionId: null,
+        invoiceNumber: null,
+        status: proof.status,
+        reviewNote: proof.reviewNote || null,
+        rejectionReason: proof.status === 'rejected' ? proof.reviewNote || null : null,
+        externalRef: proof.externalRef || null,
+        canReceipt: false,
+      });
+    }
+    items.sort((a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0));
+    res.json({ invoicePayments: payments, transactions: txPayments, proofs, items });
   });
 
   publicPortalRouter.get('/public/portal/receipts/:txId', async (req, res) => {
     const sess = requirePortal(req, res);
     if (!sess) return;
     const txId = Number(req.params.txId);
-    const tx = db.prepare('SELECT id, pppoe_user_id FROM transactions WHERE id = ?').get(txId) as
-      | { id: number; pppoe_user_id?: number }
-      | undefined;
-    if (!tx || Number(tx.pppoe_user_id) !== Number(sess.uid)) {
+    if (!txId) return res.status(400).json({ error: 'Invalid receipt' });
+    if (!subscriberOwnsTransaction(Number(sess.uid), txId)) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
     const { getTransactionReceipt } = await import('./billing.js');
     const receipt = getTransactionReceipt(txId);
-    res.json({ receipt, transactionId: txId });
+    if (!receipt) return res.status(404).json({ error: 'Receipt not found' });
+    res.json({ receipt, transactionId: txId, orNumber: receipt.orNumber || null });
   });
 
   // ── Add-ons / promos ──────────────────────────────────────────────────────

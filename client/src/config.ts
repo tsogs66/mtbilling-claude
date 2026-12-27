@@ -70,6 +70,39 @@ export function getHttpOrigin(): string {
   return window.location.origin;
 }
 
+function isLoopbackOrCapacitorOrigin(origin: string): boolean {
+  const raw = String(origin || '').trim();
+  if (!raw) return true;
+  if (/^capacitor:/i.test(raw) || /^ionic:/i.test(raw)) return true;
+  try {
+    const u = new URL(raw);
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+  } catch {
+    return /localhost|127\.0\.0\.1/i.test(raw);
+  }
+}
+
+/**
+ * Public origin for payment-provider return URLs.
+ * Capacitor / Android WebView reports https://localhost or capacitor://localhost,
+ * so native apps must use the configured panel URL instead.
+ */
+export function getPublicOrigin(): string {
+  const configured = getHttpOrigin().replace(/\/$/, '');
+  if (configured.startsWith('http') && !isLoopbackOrCapacitorOrigin(configured)) {
+    return configured;
+  }
+  const stored = getStoredServerUrl();
+  if (stored) return stored;
+  const envBase = String(import.meta.env.VITE_API_BASE || '').trim();
+  if (envBase) return normalizeServerUrl(envBase);
+  const loc = typeof window !== 'undefined' ? String(window.location.origin || '').replace(/\/$/, '') : '';
+  if (isNativeApp() || isLoopbackOrCapacitorOrigin(loc)) {
+    return stored || configured || loc;
+  }
+  return (configured.startsWith('http') ? configured : loc).replace(/\/$/, '');
+}
+
 /** WebSocket base for terminal (ws/wss + host). */
 export function getWsUrl(path: string): string {
   const origin = getHttpOrigin();

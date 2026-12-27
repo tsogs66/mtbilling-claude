@@ -18,10 +18,13 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Printer,
 } from 'lucide-react';
 import { peso } from '../../api';
 import { getApiBase } from '../../config';
 import { HUAWEI_ONT_GUIDES } from '../../lib/huaweiOntGuides';
+import ReceiptPrintModal from '../ReceiptPrintModal';
+import type { PaymentReceipt } from '../../lib/receiptPrint';
 
 const TOKEN_KEY = 'mt_portal_token';
 
@@ -512,35 +515,99 @@ const PAYMENT_HISTORY_PREVIEW = 5;
  * Body only — no <Section> wrapper, because this renders inside the portal's
  * tabbed Billing container which supplies its own heading.
  */
+function proofStatusLabel(status?: string | null) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'submitted') return 'Awaiting review';
+  if (s === 'rejected') return 'Rejected';
+  if (s === 'pending') return 'Pending';
+  if (s === 'reversed') return 'Reversed';
+  if (s === 'paid') return 'Paid';
+  return status || '';
+}
+
+function proofStatusClass(status?: string | null) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'paid') return 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/35';
+  if (s === 'rejected' || s === 'reversed') return 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/35';
+  if (s === 'submitted' || s === 'pending') return 'bg-amber-500/20 text-amber-100 ring-1 ring-amber-400/35';
+  return 'bg-white/10 text-slate-300 ring-1 ring-white/15';
+}
+
+function mergePaymentHistory(d: any): any[] {
+  if (Array.isArray(d?.items) && d.items.length) return d.items.slice(0, 40);
+  const seen = new Set<number>();
+  const tx = (d.transactions || []).map((t: any) => {
+    const id = Number(t.transactionId);
+    if (id) seen.add(id);
+    return {
+      key: `tx-${t.transactionId}`,
+      kind: 'payment',
+      amount: t.amount,
+      method: t.method || t.type || 'payment',
+      paidAt: t.paidAt,
+      transactionId: t.transactionId,
+      invoiceNumber: null,
+      orNumber: t.orNumber || null,
+      status: t.reversedAt ? 'reversed' : 'paid',
+      canReceipt: !t.reversedAt,
+    };
+  });
+  const inv = (d.invoicePayments || [])
+    .filter((p: any) => {
+      const id = Number(p.transactionId);
+      return !id || !seen.has(id);
+    })
+    .map((p: any) => ({
+      key: `ip-${p.id}`,
+      kind: 'payment',
+      amount: p.amount,
+      method: p.method || 'payment',
+      paidAt: p.paidAt,
+      transactionId: p.transactionId,
+      invoiceNumber: p.invoiceNumber,
+      status: 'paid',
+      canReceipt: !!p.transactionId,
+    }));
+  const proofs = (d.proofs || []).map((p: any) => ({
+    key: `proof-${p.id}`,
+    kind: 'proof',
+    amount: p.amount,
+    method: p.payChannel || 'manual',
+    paidAt: p.submittedAt || p.createdAt,
+    status: p.status,
+    rejectionReason: p.status === 'rejected' ? p.reviewNote || p.rejectionReason : null,
+    canReceipt: false,
+  }));
+  return [...tx, ...inv, ...proofs]
+    .sort((a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0))
+    .slice(0, 40);
+}
+
 export function PortalPaymentHistoryBody() {
   const [rows, setRows] = useState<any[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState<number | null>(null);
+  const [receiptErr, setReceiptErr] = useState('');
   useEffect(() => {
     void portalFetch('/public/portal/payments')
-      .then((d) => {
-        const tx = (d.transactions || []).map((t: any) => ({
-          key: `tx-${t.transactionId}`,
-          amount: t.amount,
-          method: t.type || 'payment',
-          paidAt: t.paidAt,
-          transactionId: t.transactionId,
-          invoiceNumber: null,
-        }));
-        const inv = (d.invoicePayments || []).map((p: any) => ({
-          key: `ip-${p.id}`,
-          amount: p.amount,
-          method: p.method || 'payment',
-          paidAt: p.paidAt,
-          transactionId: p.transactionId,
-          invoiceNumber: p.invoiceNumber,
-        }));
-        const merged = [...tx, ...inv].sort(
-          (a, b) => Date.parse(b.paidAt || 0) - Date.parse(a.paidAt || 0)
-        );
-        setRows(merged.slice(0, 30));
-      })
+      .then((d) => setRows(mergePaymentHistory(d)))
       .catch(() => {});
   }, []);
+
+  const openReceipt = async (txId: number) => {
+    setReceiptErr('');
+    setReceiptBusy(txId);
+    try {
+      const data = await portalFetch(`/public/portal/receipts/${txId}`);
+      if (!data?.receipt) throw new Error('Receipt not found');
+      setReceipt(data.receipt);
+    } catch (e: any) {
+      setReceiptErr(e.message || 'Could not load receipt');
+    } finally {
+      setReceiptBusy(null);
+    }
+  };
 
   const visible = expanded ? rows : rows.slice(0, PAYMENT_HISTORY_PREVIEW);
   const hidden = rows.length - visible.length;
@@ -549,19 +616,50 @@ export function PortalPaymentHistoryBody() {
     <>
       <ul className="space-y-2">
         {visible.map((r) => (
-          <li key={r.key} className="flex items-center justify-between gap-2 rounded-xl border border-white/10 px-3 py-2">
+          <li
+            key={r.key}
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-white/10 px-3 py-2.5"
+          >
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-white tabular-nums">{peso(r.amount)}</div>
-              <div className="text-[11px] text-portal-dim">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-sm font-semibold text-white tabular-nums">{peso(r.amount)}</div>
+                {r.status && r.status !== 'paid' && (
+                  <span className={`text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full ${proofStatusClass(r.status)}`}>
+                    {proofStatusLabel(r.status)}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-portal-dim leading-snug">
                 {String(r.paidAt || '').replace('T', ' ').slice(0, 16)}
                 {r.invoiceNumber ? ` · ${r.invoiceNumber}` : ''}
                 {r.method ? ` · ${r.method}` : ''}
+                {r.orNumber ? ` · ${r.orNumber}` : ''}
               </div>
+              {r.rejectionReason && (
+                <div className="text-[11px] text-rose-200 mt-1 leading-snug">Reason: {r.rejectionReason}</div>
+              )}
             </div>
+            {r.canReceipt && r.transactionId ? (
+              <button
+                type="button"
+                onClick={() => void openReceipt(Number(r.transactionId))}
+                disabled={receiptBusy === Number(r.transactionId)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/10 hover:bg-white/15 text-white px-3 py-2 min-h-[40px] text-xs font-semibold shrink-0 w-full sm:w-auto"
+              >
+                {receiptBusy === Number(r.transactionId) ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Printer size={14} />
+                )}
+                View / Print / Share
+                {r.orNumber ? ` · ${r.orNumber}` : ' receipt'}
+              </button>
+            ) : null}
           </li>
         ))}
         {!rows.length && <li className="text-sm text-portal-dim">No payments yet.</li>}
       </ul>
+      {receiptErr && <p className="text-xs text-rose-300 mt-2">{receiptErr}</p>}
       {rows.length > PAYMENT_HISTORY_PREVIEW && (
         <button
           type="button"
@@ -579,6 +677,7 @@ export function PortalPaymentHistoryBody() {
       {hidden > 0 && !expanded && (
         <p className="text-[11px] text-portal-dim mt-1 text-center">{hidden} more not shown</p>
       )}
+      {receipt && <ReceiptPrintModal receipt={receipt} onClose={() => setReceipt(null)} appearance="portal" />}
     </>
   );
 }

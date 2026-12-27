@@ -105,7 +105,7 @@ function portalPaymentLinkForUser(userId: number) {
        WHERE pppoe_user_id = ?
          AND status IN ('pending', 'submitted', 'rejected')
          AND (status != 'pending' OR datetime(expires_at) > datetime('now'))
-       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END, id DESC
+       ORDER BY CASE status WHEN 'submitted' THEN 0 WHEN 'pending' THEN 1 WHEN 'rejected' THEN 2 ELSE 3 END, id DESC
        LIMIT 1`
     )
     .get(userId) as any;
@@ -1903,9 +1903,7 @@ publicPortalRouter.get('/public/portal/me', (req, res) => {
        WHERE pppoe_user_id = ? AND status NOT IN ('completed','cancelled') ORDER BY id DESC LIMIT 10`
     )
     .all(sess.uid);
-  const balance = (invoices as any[])
-    .filter((i) => ['unpaid', 'partial', 'overdue'].includes(i.status))
-    .reduce((s, i) => s + (Number(i.amount) - Number(i.amount_paid)), 0);
+  const balance = openInvoiceBalanceForUser(sess.uid);
   const company = db
     .prepare(
       `SELECT name, phone, email, address, logo, gcash_number, maya_number, payment_instructions

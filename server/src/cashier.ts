@@ -478,13 +478,20 @@ cashierRouter.get('/merchant/recent', requireCashier, (req: AuthedRequest, res) 
               u.subscription_due AS subscriptionDue,
               cc.collection_type AS collectionType,
               cc.status AS collectibleStatus,
-              cc.id AS collectibleId
+              cc.id AS collectibleId,
+              t.id AS transactionId,
+              t.or_number AS orNumber
        FROM payment_links pl
        JOIN pppoe_users u ON u.id = pl.pppoe_user_id
        LEFT JOIN cashier_collectibles cc ON cc.id = (
          SELECT c2.id FROM cashier_collectibles c2
          WHERE c2.payment_link_id = pl.id
          ORDER BY c2.id DESC LIMIT 1
+       )
+       LEFT JOIN transactions t ON t.id = (
+         SELECT t2.id FROM transactions t2
+         WHERE t2.payment_link_id = pl.id AND t2.reversed_at IS NULL
+         ORDER BY t2.id DESC LIMIT 1
        )
        WHERE pl.cashier_user_id = ? AND pl.status = 'paid'
        ORDER BY pl.id DESC LIMIT 40`
@@ -643,6 +650,7 @@ cashierRouter.post('/merchant/collect', requireCashier, async (req: AuthedReques
     if (!userId) return res.status(400).json({ error: 'Select a subscriber' });
     const collectionType =
       String(req.body?.collectionType || '').toLowerCase() === 'online' ? 'online' : 'cash';
+    const headerKey = req.headers['idempotency-key'] || req.headers['Idempotency-Key'];
     const result = await cashierCollectPayment({
       pppoeUserId: userId,
       months: req.body?.months,
@@ -653,10 +661,57 @@ cashierRouter.post('/merchant/collect', requireCashier, async (req: AuthedReques
       proofImage: req.body?.proofImage,
       merchantId: req.body?.merchantId,
       cashier: { id: req.user!.id, username: req.user!.username },
+      idempotencyKey: req.body?.idempotencyKey || (Array.isArray(headerKey) ? headerKey[0] : headerKey) || null,
     });
     res.json(sanitizeMerchantPaymentPayload(result));
   } catch (e: any) {
     res.status(400).json({ error: e?.message || 'Payment failed' });
+  }
+});
+
+/** Merchant: official receipt for a collection this cashier posted. */
+cashierRouter.get('/merchant/receipts/:id', requireCashier, async (req: AuthedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Receipt id required' });
+    const cashierId = Number(req.user!.id);
+    let link = db
+      .prepare(`SELECT * FROM payment_links WHERE id = ? AND cashier_user_id = ?`)
+      .get(id, cashierId) as any;
+    let tx = link
+      ? (db
+          .prepare(
+            `SELECT * FROM transactions
+             WHERE payment_link_id = ? AND reversed_at IS NULL
+             ORDER BY id DESC LIMIT 1`
+          )
+          .get(link.id) as any)
+      : null;
+    if (!link) {
+      tx = db.prepare(`SELECT * FROM transactions WHERE id = ?`).get(id) as any;
+      if (tx?.payment_link_id) {
+        link = db
+          .prepare(`SELECT * FROM payment_links WHERE id = ? AND cashier_user_id = ?`)
+          .get(tx.payment_link_id, cashierId) as any;
+        if (!link) tx = null;
+      } else if (!tx || Number(tx.cashier_user_id) !== cashierId) {
+        tx = null;
+      }
+    }
+    if (!tx) {
+      return res.status(404).json({ error: 'Receipt not found' });
+    }
+    const { getTransactionReceipt } = await import('./billing.js');
+    const receipt = getTransactionReceipt(Number(tx.id));
+    if (!receipt) return res.status(404).json({ error: 'Receipt not found' });
+    res.json({
+      receipt,
+      transactionId: Number(tx.id),
+      paymentLinkId: link?.id || tx.payment_link_id || null,
+      orNumber: receipt.orNumber || tx.or_number || null,
+    });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Could not load receipt' });
   }
 });
 

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Loader2, Printer, Share2 } from 'lucide-react';
 import { Modal } from './ui';
 import { copyTextOrPrompt } from '../lib/clipboard';
@@ -8,16 +8,33 @@ import { isNativeApp } from '../config';
 type Props = {
   receipt: PaymentReceipt;
   onClose: () => void;
+  appearance?: 'staff' | 'portal';
 };
 
-export default function ReceiptPrintModal({ receipt, onClose }: Props) {
+export default function ReceiptPrintModal({ receipt, onClose, appearance = 'staff' }: Props) {
   const native = isNativeApp();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [busy, setBusy] = useState<'share' | 'copy' | 'print' | null>(null);
   const [hint, setHint] = useState('');
+  const [frameHeight, setFrameHeight] = useState(520);
 
   const html = useMemo(() => buildReceiptHtml(receipt, { autoPrint: false }), [receipt]);
   const text = useMemo(() => buildReceiptText(receipt), [receipt]);
+
+  const fitPreview = useCallback(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc) return;
+    const height = Math.max(
+      doc.body?.scrollHeight || 0,
+      doc.documentElement?.scrollHeight || 0,
+      360
+    );
+    setFrameHeight(height + 12);
+  }, []);
+
+  useEffect(() => {
+    setFrameHeight(520);
+  }, [html]);
 
   const share = useCallback(async () => {
     setBusy('share');
@@ -113,20 +130,40 @@ export default function ReceiptPrintModal({ receipt, onClose }: Props) {
       wide
       maxWidth="lg"
       footer={
-        <div className="flex flex-col sm:flex-row flex-wrap gap-2 w-full sm:justify-end">
-          <button type="button" className="btn-secondary w-full sm:w-auto" onClick={onClose} disabled={!!busy}>
+        <div className="flex flex-col sm:flex-row flex-wrap gap-2 w-full sm:justify-end pb-[env(safe-area-inset-bottom)]">
+          <button
+            type="button"
+            className={`${appearance === 'portal' ? 'px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 text-white' : 'btn-secondary'} w-full sm:w-auto min-h-[44px]`}
+            onClick={onClose}
+            disabled={!!busy}
+          >
             Close
           </button>
-          <button type="button" className="btn-secondary w-full sm:w-auto inline-flex items-center justify-center gap-2" onClick={copy} disabled={!!busy}>
+          <button
+            type="button"
+            className={`${appearance === 'portal' ? 'px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 text-white' : 'btn-secondary'} w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2`}
+            onClick={copy}
+            disabled={!!busy}
+          >
             {busy === 'copy' ? <Loader2 size={16} className="animate-spin" /> : <Copy size={16} />}
-            Copy text
+            Copy receipt
           </button>
-          <button type="button" className="btn-primary w-full sm:w-auto inline-flex items-center justify-center gap-2" onClick={share} disabled={!!busy}>
+          <button
+            type="button"
+            className={`${appearance === 'portal' ? 'px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-sky-600 text-white' : 'btn-primary'} w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2`}
+            onClick={share}
+            disabled={!!busy}
+          >
             {busy === 'share' ? <Loader2 size={16} className="animate-spin" /> : <Share2 size={16} />}
-            Share to printer
+            Share
           </button>
           {!native && (
-            <button type="button" className="btn-secondary w-full sm:w-auto inline-flex items-center justify-center gap-2" onClick={print} disabled={!!busy}>
+            <button
+              type="button"
+              className={`${appearance === 'portal' ? 'px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 text-white' : 'btn-secondary'} w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2`}
+              onClick={print}
+              disabled={!!busy}
+            >
               {busy === 'print' ? <Loader2 size={16} className="animate-spin" /> : <Printer size={16} />}
               Print
             </button>
@@ -137,17 +174,22 @@ export default function ReceiptPrintModal({ receipt, onClose }: Props) {
       {hint && (
         <div className="text-sm text-slate-600 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2 mb-3">{hint}</div>
       )}
-      <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-100 max-h-[min(52dvh,420px)] overflow-y-auto">
+      {receipt.orNumber && (
+        <div className="text-sm font-semibold text-slate-800 mb-3">Official receipt: {receipt.orNumber}</div>
+      )}
+      <div className="rounded-xl border border-slate-200 overflow-hidden bg-white max-h-[min(62dvh,640px)] overflow-y-auto">
         <iframe
           ref={iframeRef}
           title="Receipt preview"
           srcDoc={html}
-          className="w-full min-h-[320px] bg-white border-0"
-          sandbox="allow-same-origin"
+          onLoad={fitPreview}
+          style={{ height: frameHeight }}
+          className="w-full bg-white border-0 block"
+          sandbox="allow-same-origin allow-modals"
         />
       </div>
       <p className="text-xs text-slate-400 mt-3 leading-relaxed">
-        PC: 58mm paper, scale 100%, margins none. Content is inset for POS-5890U-L.
+        PC: 58mm paper, scale 100%, margins none. Content is inset for POS-5890U-L. On phones and tablets, use Share or Copy receipt.
       </p>
     </Modal>
   );
