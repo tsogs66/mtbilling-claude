@@ -377,7 +377,7 @@ export default function NapBoxes() {
               </select>
             ) : null}
           </div>
-          <div className="flex flex-col sm:flex-row gap-2 sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2">
             <TabPills
               tabs={[
                 { key: 'all', label: 'All' },
@@ -387,18 +387,20 @@ export default function NapBoxes() {
               active={quick}
               onChange={setQuick}
             />
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <PollOltsControls
                 cacheUpdatedAt={data?.opticalCacheUpdatedAt}
                 onPolled={() => load()}
                 onMessage={showToast}
               />
-              <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={expandAll}>
-                Expand all
-              </button>
-              <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={collapseAll}>
-                Collapse all
-              </button>
+              <div className="flex gap-2 ml-auto">
+                <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={expandAll}>
+                  Expand all
+                </button>
+                <button type="button" className="btn-secondary text-xs py-1.5" data-allow-write onClick={collapseAll}>
+                  Collapse all
+                </button>
+              </div>
             </div>
           </div>
         </div>
