@@ -140,8 +140,8 @@ const HEALTH_TONE: Record<HealthStatus, string> = {
   healthy: 'bg-emerald-50 text-emerald-800 ring-emerald-200/80',
   'needs-attention': 'bg-amber-50 text-amber-800 ring-amber-200/80',
   unhealthy: 'bg-rose-50 text-rose-800 ring-rose-200/80',
-  offline: 'bg-slate-200 text-slate-700 ring-slate-300/80',
-  unknown: 'bg-slate-100 text-slate-500 ring-slate-200/80',
+  offline: 'bg-slate-600 text-white ring-slate-400/70',
+  unknown: 'bg-slate-500/25 text-slate-200 ring-slate-400/50',
 };
 
 function parseHealth(raw: string | null): HealthStatus | 'all' {
@@ -391,7 +391,7 @@ export default function OpticalHealth() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
   const [infoSubscriberId, setInfoSubscriberId] = useState<number | null>(null);
-  const [stripOpen, setStripOpen] = useState(true);
+  const [stripOpen, setStripOpen] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 768));
   const [sortKey, setSortKey] = useState<SortKey>('health');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -522,6 +522,7 @@ export default function OpticalHealth() {
           <button
             type="button"
             className="btn-secondary shrink-0 inline-flex items-center gap-1.5"
+            data-allow-write
             onClick={() => downloadFilteredCsv(visible)}
             disabled={!visible.length}
           >
@@ -535,7 +536,7 @@ export default function OpticalHealth() {
       {error ? (
         <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-2">
           <span>{error}</span>
-          <button type="button" className="btn-secondary text-xs py-1" onClick={() => void load()}>
+          <button type="button" className="btn-secondary text-xs py-1" data-allow-write onClick={() => void load()}>
             Retry
           </button>
         </div>
