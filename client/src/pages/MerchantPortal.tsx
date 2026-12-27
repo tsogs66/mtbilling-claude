@@ -3,13 +3,15 @@ import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   LogOut, Search, Upload, CheckCircle2, Loader2, Palette, KeyRound, Wallet, ArrowLeft, Send,
-  Download, Share, X, CloudOff, ArrowRightLeft, Ban,
+  Download, Share, X, CloudOff, ArrowRightLeft, Ban, Printer,
 } from 'lucide-react';
 import { api, publicApi, peso } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useCompany } from '../context/CompanyContext';
 import Logo from '../components/Logo';
 import QrphLogo from '../components/QrphLogo';
+import ReceiptPrintModal from '../components/ReceiptPrintModal';
+import type { PaymentReceipt } from '../lib/receiptPrint';
 import { MatrixRain } from '../components/portal/MatrixRain';
 import { OrbitalNetwork } from '../components/themes/OrbitalNetwork';
 import { usePortalInstall, type PortalThemeId } from '../lib/portalInstall';
@@ -18,6 +20,7 @@ import {
   listPending,
   flush as flushOfflineQueue,
   isNetworkFailure,
+  newMerchantIdempotencyKey,
 } from '../lib/merchantOfflineQueue';
 
 function PortalBackdrop({ theme }: { theme: PortalThemeId }) {
@@ -127,6 +130,10 @@ export default function MerchantPortal() {
     danger?: boolean;
     run: () => Promise<void>;
   }>(null);
+  const [collectConfirm, setCollectConfirm] = useState(false);
+  const [collectIdempotencyKey, setCollectIdempotencyKey] = useState('');
+  const [receiptPreview, setReceiptPreview] = useState<PaymentReceipt | null>(null);
+  const [receiptBusyId, setReceiptBusyId] = useState<number | null>(null);
 
   const { showInstallButton, installed, iosHint, dismissIosHint, install } = usePortalInstall(theme, 'merchant');
 
@@ -366,14 +373,63 @@ export default function MerchantPortal() {
     }
   };
 
-  const collect = async (e: React.FormEvent) => {
+  const collectMethodLabel = () => {
+    if (collectionType === 'paymongo') return 'PayMongo';
+    if (collectionType === 'online') return String(channel || 'gcash').toUpperCase();
+    return 'Cash';
+  };
+
+  const requestCollectConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
     if (collectionType === 'paymongo') {
-      await startPaymongo();
+      void startPaymongo();
       return;
     }
+    setCollectIdempotencyKey(newMerchantIdempotencyKey());
+    setCollectConfirm(true);
+  };
+
+  const refreshAfterCollect = async () => {
+    try {
+      const recentR = await api.get('/merchant/recent');
+      setRecent(recentR.data.payments || []);
+    } catch {
+      /* payment already posted — never treat a refresh failure as a collect failure */
+    }
+    try {
+      await loadCollectibles();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const openMerchantReceipt = async (payment: { id?: number; transactionId?: number; receipt?: PaymentReceipt | null }) => {
+    if (payment.receipt) {
+      setReceiptPreview(payment.receipt);
+      return;
+    }
+    const lookupId = Number(payment.id || payment.transactionId);
+    if (!lookupId) {
+      show('Receipt is not available for this collection yet');
+      return;
+    }
+    setReceiptBusyId(lookupId);
+    try {
+      const r = await api.get(`/merchant/receipts/${lookupId}`);
+      if (!r.data?.receipt) throw new Error('Receipt not found');
+      setReceiptPreview(r.data.receipt);
+    } catch (err: any) {
+      show(err?.response?.data?.error || err?.message || 'Could not load receipt');
+    } finally {
+      setReceiptBusyId(null);
+    }
+  };
+
+  const collect = async () => {
+    if (!selected) return;
     setCollectBusy(true);
+    const idempotencyKey = collectIdempotencyKey || newMerchantIdempotencyKey();
     const payload = {
       userId: selected.id,
       months,
@@ -382,29 +438,20 @@ export default function MerchantPortal() {
       reference,
       merchantId: collectionType === 'cash' && merchantId ? Number(merchantId) : null,
       proofImage: proof,
+      idempotencyKey,
     };
+    let posted: any = null;
     try {
-      const r = await api.post('/merchant/collect', payload);
-      const nextDue = String(r.data.subscriptionDue || r.data.payment?.subscriptionDue || '').slice(0, 10);
-      const prevDue = String(r.data.previousDue || r.data.payment?.previousDue || '').slice(0, 10);
-      const postedMonths = Number(r.data.months) || months;
-      show(
-        `Payment posted (${collectionType === 'online' ? 'online' : 'cash'}): ${peso(r.data.amount)} · ${postedMonths} mo for ${selected.username}. Next due ${nextDue || 'updated'}${prevDue ? ` (was ${prevDue})` : ''}.`
-      );
-      setSelected(null);
-      setQ('');
-      setHits([]);
-      setReference('');
-      setProof(null);
-      setMonths(1);
-      const recentR = await api.get('/merchant/recent');
-      setRecent(recentR.data.payments || []);
-      await loadCollectibles();
+      const r = await api.post('/merchant/collect', payload, {
+        headers: { 'Idempotency-Key': idempotencyKey },
+      });
+      posted = r.data;
     } catch (err: any) {
       if (isNetworkFailure(err)) {
         await enqueueOffline({ type: 'collect', payload });
         await refreshOfflineCount();
         show('Saved offline — will sync when online');
+        setCollectConfirm(false);
         setSelected(null);
         setQ('');
         setHits([]);
@@ -414,9 +461,31 @@ export default function MerchantPortal() {
       } else {
         show(err?.response?.data?.error || 'Payment failed');
       }
-    } finally {
       setCollectBusy(false);
+      return;
     }
+
+    const nextDue = String(posted.subscriptionDue || posted.payment?.subscriptionDue || '').slice(0, 10);
+    const prevDue = String(posted.previousDue || posted.payment?.previousDue || '').slice(0, 10);
+    const postedMonths = Number(posted.months) || months;
+    const postedName = selected.username;
+    show(
+      `Payment posted (${collectionType === 'online' ? 'online' : 'cash'}): ${peso(posted.amount)} · ${postedMonths} mo for ${postedName}. Next due ${nextDue || 'updated'}${prevDue ? ` (was ${prevDue})` : ''}.`
+    );
+    setCollectConfirm(false);
+    setSelected(null);
+    setQ('');
+    setHits([]);
+    setReference('');
+    setProof(null);
+    setMonths(1);
+    setCollectBusy(false);
+    if (posted.receipt || posted.payment?.receipt) {
+      setReceiptPreview(posted.receipt || posted.payment.receipt);
+    } else if (posted.linkId || posted.transactionId) {
+      void openMerchantReceipt({ id: posted.linkId, transactionId: posted.transactionId });
+    }
+    await refreshAfterCollect();
   };
 
   const startPaymongo = async () => {
@@ -807,7 +876,7 @@ export default function MerchantPortal() {
               )}
 
               {selected && (
-                <form className="space-y-3 border-t border-white/10 pt-4" onSubmit={collect}>
+                <form className="space-y-3 border-t border-white/10 pt-4" onSubmit={requestCollectConfirm}>
                   <div className="rounded-xl bg-black/25 px-3 py-2 text-sm">
                     <div className="font-semibold">{selected.username}</div>
                     <div className="text-xs text-slate-400">
@@ -1020,7 +1089,11 @@ export default function MerchantPortal() {
                     </p>
                   )}
                 </div>
-                <button type="button" className="portal-cta text-xs" onClick={() => void loadCollectibles()}>
+                <button
+                  type="button"
+                  className="portal-cta text-xs px-3 py-2 min-h-[40px] inline-flex items-center justify-center"
+                  onClick={() => void loadCollectibles()}
+                >
                   Refresh
                 </button>
               </div>
@@ -1257,57 +1330,70 @@ export default function MerchantPortal() {
                       .filter(Boolean)
                       .join(' · ');
                     return (
-                    <li key={p.id} className="py-2 space-y-2">
-                      <div className="flex justify-between gap-3">
+                    <li key={p.id} className="py-3 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:justify-between gap-2 sm:gap-3">
                         <div className="min-w-0">
-                          <div className="font-medium truncate">{p.username}</div>
-                          <div className="text-xs text-slate-400 truncate">
+                          <div className="font-medium break-words">{p.username}</div>
+                          <div className="text-xs text-slate-400 break-words leading-snug">
                             {p.customer} · {channelLabel || '—'} · {p.externalRef || '—'}
                             {p.months ? ` · ${p.months}mo` : ''}
                           </div>
                         </div>
-                        <div className="text-right shrink-0">
+                        <div className="sm:text-right shrink-0">
                           <div className="font-semibold">{peso(p.amount)}</div>
                           <div className="text-[11px] text-slate-400">
                             {String(p.paidAt || '').slice(0, 16).replace('T', ' ')}
                           </div>
-                          <div className="mt-1 flex flex-col items-end gap-0.5">
-                            <button
-                              type="button"
-                              className="text-[11px] text-sky-300 hover:text-sky-200 inline-flex items-center gap-1"
-                              disabled={busy}
-                              onClick={() => {
-                                if (reassignId === p.id) {
-                                  setReassignId(null);
-                                  setReassignQ('');
-                                  setReassignHits([]);
-                                } else {
-                                  setReassignId(p.id);
-                                  setReassignQ('');
-                                  setReassignHits([]);
-                                }
-                              }}
-                            >
-                              <ArrowRightLeft size={12} />
-                              {reassignId === p.id ? 'Close' : 'Change subscriber'}
-                            </button>
-                            {canCancel && (
-                              <button
-                                type="button"
-                                className="text-[11px] text-rose-300 hover:text-rose-200 inline-flex items-center gap-1"
-                                disabled={busy}
-                                onClick={() => void confirmCancelCash(p)}
-                              >
-                                {cancelBusyId === p.id ? (
-                                  <Loader2 className="animate-spin" size={12} />
-                                ) : (
-                                  <Ban size={12} />
-                                )}
-                                {cancelBusyId === p.id ? 'Cancelling…' : 'Cancel payment'}
-                              </button>
-                            )}
-                          </div>
                         </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:justify-end gap-1.5">
+                        <button
+                          type="button"
+                          className="min-h-[40px] w-full sm:w-auto px-3 rounded-lg border border-emerald-400/25 bg-emerald-500/10 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 inline-flex items-center justify-center gap-1.5"
+                          disabled={busy || receiptBusyId === p.id}
+                          onClick={() => void openMerchantReceipt(p)}
+                        >
+                          {receiptBusyId === p.id ? (
+                            <Loader2 className="animate-spin" size={14} />
+                          ) : (
+                            <Printer size={14} />
+                          )}
+                          Receipt{p.orNumber ? ` · ${p.orNumber}` : ''}
+                        </button>
+                        <button
+                          type="button"
+                          className="min-h-[40px] w-full sm:w-auto px-3 rounded-lg border border-white/10 bg-white/5 text-xs font-semibold text-sky-200 hover:bg-white/10 inline-flex items-center justify-center gap-1.5"
+                          disabled={busy}
+                          onClick={() => {
+                            if (reassignId === p.id) {
+                              setReassignId(null);
+                              setReassignQ('');
+                              setReassignHits([]);
+                            } else {
+                              setReassignId(p.id);
+                              setReassignQ('');
+                              setReassignHits([]);
+                            }
+                          }}
+                        >
+                          <ArrowRightLeft size={14} />
+                          {reassignId === p.id ? 'Close' : 'Change subscriber'}
+                        </button>
+                        {canCancel && (
+                          <button
+                            type="button"
+                            className="min-h-[40px] w-full sm:w-auto px-3 rounded-lg border border-rose-400/20 bg-rose-500/10 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1.5"
+                            disabled={busy}
+                            onClick={() => void confirmCancelCash(p)}
+                          >
+                            {cancelBusyId === p.id ? (
+                              <Loader2 className="animate-spin" size={14} />
+                            ) : (
+                              <Ban size={14} />
+                            )}
+                            {cancelBusyId === p.id ? 'Cancelling…' : 'Cancel payment'}
+                          </button>
+                        )}
                       </div>
                       {reassignId === p.id && (
                         <div className="rounded-xl border border-white/10 bg-black/25 p-2.5 space-y-2">
@@ -1363,6 +1449,28 @@ export default function MerchantPortal() {
         )}
       </div>
       {iosHint && <MerchantIosInstallHint onClose={dismissIosHint} />}
+      {collectConfirm && selected && (
+        <MerchantCollectConfirm
+          subscriberName={selected.customer || selected.username}
+          username={selected.username}
+          months={months}
+          method={collectMethodLabel()}
+          amount={amountPreview}
+          busy={collectBusy}
+          onClose={() => {
+            if (collectBusy) return;
+            setCollectConfirm(false);
+          }}
+          onConfirm={() => void collect()}
+        />
+      )}
+      {receiptPreview && (
+        <ReceiptPrintModal
+          receipt={receiptPreview}
+          onClose={() => setReceiptPreview(null)}
+          appearance="portal"
+        />
+      )}
       {actionConfirm && (
         <MerchantActionConfirm
           title={actionConfirm.title}
@@ -1518,6 +1626,110 @@ function MerchantIosInstallHint({ onClose }: { onClose: () => void }) {
         <button type="button" onClick={onClose} className="portal-cta mt-5 w-full rounded-xl font-semibold py-2.5 text-sm">
           Got it
         </button>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function MerchantCollectConfirm({
+  subscriberName,
+  username,
+  months,
+  method,
+  amount,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  subscriberName: string;
+  username: string;
+  months: number;
+  method: string;
+  amount: number;
+  busy?: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
+  return createPortal(
+    <div className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <button
+        type="button"
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        onClick={onClose}
+        aria-label="Close"
+        disabled={busy}
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="merchant-collect-confirm-title"
+        className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 portal-glass-strong border border-white/10 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="flex items-start justify-between gap-3 mb-3">
+          <h3 id="merchant-collect-confirm-title" className="text-lg font-bold text-white">
+            Confirm collection
+          </h3>
+          <button
+            type="button"
+            className="p-2 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white disabled:opacity-50"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <p className="text-sm text-slate-300/90 leading-relaxed mb-3">
+          Check the subscriber and amount before posting. This writes an official receipt.
+        </p>
+        <dl className="rounded-xl border border-white/10 bg-black/25 divide-y divide-white/10 text-sm">
+          <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+            <dt className="text-slate-400 shrink-0">Subscriber</dt>
+            <dd className="text-white font-semibold text-right min-w-0 break-words">
+              {subscriberName}
+              <span className="block text-xs font-normal text-slate-400">{username}</span>
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+            <dt className="text-slate-400">Months</dt>
+            <dd className="text-white font-semibold tabular-nums">{months}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+            <dt className="text-slate-400">Method</dt>
+            <dd className="text-white font-semibold">{method}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+            <dt className="text-slate-400">Amount</dt>
+            <dd className="text-emerald-200 font-bold tabular-nums text-base">{peso(amount)}</dd>
+          </div>
+        </dl>
+        <div className="mt-5 flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
+          <button
+            type="button"
+            className="px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 hover:bg-white/15 text-white disabled:opacity-50 min-h-[44px]"
+            onClick={onClose}
+            disabled={busy}
+          >
+            Go back
+          </button>
+          <button
+            type="button"
+            className="px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-50 min-h-[44px]"
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <CheckCircle2 size={16} />}
+            {busy ? 'Posting…' : `Post ${peso(amount)}`}
+          </button>
+        </div>
       </div>
     </div>,
     document.body

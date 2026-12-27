@@ -23,6 +23,7 @@ const SUITES = {
     'src/portalPassword.test.ts',
     'src/portalPasswordSave.test.ts',
     'src/portalSecurity.test.ts',
+    'src/portalPaymentsReceipts.test.ts',
     'src/commandCenter.test.ts',
     'src/reminderTemplates.test.ts',
     'src/merchantPayMonths.test.ts',

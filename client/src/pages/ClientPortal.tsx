@@ -6,7 +6,7 @@ import {
   Eye, EyeOff, Printer, Loader2, History, Bell,
 } from 'lucide-react';
 import { peso } from '../api';
-import { getApiBase } from '../config';
+import { getApiBase, getPublicOrigin } from '../config';
 import Logo from '../components/Logo';
 import { MatrixRain } from '../components/portal/MatrixRain';
 import { OrbitalNetwork } from '../components/themes/OrbitalNetwork';
@@ -366,6 +366,16 @@ export default function ClientPortal() {
   const [payOnlineBusy, setPayOnlineBusy] = useState(false);
   const [paymongoEnabled, setPaymongoEnabled] = useState(false);
   const [payMsg, setPayMsg] = useState('');
+  const [payOnlineConfirm, setPayOnlineConfirm] = useState(false);
+
+  useEffect(() => {
+    if (!payOnlineConfirm) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPayOnlineConfirm(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [payOnlineConfirm]);
   const [plans, setPlans] = useState<{ id: number; name: string; rateLimit: string; price: number }[]>([]);
   const [planBusy, setPlanBusy] = useState(false);
   const [planMsg, setPlanMsg] = useState('');
@@ -678,7 +688,7 @@ export default function ClientPortal() {
       const link = await ensurePaymentLink();
       const payToken = payTokenFromLink(link);
       if (!payToken) throw new Error('Payment page is not available yet. Contact your ISP.');
-      const origin = window.location.origin.replace(/\/$/, '');
+      const origin = getPublicOrigin().replace(/\/$/, '');
       const r = await fetch(`${getApiBase()}/public/pay/${encodeURIComponent(payToken)}/paymongo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1041,9 +1051,10 @@ export default function ClientPortal() {
     ? billingTab
     : billingTabs[0].id;
   const paymentLink: PaymentLink | null = me.paymentLink || null;
-  const balance = Number(me.balance) || 0;
-  /** Invoice AR is source of truth; pay links can lag after plan changes until refreshed. */
-  const amountDue = balance > 0 ? balance : Number(paymentLink?.amount) || 0;
+  const balance = Math.max(0, Number(me.balance) || 0);
+  /** Invoice AR is the source of truth. A zero balance stays ₱0.00 even if an old pay link still has an amount. */
+  const amountDue = balance;
+  const proofAwaitingReview = paymentLink?.status === 'submitted';
   const company = me.company || {};
   const portalLogo = company.logo || brandCompany?.logo || DEFAULT_LOGO;
   // Always allow sending payment details — creates a Payment Links entry if none exists (reverse of admin create).
@@ -1242,17 +1253,28 @@ export default function ClientPortal() {
               <div
                 className={`mt-1.5 text-3xl font-bold tabular-nums leading-none ${balance > 0 ? 'text-rose-300' : 'text-emerald-300'}`}
               >
-                {peso(amountDue)}
+                {balance > 0 ? peso(amountDue) : '₱0.00'}
               </div>
               <div className="mt-1 text-sm text-portal-muted leading-snug">
-                due {c.due || '—'}
+                {balance > 0 ? `due ${c.due || '—'}` : 'Paid / No balance due'}
               </div>
+              {proofAwaitingReview && (
+                <div className="mt-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2.5 text-sm text-amber-100 leading-relaxed">
+                  A payment proof is awaiting review. If you Pay Online now, you may pay twice while that proof is still pending.
+                </div>
+              )}
               {canPay && (
                 <div className="mt-2 space-y-2">
                   {paymongoEnabled && paymentLink?.status !== 'paid' && (
                     <button
                       type="button"
-                      onClick={() => void openPayOnline()}
+                      onClick={() => {
+                        if (proofAwaitingReview) {
+                          setPayOnlineConfirm(true);
+                          return;
+                        }
+                        void openPayOnline();
+                      }}
                       disabled={payOnlineBusy || payBusy}
                       className="w-full portal-cta inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 min-h-[44px] text-sm font-semibold"
                     >
@@ -1660,6 +1682,44 @@ export default function ClientPortal() {
       {ticketThreadId != null && (
         <PortalTicketThread jobId={ticketThreadId} onClose={() => setTicketThreadId(null)} />
       )}
+
+      {payOnlineConfirm &&
+        createPortal(
+          <div className="portal-modal-root fixed inset-0 z-[95] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <button
+              type="button"
+              className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+              onClick={() => setPayOnlineConfirm(false)}
+              aria-label="Close"
+            />
+            <div className="portal-modal-panel relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+              <h3 className="text-lg font-bold text-white">Proof still awaiting review</h3>
+              <p className="mt-2 text-sm text-portal-muted leading-relaxed">
+                A manual payment proof is currently awaiting review. Paying online now may double-pay if that proof is later approved.
+              </p>
+              <div className="mt-5 flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
+                <button
+                  type="button"
+                  className="px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold bg-white/10 hover:bg-white/15 text-white min-h-[44px]"
+                  onClick={() => setPayOnlineConfirm(false)}
+                >
+                  Wait for review
+                </button>
+                <button
+                  type="button"
+                  className="portal-cta px-4 py-3 sm:py-2.5 rounded-xl text-sm font-semibold min-h-[44px]"
+                  onClick={() => {
+                    setPayOnlineConfirm(false);
+                    void openPayOnline();
+                  }}
+                >
+                  Pay Online anyway
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {showCompany && (
         <footer className="relative z-[1] mt-auto">

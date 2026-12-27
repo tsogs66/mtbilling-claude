@@ -154,8 +154,19 @@ export async function remove(id: string): Promise<void> {
 }
 
 type ApiLike = {
-  post: (url: string, body?: unknown) => Promise<unknown>;
+  post: (url: string, body?: unknown, config?: { headers?: Record<string, string> }) => Promise<unknown>;
 };
+
+export function newMerchantIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* fall through */
+  }
+  return `mc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 /** POST pending items to /merchant/collect or /merchant/deposits. Returns synced count. */
 export async function flush(api: ApiLike): Promise<{ synced: number; failed: number; remaining: number }> {
@@ -165,7 +176,12 @@ export async function flush(api: ApiLike): Promise<{ synced: number; failed: num
   for (const item of pending) {
     const url = item.type === 'collect' ? '/merchant/collect' : '/merchant/deposits';
     try {
-      await api.post(url, item.payload);
+      const key = item.type === 'collect' ? String(item.payload?.idempotencyKey || item.id || '') : '';
+      await api.post(
+        url,
+        item.payload,
+        key ? { headers: { 'Idempotency-Key': key } } : undefined
+      );
       await remove(item.id);
       synced += 1;
     } catch {

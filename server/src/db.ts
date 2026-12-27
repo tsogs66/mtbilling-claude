@@ -1109,6 +1109,22 @@ export function migrate() {
     CREATE INDEX IF NOT EXISTS idx_cashier_deposits_status
       ON cashier_deposits(status, id);
   `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS merchant_collect_idempotency (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cashier_user_id INTEGER NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      payment_link_id INTEGER,
+      transaction_id INTEGER,
+      response_json TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (cashier_user_id, idempotency_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_merchant_collect_idempotency_link
+      ON merchant_collect_idempotency(payment_link_id);
+  `);
 }
 
 /** Wipe seeded demo rows (routers, clients, sales, map, logs, etc.) once per database. Inventory is preserved. */

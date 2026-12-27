@@ -2275,6 +2275,20 @@ export async function markPaymentLinkPaid(
       throw new Error('Payment link expired');
     }
   }
+  const previousStatus = String(link.status || 'pending');
+  // Claim the link before posting so concurrent approvals cannot double-write the ledger.
+  const claimed = db
+    .prepare(
+      `UPDATE payment_links SET status = 'paid', paid_at = datetime('now'),
+         external_ref = COALESCE(?, external_ref),
+         reviewed_at = datetime('now')
+       WHERE id = ? AND status NOT IN ('paid', 'reversed')`
+    )
+    .run(externalRef || null, link.id);
+  if (!claimed.changes) {
+    const current = db.prepare('SELECT * FROM payment_links WHERE id = ?').get(link.id);
+    return { ok: true, alreadyPaid: true, link: current || link };
+  }
   const linkChannel = String(link.pay_channel || '').toLowerCase();
   const channel: PaymentChannel = opts?.channel
     ? inferPaymentChannel(undefined, opts.channel)
@@ -2282,40 +2296,45 @@ export async function markPaymentLinkPaid(
       ? 'paymongo'
       : 'pay-link';
   const collected = Number(link.amount);
-  const result = await recordPppoePayment(link.pppoe_user_id, {
-    months: link.months || 1,
-    amount: Number.isFinite(collected) && collected > 0 ? collected : undefined,
-    channel,
-    // Money actually received, so it takes a number from the BIR series.
-    issueOfficialReceipt: true,
-    source: channel,
-    method: link.pay_channel || channel,
-    external_ref: externalRef || link.external_ref || undefined,
-    paymentLinkId: Number(link.id),
-    cashierUserId: link.cashier_user_id != null ? Number(link.cashier_user_id) : null,
-    cashierUsername: link.cashier_username || null,
-  });
-  db.prepare(
-    `UPDATE payment_links SET status = 'paid', paid_at = datetime('now'),
-       external_ref = COALESCE(?, external_ref),
-       reviewed_at = datetime('now')
-     WHERE id = ?`
-  ).run(externalRef || null, link.id);
   try {
-    const amt = Number(link.amount) || Number((result as any)?.amount) || 0;
-    pushPortalActivity({
-      pppoeUserId: Number(link.pppoe_user_id),
-      type: 'payment',
-      title: 'Payment approved',
-      body: `₱${amt.toLocaleString('en-PH', { maximumFractionDigits: 2 })} was posted to your account.`,
-      entityType: 'payment_link',
-      entityId: Number(link.id),
-      payload: { transactionId: (result as any)?.transactionId || (result as any)?.id || null },
+    const result = await recordPppoePayment(link.pppoe_user_id, {
+      months: link.months || 1,
+      amount: Number.isFinite(collected) && collected > 0 ? collected : undefined,
+      channel,
+      // Money actually received, so it takes a number from the BIR series.
+      issueOfficialReceipt: true,
+      source: channel,
+      method: link.pay_channel || channel,
+      external_ref: externalRef || link.external_ref || undefined,
+      paymentLinkId: Number(link.id),
+      cashierUserId: link.cashier_user_id != null ? Number(link.cashier_user_id) : null,
+      cashierUsername: link.cashier_username || null,
     });
-  } catch {
-    /* ignore */
+    try {
+      const amt = Number(link.amount) || Number((result as any)?.amount) || 0;
+      pushPortalActivity({
+        pppoeUserId: Number(link.pppoe_user_id),
+        type: 'payment',
+        title: 'Payment approved',
+        body: `₱${amt.toLocaleString('en-PH', { maximumFractionDigits: 2 })} was posted to your account.`,
+        entityType: 'payment_link',
+        entityId: Number(link.id),
+        payload: { transactionId: (result as any)?.transactionId || (result as any)?.id || null },
+      });
+    } catch {
+      /* ignore */
+    }
+    const paidLink = db.prepare('SELECT * FROM payment_links WHERE id = ?').get(link.id) || {
+      ...link,
+      status: 'paid',
+    };
+    return { ok: true, alreadyPaid: false, payment: result, link: paidLink };
+  } catch (err) {
+    db.prepare(
+      `UPDATE payment_links SET status = ?, paid_at = NULL, reviewed_at = NULL WHERE id = ? AND status = 'paid'`
+    ).run(previousStatus, link.id);
+    throw err;
   }
-  return { ok: true, alreadyPaid: false, payment: result, link };
 }
 
 export function rejectPaymentProof(id: number, note?: string) {
@@ -2525,6 +2544,116 @@ export function listPayLinkResendCandidates(withinDays = 10) {
     });
 }
 
+function ensureMerchantCollectIdempotencyTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS merchant_collect_idempotency (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cashier_user_id INTEGER NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      payment_link_id INTEGER,
+      transaction_id INTEGER,
+      response_json TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (cashier_user_id, idempotency_key)
+    );
+  `);
+}
+
+export function normalizeIdempotencyKey(raw: unknown): string | null {
+  const key = String(raw || '').trim();
+  if (!key) return null;
+  if (key.length > 128) throw new Error('Idempotency key is too long');
+  return key;
+}
+
+function lookupMerchantCollectReplay(cashierUserId: number, key: string) {
+  ensureMerchantCollectIdempotencyTable();
+  const row = db
+    .prepare(
+      `SELECT status, response_json AS responseJson
+       FROM merchant_collect_idempotency
+       WHERE cashier_user_id = ? AND idempotency_key = ?`
+    )
+    .get(cashierUserId, key) as { status: string; responseJson: string | null } | undefined;
+  if (!row) return null;
+  if (row.status === 'completed' && row.responseJson) {
+    try {
+      const parsed = JSON.parse(row.responseJson);
+      return { ...parsed, replayed: true };
+    } catch {
+      return null;
+    }
+  }
+  throw new Error('This payment is already being posted. Wait a moment and try again.');
+}
+
+function reserveMerchantCollectKey(cashierUserId: number, key: string) {
+  ensureMerchantCollectIdempotencyTable();
+  try {
+    db.prepare(
+      `INSERT INTO merchant_collect_idempotency (cashier_user_id, idempotency_key, status)
+       VALUES (?, ?, 'pending')`
+    ).run(cashierUserId, key);
+  } catch (err: any) {
+    if (String(err?.message || '').includes('UNIQUE')) {
+      const replay = lookupMerchantCollectReplay(cashierUserId, key);
+      if (replay) return replay;
+    }
+    throw err;
+  }
+  return null;
+}
+
+function completeMerchantCollectKey(
+  cashierUserId: number,
+  key: string,
+  result: { linkId?: number; payment?: { transactionId?: number; id?: number } }
+) {
+  ensureMerchantCollectIdempotencyTable();
+  const txId = Number(result?.payment?.transactionId || result?.payment?.id) || null;
+  db.prepare(
+    `UPDATE merchant_collect_idempotency
+     SET status = 'completed', payment_link_id = ?, transaction_id = ?, response_json = ?
+     WHERE cashier_user_id = ? AND idempotency_key = ?`
+  ).run(result.linkId || null, txId, JSON.stringify(result), cashierUserId, key);
+}
+
+function releaseMerchantCollectKey(cashierUserId: number, key: string) {
+  ensureMerchantCollectIdempotencyTable();
+  db.prepare(
+    `DELETE FROM merchant_collect_idempotency
+     WHERE cashier_user_id = ? AND idempotency_key = ? AND status = 'pending'`
+  ).run(cashierUserId, key);
+}
+
+/** Reject a GCash/Maya reference that already settled a non-cancelled payment. */
+export function findDuplicateEwalletReference(reference: string, channel: string) {
+  const ref = String(reference || '').trim();
+  const ch = String(channel || '').toLowerCase();
+  if (!ref || (ch !== 'gcash' && ch !== 'maya')) return null;
+  const link = db
+    .prepare(
+      `SELECT id, status FROM payment_links
+       WHERE lower(trim(COALESCE(external_ref, ''))) = lower(?)
+         AND status NOT IN ('cancelled', 'reversed')
+         AND lower(COALESCE(pay_channel, '')) IN ('gcash', 'maya')
+       LIMIT 1`
+    )
+    .get(ref) as { id: number; status: string } | undefined;
+  if (link) return link;
+  const tx = db
+    .prepare(
+      `SELECT id FROM transactions
+       WHERE lower(trim(COALESCE(external_ref, ''))) = lower(?)
+         AND reversed_at IS NULL
+         AND lower(COALESCE(method, '')) IN ('gcash', 'maya')
+       LIMIT 1`
+    )
+    .get(ref) as { id: number } | undefined;
+  return tx || null;
+}
+
 /**
  * Cashier portal: collect payment for a subscriber, store proof, activate/extend
  * the account immediately, and attribute the payment to the cashier user.
@@ -2534,6 +2663,35 @@ export async function cashierCollectPayment(opts: {
   months?: number;
   amount?: number | null;
   /** How the subscriber paid the cashier: cash or online */
+  collectionType?: 'cash' | 'online';
+  channel?: string;
+  reference?: string;
+  proofImage?: string | null;
+  merchantId?: number | null;
+  cashier: { id: number; username: string };
+  idempotencyKey?: string | null;
+}) {
+  const idempotencyKey = normalizeIdempotencyKey(opts.idempotencyKey);
+  if (idempotencyKey) {
+    const replay = lookupMerchantCollectReplay(opts.cashier.id, idempotencyKey);
+    if (replay) return replay;
+    const raced = reserveMerchantCollectKey(opts.cashier.id, idempotencyKey);
+    if (raced) return raced;
+  }
+  try {
+    const result = await cashierCollectPaymentInner(opts);
+    if (idempotencyKey) completeMerchantCollectKey(opts.cashier.id, idempotencyKey, result);
+    return result;
+  } catch (err) {
+    if (idempotencyKey) releaseMerchantCollectKey(opts.cashier.id, idempotencyKey);
+    throw err;
+  }
+}
+
+async function cashierCollectPaymentInner(opts: {
+  pppoeUserId: number;
+  months?: number;
+  amount?: number | null;
   collectionType?: 'cash' | 'online';
   channel?: string;
   reference?: string;
@@ -2583,6 +2741,13 @@ export async function cashierCollectPayment(opts: {
     }
   } else if (!reference || reference.length < 4) {
     throw new Error('Enter the transaction / reference number from the receipt');
+  }
+
+  if (channel === 'gcash' || channel === 'maya') {
+    const duplicate = findDuplicateEwalletReference(reference, channel);
+    if (duplicate) {
+      throw new Error('This GCash/Maya reference number was already used on another payment');
+    }
   }
 
   const priced = amountForPlanPayment(opts.pppoeUserId, opts.months);
@@ -2700,6 +2865,7 @@ export async function cashierCollectPayment(opts: {
     /* never block collect on SMS failure */
   }
 
+  const receipt = (payment as any)?.receipt || (txId ? getTransactionReceipt(txId) : null);
   return {
     ok: true,
     linkId: link.id,
@@ -2714,6 +2880,9 @@ export async function cashierCollectPayment(opts: {
     merchantName,
     cashier: opts.cashier.username,
     collectibleId,
+    transactionId: txId,
+    orNumber: receipt?.orNumber || (payment as any)?.orNumber || null,
+    receipt,
     payment: payment
       ? { ...(payment as any), user: publicSubscriberSummary((payment as any).user || subscriber) }
       : payment,
