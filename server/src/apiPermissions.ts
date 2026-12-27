@@ -61,6 +61,8 @@ export const API_PERMISSION_RULES: ApiPermissionRule[] = [
   { re: /^\/olts\/\d+\/onus\/reboot(\/|$)/, perms: ['network', 'tech-tools'] },
   // On-demand optical poll for list badges. Writable network / tech-tools only.
   { re: /^\/olts\/poll-all(\/|$)/, perms: ['network', 'tech-tools'] },
+  // Cross-OLT optical health: same plant view as /naps/grouped. Listed before /olts.
+  { re: /^\/olts\/optical-health(\/|$)/, perms: ['pppoe', 'network', 'tech-tools', 'map'] },
   { re: /^\/olts(\/|$)/, perms: ['network'] },
   // Grouped NAP boxes page: plant view for Network / Map / Tech Tools, and
   // subscriber staff who already open PPPoE. Listed before the per-id rule.

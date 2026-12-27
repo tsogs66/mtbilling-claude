@@ -452,6 +452,23 @@ export const HELP_SECTIONS: HelpSection[] = [
         ],
       },
       {
+        id: 'optical-health',
+        title: 'ONU Optical Health',
+        permission: 'network',
+        altPermission: 'map',
+        altPermissions: ['tech-tools', 'pppoe'],
+        modulePath: '/optical-health',
+        keywords: ['optical', 'onu', 'rx', 'olt', 'pon', 'unhealthy', 'offline'],
+        what: 'Cross-OLT ONU health from the last cached optical poll, including unmatched ONUs and billable subscribers with no matched ONU.',
+        how: [
+          'Open ONU Optical Health from Network. The page reads the shared optical cache only and never waits on a live OLT poll.',
+          'Tap Healthy, Needs Attention, Unhealthy, Offline, or Unknown to filter the table. Below Standard RX keeps weak and critical readings.',
+          'Use the OLT / PON strip to jump to a troubled shelf or port. Query params such as ?health=unhealthy can be shared or opened from the home warning strip.',
+          'ONU state and session state are shown separately so a billing-disabled account is not treated as a fiber cut.',
+          'Export CSV downloads the currently filtered rows. Writable network or tech-tools staff can Poll OLTs or reboot a matched subscriber ONU, or an unmatched ONU from the OLT.',
+        ],
+      },
+      {
         id: 'topology',
         title: 'Topology',
         permission: 'map',

@@ -101,6 +101,7 @@ import {
   subscriberNetworkErrorBody,
 } from './subscriberNetwork.js';
 import { compareNapSubscriberOrder, napsGroupedHandler } from './napsGrouped.js';
+import { opticalHealthHandler } from './opticalHealth.js';
 import { getApplianceProfile, logApplianceProfile } from './appliance.js';
 import { getUptime, getUptimeSummary, runUptimeChecks, startUptime, getUptimeScopes, getActiveScope, setActiveScope, setActiveRouterId, type UptimeScope } from './uptime.js';
 import {
@@ -4926,6 +4927,12 @@ app.post('/api/olts/discover', async (req, res) => {
     res.status(502).json({ error: e?.message || 'OLT scan failed' });
   }
 });
+
+/**
+ * Cache-only cross-OLT optical health. Never waits on a live OLT CGI poll.
+ * Listed before /api/olts/:id so "optical-health" is not treated as an OLT id.
+ */
+app.get('/api/olts/optical-health', opticalHealthHandler);
 
 /**
  * Poll every CGI-configured OLT and refresh the shared optical cache.

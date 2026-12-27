@@ -18,6 +18,7 @@ import SystemSettings from './pages/SystemSettings';
 import CloudflareAccess from './pages/CloudflareAccess';
 import Network from './pages/Network';
 import NapBoxes from './pages/NapBoxes';
+import OpticalHealth from './pages/OpticalHealth';
 import ZeroTier from './pages/ZeroTier';
 import MikrotikFiles from './pages/MikrotikFiles';
 import Updater from './pages/Updater';
@@ -150,6 +151,7 @@ export default function App() {
                 <Route path="/terminal" element={<TerminalPage />} />
                 <Route path="/network" element={<Network />} />
                 <Route path="/naps" element={<NapBoxes />} />
+                <Route path="/optical-health" element={<OpticalHealth />} />
                 <Route path="/cpe-tr069" element={<CpeTr069 />} />
                 <Route path="/ops" element={<OperationsDesk />} />
                 <Route path="/files" element={<MikrotikFiles />} />
