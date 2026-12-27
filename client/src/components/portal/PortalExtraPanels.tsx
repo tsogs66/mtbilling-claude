@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import {
   Bell,
   Wifi,
@@ -6,7 +8,6 @@ import {
   CalendarClock,
   Gift,
   UserRound,
-  History,
   LifeBuoy,
   Share2,
   ShieldAlert,
@@ -19,11 +20,15 @@ import {
   Eye,
   EyeOff,
   Printer,
+  RefreshCw,
+  Radio,
+  ExternalLink,
 } from 'lucide-react';
 import { peso } from '../../api';
 import { getApiBase } from '../../config';
 import { HUAWEI_ONT_GUIDES } from '../../lib/huaweiOntGuides';
 import ReceiptPrintModal from '../ReceiptPrintModal';
+import { InfoButton } from '../InfoButton';
 import type { PaymentReceipt } from '../../lib/receiptPrint';
 
 const TOKEN_KEY = 'mt_portal_token';
@@ -63,23 +68,69 @@ function Section({
   );
 }
 
+export type PortalActivityJump =
+  | { kind: 'ticket'; id: number }
+  | { kind: 'payments'; receiptId?: number }
+  | { kind: 'outage' }
+  | { kind: 'plan' }
+  | { kind: 'activity' };
+
+export function activityJumpTarget(it: any): PortalActivityJump {
+  const type = String(it?.type || '');
+  const entity = String(it?.entityType || '');
+  const id = Number(it?.entityId);
+  if (entity === 'job_order' && id > 0) return { kind: 'ticket', id };
+  if (type === 'ticket' && id > 0) return { kind: 'ticket', id };
+  if (type === 'payment' || type === 'payment_cancelled' || entity === 'payment_link' || entity === 'transaction') {
+    const receiptId = Number(it?.payload?.transactionId || (entity === 'transaction' ? id : 0));
+    return { kind: 'payments', receiptId: receiptId > 0 ? receiptId : undefined };
+  }
+  if (type === 'outage_notice' || type === 'outage_report' || entity === 'network_outage_notice') {
+    return { kind: 'outage' };
+  }
+  if (type === 'plan_change' || entity === 'plan_change_request') return { kind: 'plan' };
+  return { kind: 'activity' };
+}
+
 /** Body only — the tabbed Billing container supplies the heading. */
-export function PortalActivityBody({ refreshKey }: { refreshKey?: number }) {
+export function PortalActivityBody({
+  refreshKey,
+  onJump,
+  onUnread,
+}: {
+  refreshKey?: number;
+  onJump?: (target: PortalActivityJump, item: any) => void;
+  onUnread?: (n: number) => void;
+}) {
   const [items, setItems] = useState<any[]>([]);
   const [unread, setUnread] = useState(0);
+  const [loaded, setLoaded] = useState(false);
 
   const load = () => {
     void portalFetch('/public/portal/activity')
       .then((d) => {
         setItems(d.items || []);
-        setUnread(d.unread || 0);
+        const n = Number(d.unread || 0);
+        setUnread(n);
+        onUnread?.(n);
+        setLoaded(true);
       })
-      .catch(() => {});
+      .catch(() => setLoaded(true));
   };
 
   useEffect(() => {
     load();
   }, [refreshKey]);
+
+  const openItem = (it: any) => {
+    if (!it.readAt) {
+      void portalFetch('/public/portal/activity/read', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [it.id] }),
+      }).then(load);
+    }
+    onJump?.(activityJumpTarget(it), it);
+  };
 
   return (
     <>
@@ -90,7 +141,7 @@ export function PortalActivityBody({ refreshKey }: { refreshKey?: number }) {
         {unread > 0 && (
           <button
             type="button"
-            className="text-xs font-semibold text-orange-300 hover:text-orange-200 shrink-0"
+            className="text-xs font-semibold text-orange-300 hover:text-orange-200 shrink-0 min-h-[44px] px-2"
             onClick={() => void portalFetch('/public/portal/activity/read', { method: 'POST', body: '{}' }).then(load)}
           >
             Mark all read
@@ -99,20 +150,24 @@ export function PortalActivityBody({ refreshKey }: { refreshKey?: number }) {
       </div>
       <ul className="space-y-2 max-h-80 overflow-y-auto">
         {items.map((it) => (
-          <li
-            key={it.id}
-            className={`rounded-xl border px-3 py-2.5 ${
-              it.readAt ? 'border-white/10 bg-white/[0.03]' : 'border-orange-400/30 bg-orange-500/10'
-            }`}
-          >
-            <div className="text-sm font-semibold text-white">{it.title}</div>
-            {it.body && <p className="text-xs text-portal-muted mt-0.5 leading-relaxed">{it.body}</p>}
-            <div className="text-[11px] text-portal-dim mt-1">
-              {String(it.createdAt || '').replace('T', ' ').slice(0, 16)}
-            </div>
+          <li key={it.id}>
+            <button
+              type="button"
+              onClick={() => openItem(it)}
+              className={`w-full text-left rounded-xl border px-3 py-2.5 min-h-[44px] ${
+                it.readAt ? 'border-white/10 bg-white/[0.03]' : 'border-orange-400/30 bg-orange-500/10'
+              }`}
+            >
+              <div className="text-sm font-semibold text-white">{it.title}</div>
+              {it.body && <p className="text-xs text-portal-muted mt-0.5 leading-relaxed">{it.body}</p>}
+              <div className="text-[11px] text-portal-dim mt-1">
+                {String(it.createdAt || '').replace('T', ' ').slice(0, 16)}
+              </div>
+            </button>
           </li>
         ))}
-        {!items.length && <li className="text-sm text-portal-dim py-2">No activity yet.</li>}
+        {!loaded && <li className="text-sm text-portal-dim py-2">Loading activity…</li>}
+        {loaded && !items.length && <li className="text-sm text-portal-dim py-2">No activity yet.</li>}
       </ul>
     </>
   );
@@ -125,21 +180,39 @@ export function PortalOutageNoticesPanel({ refreshKey }: { refreshKey?: number }
       .then((d) => setNotices(d.notices || []))
       .catch(() => setNotices([]));
   }, [refreshKey]);
-  if (!notices.length) return null;
   return (
-    <Section title="Network notices" icon={ShieldAlert} hint="Outage updates for your NAP area.">
-      <ul className="space-y-2">
-        {notices.slice(0, 5).map((n) => (
-          <li key={n.id} className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5">
-            <div className="text-sm font-semibold text-amber-50">{n.title}</div>
-            <p className="text-xs text-amber-100/90 mt-0.5 whitespace-pre-wrap">{n.body}</p>
-            <div className="text-[11px] text-amber-200/70 mt-1">
-              {String(n.sentAt || n.createdAt || '').replace('T', ' ').slice(0, 16)}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </Section>
+    <section id="portal-outage-notices" className="portal-glass portal-section">
+      <div className="flex items-start justify-between gap-2 mb-2">
+        <h2 className="font-semibold text-white flex items-center gap-2 text-base min-w-0">
+          <ShieldAlert size={16} className="text-orange-400 shrink-0" /> Network notices
+          <InfoButton title="Network notices" label="About network notices" className="!min-h-[44px] !min-w-[44px]">
+            <p>Active outage notices for your account. Area-wide repairs are also listed on the public area status page.</p>
+          </InfoButton>
+        </h2>
+        <Link
+          to="/area-status"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-orange-300 hover:text-orange-200 min-h-[44px] shrink-0"
+        >
+          Area status <ExternalLink size={13} />
+        </Link>
+      </div>
+      {!notices.length ? (
+        <p className="text-sm text-portal-dim">No active outage notices for your account.</p>
+      ) : (
+        <ul className="space-y-2">
+          {notices.slice(0, 5).map((n) => (
+            <li key={n.id} className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5">
+              <div className="text-sm font-semibold text-amber-50">{n.title}</div>
+              <p className="text-xs text-amber-100/90 mt-0.5 whitespace-pre-wrap">{n.body}</p>
+              <div className="text-[11px] text-amber-200/70 mt-1">
+                {String(n.sentAt || n.createdAt || '').replace('T', ' ').slice(0, 16)}
+                {n.expiresAt ? ` · until ${String(n.expiresAt).replace('T', ' ').slice(0, 16)}` : ''}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -156,26 +229,169 @@ function fmtRate(bps: number): string {
  * the first thing a subscriber opens the portal for, so it belongs above the
  * fold next to their name.
  */
-export function PortalConnectionStrip({ refreshKey }: { refreshKey?: number }) {
+function healthTone(label?: string | null) {
+  const s = String(label || '').toLowerCase();
+  if (s === 'healthy') return 'text-emerald-300';
+  if (s === 'needs attention') return 'text-amber-200';
+  if (s === 'unhealthy' || s === 'offline') return 'text-rose-300';
+  return 'text-portal-muted';
+}
+
+function fmtBytes(n: number): string {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(1)} GB`;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)} MB`;
+  if (v >= 1_000) return `${Math.round(v / 1_000)} KB`;
+  return `${Math.round(v)} B`;
+}
+
+export function PortalUsageHistory({ history }: { history?: any[] }) {
+  const rows = Array.isArray(history) ? history.slice(-7) : [];
+  const max = Math.max(1, ...rows.map((r) => Number(r.rxBytes || 0) + Number(r.txBytes || 0)));
+  return (
+    <div className="mt-3 rounded-2xl border border-white/12 bg-black/20 px-3 py-3">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="text-[11px] uppercase tracking-[0.14em] font-semibold text-portal-muted">
+          7-day usage
+        </div>
+        <InfoButton title="7-day usage" label="About usage history" className="!min-h-[44px] !min-w-[44px]">
+          <p>Daily download and upload totals from the last seven days. Bars scale to the busiest day in this window.</p>
+        </InfoButton>
+      </div>
+      {!rows.length ? (
+        <p className="text-sm text-portal-dim">No usage history yet.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-7 gap-1 sm:gap-2 items-end min-h-[88px]">
+            {rows.map((r) => {
+              const total = Number(r.rxBytes || 0) + Number(r.txBytes || 0);
+              const h = Math.max(8, Math.round((total / max) * 72));
+              const day = String(r.day || '').slice(5);
+              return (
+                <div key={r.day} className="min-w-0 flex flex-col items-center gap-1">
+                  <div
+                    className="w-full max-w-[28px] rounded-t-md bg-orange-400/80"
+                    style={{ height: h }}
+                    title={`${r.day}: ${fmtBytes(total)}`}
+                  />
+                  <div className="text-[10px] text-portal-dim tabular-nums truncate w-full text-center">{day}</div>
+                </div>
+              );
+            })}
+          </div>
+          <ul className="mt-3 space-y-1.5 sm:hidden">
+            {rows.map((r) => (
+              <li key={`m-${r.day}`} className="flex items-center justify-between gap-2 text-xs text-portal-muted">
+                <span className="tabular-nums">{r.day}</span>
+                <span className="tabular-nums text-white">
+                  ↓ {fmtBytes(r.rxBytes)} · ↑ {fmtBytes(r.txBytes)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 hidden sm:block overflow-x-hidden">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-[10px] uppercase tracking-wider text-portal-dim">
+                  <th className="py-1 font-semibold">Day</th>
+                  <th className="py-1 font-semibold text-right">Download</th>
+                  <th className="py-1 font-semibold text-right">Upload</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={`t-${r.day}`} className="border-t border-white/10">
+                    <td className="py-1.5 text-portal-muted tabular-nums">{r.day}</td>
+                    <td className="py-1.5 text-right text-white tabular-nums">{fmtBytes(r.rxBytes)}</td>
+                    <td className="py-1.5 text-right text-white tabular-nums">{fmtBytes(r.txBytes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function PortalConnectionStrip({
+  refreshKey,
+  lineStatus,
+}: {
+  refreshKey?: number;
+  lineStatus?: string | null;
+}) {
   const [conn, setConn] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [rebootOpen, setRebootOpen] = useState(false);
+  const [rebootBusy, setRebootBusy] = useState(false);
+  const [rebootMsg, setRebootMsg] = useState('');
+
+  const load = (manual = false) => {
+    if (manual) setLoading(true);
+    setError('');
+    return portalFetch('/public/portal/connection')
+      .then((d) => {
+        setConn(d);
+        setLoading(false);
+      })
+      .catch((e: any) => {
+        setError(e.message || 'Could not load connection status');
+        setLoading(false);
+      });
+  };
+
   useEffect(() => {
-    void portalFetch('/public/portal/connection')
-      .then(setConn)
-      .catch(() => setConn(null));
+    setLoading(true);
+    void load();
   }, [refreshKey]);
 
-  if (!conn) return null;
-  const online = !!conn.online;
+  const online = !!conn?.online;
+  const optical = conn?.optical || null;
+  const healthLabel = optical?.healthLabel || 'Unknown';
 
-  // Speeds are only meaningful while a session is up; showing "0 bps" on an
-  // offline line reads as a fault rather than an absence.
   const cells: { label: string; value: string; mono?: boolean }[] = [];
-  if (conn.address) cells.push({ label: 'IP address', value: String(conn.address), mono: true });
-  if (conn.uptime) cells.push({ label: 'Uptime', value: String(conn.uptime) });
+  if (conn?.address) cells.push({ label: 'IP address', value: String(conn.address), mono: true });
+  if (conn?.uptime) cells.push({ label: 'Uptime', value: String(conn.uptime) });
   if (online) {
     cells.push({ label: 'Download', value: fmtRate(conn.downloadBps) });
     cells.push({ label: 'Upload', value: fmtRate(conn.uploadBps) });
   }
+  cells.push({
+    label: 'Optical RX',
+    value: optical?.rxDbm != null ? `${Number(optical.rxDbm).toFixed(1)} dBm` : '—',
+  });
+  cells.push({ label: 'Health', value: healthLabel });
+  cells.push({
+    label: 'ONU',
+    value: optical?.onuOnline == null ? 'Unknown' : optical.onuOnline ? 'Online' : 'Offline',
+  });
+  cells.push({
+    label: 'Reading age',
+    value: optical?.readingAgeLabel || 'No cached reading',
+  });
+
+  const rebootAllowed = !!conn?.selfOnuReboot;
+  const lineBlocked = ['disabled', 'suspended', 'inactive', 'expired'].includes(
+    String(lineStatus || '').toLowerCase()
+  ) || String(lineStatus || '').toLowerCase().includes('non');
+
+  const confirmReboot = async () => {
+    setRebootBusy(true);
+    setRebootMsg('');
+    try {
+      const r = await portalFetch('/public/portal/onu-reboot', { method: 'POST', body: '{}' });
+      setRebootMsg(r.message || 'ONU reboot sent.');
+      setRebootOpen(false);
+      void load(true);
+    } catch (e: any) {
+      setRebootMsg(e.message || 'ONU reboot failed');
+    } finally {
+      setRebootBusy(false);
+    }
+  };
 
   return (
     <div className="mt-4 rounded-2xl border border-white/12 bg-black/25 px-3.5 py-3">
@@ -193,15 +409,28 @@ export function PortalConnectionStrip({ refreshKey }: { refreshKey?: number }) {
           <span className="text-[11px] uppercase tracking-[0.14em] font-semibold text-portal-muted leading-none">
             Connection
           </span>
+          <InfoButton title="Connection health" label="About connection health" className="!min-h-[44px] !min-w-[44px]">
+            <p>Session state comes from your last known line status. Optical RX and health use the latest cached OLT reading — opening this page never starts a live OLT poll.</p>
+          </InfoButton>
         </div>
-        <span
-          className={`text-sm font-bold shrink-0 ${online ? 'text-emerald-300' : 'text-rose-300'}`}
-        >
-          {online ? 'Online' : 'Offline'}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`text-sm font-bold ${online ? 'text-emerald-300' : 'text-rose-300'}`}>
+            {loading && !conn ? 'Checking…' : online ? 'Online' : 'Offline'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void load(true)}
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/10 hover:bg-white/15 text-white px-3 min-h-[44px] text-xs font-semibold disabled:opacity-50"
+          >
+            {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+            Refresh
+          </button>
+        </div>
       </div>
 
-      {/* Two up on a phone, one row once there is width for it. */}
+      {error && <p className="mt-2 text-xs text-rose-300">{error}</p>}
+
       {cells.length > 0 && (
         <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-2.5">
           {cells.map((cell) => (
@@ -210,9 +439,9 @@ export function PortalConnectionStrip({ refreshKey }: { refreshKey?: number }) {
                 {cell.label}
               </dt>
               <dd
-                className={`mt-1 text-sm font-semibold text-white truncate ${
-                  cell.mono ? 'font-mono text-xs' : 'tabular-nums'
-                }`}
+                className={`mt-1 text-sm font-semibold truncate ${
+                  cell.label === 'Health' ? healthTone(cell.value) : 'text-white'
+                } ${cell.mono ? 'font-mono text-xs' : 'tabular-nums'}`}
               >
                 {cell.value}
               </dd>
@@ -221,12 +450,63 @@ export function PortalConnectionStrip({ refreshKey }: { refreshKey?: number }) {
         </dl>
       )}
 
-      {conn.nap && (
+      {conn?.nap && (
         <div className="mt-2.5 pt-2.5 border-t border-white/10 text-[11px] text-portal-dim">
           NAP <span className="text-portal-muted font-medium">{conn.nap.name}</span>
           {conn.nap.code ? ` (${conn.nap.code})` : ''}
         </div>
       )}
+
+      <PortalUsageHistory history={conn?.history} />
+
+      {rebootAllowed && (
+        <div className="mt-3 pt-3 border-t border-white/10">
+          <button
+            type="button"
+            disabled={lineBlocked || rebootBusy}
+            onClick={() => setRebootOpen(true)}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-orange-400/35 bg-orange-500/15 hover:bg-orange-500/25 text-orange-50 px-4 min-h-[44px] text-sm font-semibold disabled:opacity-50"
+          >
+            <Radio size={15} />
+            Reboot ONU
+          </button>
+          {lineBlocked && (
+            <p className="text-xs text-portal-dim mt-2">Reboot is unavailable while this line is disabled, suspended, or inactive.</p>
+          )}
+          {rebootMsg && <p className="text-xs text-portal-muted mt-2">{rebootMsg}</p>}
+        </div>
+      )}
+
+      {rebootOpen &&
+        createPortal(
+          <div className="portal-modal-root fixed inset-0 z-[95] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <button type="button" className="absolute inset-0 bg-black/70" onClick={() => setRebootOpen(false)} aria-label="Close" />
+            <div className="portal-modal-panel relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+              <h3 className="text-lg font-bold text-white">Reboot your ONU?</h3>
+              <p className="mt-2 text-sm text-portal-muted leading-relaxed">
+                Your internet will drop for a minute or two while the modem restarts.
+              </p>
+              <div className="mt-5 flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
+                <button
+                  type="button"
+                  className="px-4 py-3 rounded-xl text-sm font-semibold bg-white/10 text-white min-h-[44px]"
+                  onClick={() => setRebootOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={rebootBusy}
+                  className="portal-cta px-4 py-3 rounded-xl text-sm font-semibold min-h-[44px] disabled:opacity-50"
+                  onClick={() => void confirmReboot()}
+                >
+                  {rebootBusy ? 'Rebooting…' : 'Reboot now'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -1205,9 +1485,11 @@ export function PortalReferralPanel() {
 export function PortalTicketThread({
   jobId,
   onClose,
+  refreshKey,
 }: {
   jobId: number;
   onClose: () => void;
+  refreshKey?: number;
 }) {
   const [job, setJob] = useState<any>(null);
   const [messages, setMessages] = useState<any[]>([]);
@@ -1227,7 +1509,15 @@ export function PortalTicketThread({
 
   useEffect(() => {
     load();
-  }, [jobId]);
+  }, [jobId, refreshKey]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const send = async () => {
     setBusy(true);
@@ -1254,10 +1544,12 @@ export function PortalTicketThread({
     reader.readAsDataURL(file);
   };
 
-  return (
-    <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4">
+  const closed = ['completed', 'cancelled'].includes(String(job?.status || '').toLowerCase());
+
+  return createPortal(
+    <div className="portal-modal-root fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4">
       <button type="button" className="absolute inset-0 bg-black/70" onClick={onClose} aria-label="Close" />
-      <div className="portal-modal-panel relative w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl flex flex-col max-h-[90vh]">
+      <div className="portal-modal-panel relative w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl flex flex-col max-h-[90vh] pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <div className="flex items-start justify-between gap-2 p-4 border-b border-white/10">
           <div>
             <h3 className="font-bold text-white flex items-center gap-2">
@@ -1266,13 +1558,13 @@ export function PortalTicketThread({
             </h3>
             <p className="text-xs text-portal-dim capitalize mt-0.5">{job?.status}</p>
           </div>
-          <button type="button" onClick={onClose} className="p-1 text-portal-dim">
+          <button type="button" onClick={onClose} className="p-2 min-h-[44px] min-w-[44px] text-portal-dim">
             <X size={18} />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
           {job?.description && (
-            <div className="rounded-xl border border-white/10 px-3 py-2 text-xs text-portal-muted">
+            <div className="rounded-xl border border-white/10 px-3 py-2 text-xs text-portal-muted whitespace-pre-wrap">
               {job.description}
             </div>
           )}
@@ -1291,48 +1583,55 @@ export function PortalTicketThread({
               <div className="text-portal-muted whitespace-pre-wrap">{m.body}</div>
             </div>
           ))}
-          {!messages.length && <p className="text-sm text-portal-dim">No replies yet — send a message below.</p>}
+          {!messages.length && (
+            <p className="text-sm text-portal-dim">
+              {closed ? 'No replies on this closed ticket.' : 'No replies yet — send a message below.'}
+            </p>
+          )}
         </div>
-        <div className="p-4 border-t border-white/10 space-y-2">
-          <textarea
-            className="portal-field w-full px-3 py-2"
-            rows={2}
-            placeholder="Write a reply…"
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-          />
-          <input
-            type="file"
-            accept="image/*"
-            className="text-xs text-portal-dim w-full"
-            onChange={(e) => onFile(e.target.files?.[0] || null)}
-          />
-          {err && <p className="text-xs text-rose-300">{err}</p>}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={busy || !body.trim()}
-              className="portal-cta flex-1 rounded-xl py-2.5 text-sm disabled:opacity-50 inline-flex items-center justify-center gap-2"
-              onClick={() => void send()}
-            >
-              {busy ? <Loader2 size={16} className="animate-spin" /> : <ChevronRight size={16} />}
-              Send
-            </button>
-            <button
-              type="button"
-              className="portal-btn-ghost rounded-xl px-3 py-2 text-xs"
-              onClick={() =>
-                void portalFetch(`/public/portal/tickets/${jobId}/close`, { method: 'POST', body: '{}' }).then(
-                  onClose
-                )
-              }
-            >
-              Close ticket
-            </button>
+        {!closed && (
+          <div className="p-4 border-t border-white/10 space-y-2">
+            <textarea
+              className="portal-field w-full px-3 py-2"
+              rows={2}
+              placeholder="Write a reply…"
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+            />
+            <input
+              type="file"
+              accept="image/*"
+              className="text-xs text-portal-dim w-full"
+              onChange={(e) => onFile(e.target.files?.[0] || null)}
+            />
+            {err && <p className="text-xs text-rose-300">{err}</p>}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy || !body.trim()}
+                className="portal-cta flex-1 rounded-xl py-2.5 min-h-[44px] text-sm disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                onClick={() => void send()}
+              >
+                {busy ? <Loader2 size={16} className="animate-spin" /> : <ChevronRight size={16} />}
+                Send
+              </button>
+              <button
+                type="button"
+                className="portal-btn-ghost rounded-xl px-3 py-2 min-h-[44px] text-xs"
+                onClick={() =>
+                  void portalFetch(`/public/portal/tickets/${jobId}/close`, { method: 'POST', body: '{}' }).then(
+                    onClose
+                  )
+                }
+              >
+                Close ticket
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -1365,22 +1664,21 @@ export function PortalPlanCancelButton({
 
 export function PortalExtrasStack({
   me,
-  refreshKey,
+  refreshKey: _refreshKey,
   onReloadMe,
 }: {
   me: any;
   refreshKey?: number;
   onReloadMe?: () => void;
 }) {
+  void _refreshKey;
   // Activity, payment history and the statement now live in the tabbed Billing
   // container that ClientPortal renders directly under Change plan, and the
   // connection panel was folded into the header card — so none of the three
   // appear here any more.
   return (
     <>
-      <PortalOutageNoticesPanel refreshKey={refreshKey} />
-      {/* Reconnect and extension moved into PortalRequestTabs, which the portal
-          header renders directly under Balance due. */}
+      {/* Outage notices now render at the top of /portal. */}
       <PortalVisitsPanel openJobs={me?.openJobs} />
       <PortalRemindersPanel />
       <PortalContactPanel

@@ -39,6 +39,7 @@ type PortalSettings = {
     versionName: string;
     apkUrl: string | null;
   };
+  selfOnuReboot?: boolean;
 };
 
 type PortalAccount = {
@@ -81,6 +82,7 @@ const DEFAULT_SETTINGS: PortalSettings = {
   androidVersionCode: 0,
   androidVersionName: '1.0',
   androidApkUrl: '',
+  selfOnuReboot: false,
 };
 
 const PORTAL_THEMES: { key: PortalThemeId; label: string; hint: string; Icon: typeof Binary }[] = [
@@ -328,6 +330,103 @@ function PortalRequestsPanel() {
         </ul>
       </Card>
     </div>
+  );
+}
+
+function PortalOutageAdminPanel() {
+  const [notices, setNotices] = useState<any[]>([]);
+  const [msg, setMsg] = useState('');
+  const [expiryDraft, setExpiryDraft] = useState<Record<number, string>>({});
+
+  const load = () => {
+    void api
+      .get('/outage-notices')
+      .then((r) => setNotices(r.data.notices || []))
+      .catch(() => setNotices([]));
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const resolve = async (id: number) => {
+    setMsg('');
+    try {
+      await api.post(`/outage-notices/${id}/resolve`, {});
+      setMsg('Notice resolved.');
+      load();
+    } catch (e: any) {
+      setMsg(e?.response?.data?.error || 'Could not resolve this notice');
+    }
+  };
+
+  const saveExpiry = async (id: number) => {
+    setMsg('');
+    try {
+      const raw = expiryDraft[id];
+      await api.put(`/outage-notices/${id}/expiry`, { expiresAt: raw ? new Date(raw).toISOString() : null });
+      setMsg(raw ? 'Expiry saved.' : 'Expiry cleared.');
+      load();
+    } catch (e: any) {
+      setMsg(e?.response?.data?.error || 'Could not save expiry');
+    }
+  };
+
+  return (
+    <Card
+      title="Outage notices"
+      icon={Globe2}
+      className="mt-4"
+      infoTitle="Outage notices"
+      info={
+        <p>Resolve a notice to hide it from subscriber portals. Set an expiry so it drops off automatically. Notices sent to selected subscribers stay limited to those accounts.</p>
+      }
+    >
+      {msg && <p className="text-sm text-slate-600 mb-3">{msg}</p>}
+      <ul className="divide-y divide-slate-100">
+        {notices.map((n) => {
+          const resolved = !!n.resolvedAt || n.status === 'resolved';
+          return (
+            <li key={n.id} className="py-3 flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+              <div className="min-w-0">
+                <div className="font-medium text-slate-800 break-words">{n.title}</div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {n.recipientCount || 0} recipient{(n.recipientCount || 0) === 1 ? '' : 's'}
+                  {(n.clientIds || []).length ? ` · ${n.clientIds.length} selected subscriber${n.clientIds.length === 1 ? '' : 's'}` : ' · whole NAP'}
+                  {n.expiresAt ? ` · expires ${String(n.expiresAt).replace('T', ' ').slice(0, 16)}` : ''}
+                  {resolved ? ' · resolved' : ''}
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2 sm:items-center shrink-0">
+                <input
+                  type="datetime-local"
+                  className="input text-sm min-h-[44px] w-full sm:w-52"
+                  value={expiryDraft[n.id] ?? (n.expiresAt ? String(n.expiresAt).slice(0, 16) : '')}
+                  onChange={(e) => setExpiryDraft((d) => ({ ...d, [n.id]: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary !min-h-[44px] !py-2.5 w-full sm:w-auto"
+                  onClick={() => void saveExpiry(n.id)}
+                >
+                  Save expiry
+                </button>
+                {!resolved && (
+                  <button
+                    type="button"
+                    className="btn-primary !min-h-[44px] !py-2.5 w-full sm:w-auto"
+                    onClick={() => void resolve(n.id)}
+                  >
+                    Resolve
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+        {!notices.length && <li className="py-6 text-center text-slate-400 text-sm">No outage notices yet.</li>}
+      </ul>
+    </Card>
   );
 }
 
@@ -925,6 +1024,20 @@ export default function PortalAdmin() {
                   {label}
                 </label>
               ))}
+              <label className="flex items-start gap-2 text-sm text-slate-700 pt-2">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={!!settings.selfOnuReboot}
+                  onChange={(e) => setSettings({ ...settings, selfOnuReboot: e.target.checked })}
+                />
+                <span className="inline-flex items-center gap-1 flex-wrap">
+                  Allow subscriber self-service ONU reboot
+                  <InfoButton title="Self-service ONU reboot" helpTopic="onu-reboot" label="About self-service ONU reboot">
+                    <p>Off by default. When enabled, subscribers can reboot their own ONU from /portal after confirming. Billing-disabled, suspended, and inactive lines stay blocked, and the same 60-second cooldown as staff reboots applies.</p>
+                  </InfoButton>
+                </span>
+              </label>
             </div>
             <div className="md:col-span-2 rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
               <div className="text-sm font-semibold text-slate-800 inline-flex items-center gap-1">
@@ -1036,6 +1149,8 @@ export default function PortalAdmin() {
           </div>
         </Card>
       )}
+
+      {tab === 'settings' && <PortalOutageAdminPanel />}
 
       {edit && (
         <Modal

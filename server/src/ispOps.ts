@@ -37,6 +37,10 @@ import {
   sendPortalActivationNotice,
 } from './notify.js';
 import { initPortalExtras, pushPortalActivity, registerPortalExtraRoutes } from './portalExtras.js';
+import {
+  formatPortalConnectionSnapshot,
+  subscriberPortalOpticalHealth,
+} from './portalConnection.js';
 import { loginRateLimitCheck, loginRateLimitFail, loginRateLimitSuccess } from './loginRateLimit.js';
 import {
   defaultPortalPasswordFromContact,
@@ -1043,6 +1047,7 @@ function portalSettingsRow() {
               portal_show_balance, portal_show_invoices, portal_show_tickets, portal_show_company,
               portal_session_days, portal_link, portal_theme,
               portal_android_version_code, portal_android_version_name, portal_android_apk_url,
+              portal_self_onu_reboot,
               public_base_url, ngrok_url, ngrok_status,
               cf_tunnel_url, cf_tunnel_status, cf_tunnel_hostname
        FROM app_settings WHERE id = 1`
@@ -1083,6 +1088,7 @@ function portalSettingsRow() {
     androidVersionName: String(row?.portal_android_version_name || '1.0').trim() || '1.0',
     androidApkUrl: String(row?.portal_android_apk_url || '').trim(),
     androidPublish: portalAndroidPublishInfo(),
+    selfOnuReboot: Number(row?.portal_self_onu_reboot) === 1,
   };
 }
 
@@ -1149,12 +1155,21 @@ ispOpsRouter.put('/client-portal/settings', (req, res) => {
   const androidVersionName =
     String(b.androidVersionName ?? b.portal_android_version_name ?? '1.0').trim() || '1.0';
   const androidApkUrl = String(b.androidApkUrl ?? b.portal_android_apk_url ?? '').trim();
+  const selfOnuReboot =
+    b.selfOnuReboot === undefined && b.portal_self_onu_reboot === undefined
+      ? portalSettingsRow().selfOnuReboot
+        ? 1
+        : 0
+      : b.selfOnuReboot === true || b.selfOnuReboot === 1 || b.portal_self_onu_reboot === 1
+        ? 1
+        : 0;
   db.prepare(
     `UPDATE app_settings SET
        portal_title = ?, portal_subtitle = ?, portal_help_text = ?, portal_welcome_text = ?,
        portal_show_balance = ?, portal_show_invoices = ?, portal_show_tickets = ?, portal_show_company = ?,
        portal_session_days = ?, portal_link = ?, portal_theme = ?,
-       portal_android_version_code = ?, portal_android_version_name = ?, portal_android_apk_url = ?
+       portal_android_version_code = ?, portal_android_version_name = ?, portal_android_apk_url = ?,
+       portal_self_onu_reboot = ?
      WHERE id = 1`
   ).run(
     title,
@@ -1170,7 +1185,8 @@ ispOpsRouter.put('/client-portal/settings', (req, res) => {
     portalTheme,
     androidVersionCode,
     androidVersionName,
-    androidApkUrl || null
+    androidApkUrl || null,
+    selfOnuReboot
   );
   res.json(portalSettingsRow());
 });
@@ -1686,7 +1702,7 @@ function portalUserFromToken(token: string): any | null {
       `SELECT s.id AS session_id, s.token, s.pppoe_user_id, s.expires_at, s.created_at,
               u.id AS uid, u.username, u.customer_name, u.account_number, u.status,
               u.subscription_due, u.price, u.profile, u.contact, u.email, u.address,
-              u.portal_must_change_password
+              u.portal_must_change_password, u.nap_id, u.online, u.nonpayment_since
        FROM client_portal_sessions s
        JOIN pppoe_users u ON u.id = s.pppoe_user_id
        WHERE s.token = ? AND s.expires_at > datetime('now') AND u.portal_enabled = 1`
@@ -1903,6 +1919,14 @@ publicPortalRouter.get('/public/portal/me', (req, res) => {
        WHERE pppoe_user_id = ? AND status NOT IN ('completed','cancelled') ORDER BY id DESC LIMIT 10`
     )
     .all(sess.uid);
+  const closedJobs = db
+    .prepare(
+      `SELECT id, number, type, status, description, assigned_to, scheduled_at, created_at, updated_at AS updatedAt
+       FROM job_orders
+       WHERE pppoe_user_id = ? AND status IN ('completed','cancelled')
+       ORDER BY id DESC LIMIT 20`
+    )
+    .all(sess.uid);
   const balance = openInvoiceBalanceForUser(sess.uid);
   const company = db
     .prepare(
@@ -1925,6 +1949,7 @@ publicPortalRouter.get('/public/portal/me', (req, res) => {
     balance,
     invoices,
     openJobs,
+    closedJobs,
     company,
     paymentLink: portalPaymentLinkForUser(sess.uid),
     planChangeRequest: db
@@ -2179,9 +2204,13 @@ publicPortalRouter.post('/public/portal/ticket', (req, res) => {
   const serviceNames = listOutageServiceCatalog()
     .filter((s) => serviceSlugs.includes(s.slug))
     .map((s) => s.name);
+  const snapshot = formatPortalConnectionSnapshot(
+    subscriberPortalOpticalHealth(sess.uid, { sessionOnline: Number(sess.online) === 1 })
+  );
   const fullDescription = [
     description,
     serviceNames.length ? `Affected services: ${serviceNames.join(', ')}` : '',
+    snapshot,
   ]
     .filter(Boolean)
     .join('\n\n');

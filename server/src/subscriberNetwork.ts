@@ -849,6 +849,19 @@ export function cachedOpticalSummary(subscriberId: number, lookup?: OpticalLooku
   return badgeFromHits(hits, tr069);
 }
 
+/**
+ * Cache-only ONU online flag for one subscriber. Never polls an OLT.
+ * Ambiguous matches stay unknown rather than guessing.
+ */
+export function cachedOnuOnlineState(subscriberId: number, lookup?: OpticalLookup): boolean | null {
+  const index = lookup || buildOpticalLookup();
+  const sub = index.subscribersById.get(subscriberId) || loadSubscriber(subscriberId);
+  if (!sub) return null;
+  const match = decideOnuMatch(collectCachedOnuHits(sub, index));
+  if (!match.ok) return null;
+  return !!match.hit.onu.online;
+}
+
 export function attachCachedOptical<
   T extends {
     id?: unknown;
@@ -996,6 +1009,8 @@ export async function rebootSubscriberOnu(opts: {
   via?: unknown;
   role?: string | null;
   username?: string | null;
+  /** Subscriber portal self-service: skip staff RBAC and never live-poll OLTs. */
+  selfService?: boolean;
 }): Promise<{
   ok: true;
   via: 'tr069' | 'olt';
@@ -1004,7 +1019,7 @@ export async function rebootSubscriberOnu(opts: {
   fallback?: boolean;
   fallbackFrom?: 'tr069';
 }> {
-  const actor = String(opts.username || 'staff');
+  const actor = String(opts.username || (opts.selfService ? 'subscriber' : 'staff'));
   const sub = loadSubscriber(opts.subscriberId);
   if (!sub) {
     writeOnuRebootLog({
@@ -1018,7 +1033,7 @@ export async function rebootSubscriberOnu(opts: {
     throw new SubscriberNetworkError('subscriber-not-found', 404, 'subscriber-not-found');
   }
 
-  if (!staffCanRebootOnu(opts.role)) {
+  if (!opts.selfService && !staffCanRebootOnu(opts.role)) {
     writeOnuRebootLog({
       level: 'warning',
       user: actor,
@@ -1035,12 +1050,20 @@ export async function rebootSubscriberOnu(opts: {
   try {
     const requested = parseRebootVia(opts.via);
     const tr069Available = !!String(sub.acs_device_id || '').trim();
-    // A reboot is a live action: if the ONU cache is cold, poll once so the
-    // match can be verified. Drawer/list reads still never poll on their own.
-    if (!collectCachedOnuHits(sub).length && (requested === 'olt' || requested === 'auto')) {
+    // Staff reboot may poll a cold cache so the match can be verified.
+    // Portal self-service stays cache-only and never starts an OLT conversation
+    // just to discover a match.
+    if (
+      !opts.selfService &&
+      !collectCachedOnuHits(sub).length &&
+      (requested === 'olt' || requested === 'auto')
+    ) {
       await refreshAllOltOnuCaches();
     }
     const match = decideOnuMatch(collectCachedOnuHits(sub));
+    if (opts.selfService && !match.ok && match.ambiguous) {
+      throw new SubscriberNetworkError(match.reason, 400, 'onu-ambiguous');
+    }
     const oltAvailable = match.ok && match.hit.cgiConfigured;
     const cooldownKeys = rebootCooldownKeys({
       subscriberId: sub.id,

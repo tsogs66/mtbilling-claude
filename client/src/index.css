@@ -3241,6 +3241,14 @@ html.portal-route .subscriber-portal {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   font-family: Manrope, 'Space Grotesk', system-ui, sans-serif;
+  padding-left: env(safe-area-inset-left, 0);
+  padding-right: env(safe-area-inset-right, 0);
+  overflow-x: hidden;
+}
+html.portal-route .subscriber-portal button:not([role='switch']),
+html.portal-route .subscriber-portal [role='tab'],
+html.portal-route .portal-modal-root button:not([role='switch']) {
+  min-height: 44px;
 }
 html.portal-route .subscriber-portal--login {
   min-height: 100%;
