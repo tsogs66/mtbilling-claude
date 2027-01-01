@@ -2300,6 +2300,11 @@ const BILLING_EXPIRE_SCHEDULER = 'mtb-billing-expire';
  * Compact single-line body (API-safe). Reads dueDate / expireProfile from PPP
  * secret comment JSON via find/pick and switches overdue secrets to the
  * non-payment profile so they redial into the captive pool → error.html.
+ *
+ * `/system clock get date` is `mon/DD/YYYY` on RouterOS 6 and `YYYY-MM-DD` on
+ * RouterOS 7. Both are normalized to `YYYY-MM-DD`. An account is overdue when
+ * that date is strictly after dueDate, i.e. from 00:00 router-local (Manila)
+ * on the day after the due date.
  */
 export function buildBillingExpireScriptSource(nonPaymentProfile = 'non-payments'): string {
   const prof = rosScriptEscape(nonPaymentProfile || 'non-payments');
@@ -2307,13 +2312,20 @@ export function buildBillingExpireScriptSource(nonPaymentProfile = 'non-payments
   return (
     `:local expireProfile "${prof}";` +
     `:local today [/system clock get date];` +
+    `:local todayIso "";` +
+    `:if ([:len $today] = 10 && [:pick $today 4 5] = "-") do={` +
+    `:set todayIso $today` +
+    `} else={` +
     `:local mon [:pick $today 0 3];` +
     `:local dd [:pick $today 4 6];` +
     `:local yyyy [:pick $today 7 11];` +
     `:local months {"jan"="01";"feb"="02";"mar"="03";"apr"="04";"may"="05";"jun"="06";"jul"="07";"aug"="08";"sep"="09";"oct"="10";"nov"="11";"dec"="12"};` +
     `:local mm ($months->$mon);` +
-    `:if ([:len $mm] = 0) do={ :return };` +
-    `:local todayIso ($yyyy . "-" . $mm . "-" . $dd);` +
+    `:if ([:len $mm] > 0) do={ :set todayIso ($yyyy . "-" . $mm . "-" . $dd) }` +
+    `};` +
+    `:if ([:len $todayIso] != 10) do={` +
+    `:log warning ("MT-Billing expire: cannot parse date " . $today)` +
+    `} else={` +
     `:local dueMarker "\\"dueDate\\":\\"";` +
     `:local expMarker "\\"expireProfile\\":\\"";` +
     `:foreach i in=[/ppp secret find where disabled=no] do={` +
@@ -2336,11 +2348,12 @@ export function buildBillingExpireScriptSource(nonPaymentProfile = 'non-payments
     `};` +
     `:if ([:len $due] = 10 && $due < $todayIso && $profile != $expProf) do={` +
     `/ppp secret set $i profile=$expProf disabled=no;` +
-    `:do { /ppp active remove [find name=$name] } on-error={};` +
+    `:do { /ppp active remove [find name="$name"] } on-error={};` +
     `:log info ("MT-Billing expire: " . $name . " due " . $due . " -> " . $expProf)` +
     `}` +
     `}` +
-    `} on-error={}` +
+    `} on-error={ :log warning ("MT-Billing expire: error processing " . $name) }` +
+    `}` +
     `}` +
     `}`
   );
