@@ -38,6 +38,7 @@ const SUITES = {
     'src/portalWifi.test.ts',
     'src/ispDesk.test.ts',
     'src/billingPolicy.test.ts',
+    'src/billingExpireScript.test.ts',
     'src/apiPermissions.test.ts',
     'src/paymongo.test.ts',
     'src/aiProviders.test.ts',
